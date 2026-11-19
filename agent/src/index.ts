@@ -11,6 +11,7 @@ import {
   type OnchainTask,
   type Role,
 } from "./chainClient.js";
+import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
 import { NearAiRouter, loadRouterConfig } from "./nearAiRouter.js";
 
 const PORT = Number(process.env.PORT) || 8787;
@@ -19,7 +20,6 @@ const POLL_INTERVAL_MS = Number(process.env.POLL_INTERVAL_MS) || 3000;
 const MIN_AUDIT_SECONDS = Number(process.env.MIN_AUDIT_SECONDS ?? 25);
 const SKIP_EXISTING = process.env.SKIP_EXISTING_TASKS === "true";
 const REPORT_DIR = path.resolve(process.env.REPORT_DIR || "data/reports");
-const MAX_BLOCK_RANGE = 500n;
 
 type Phase = "auditing" | "submitting" | "submitted" | "halted" | "lost" | "failed";
 
@@ -44,6 +44,8 @@ const router = new NearAiRouter(loadRouterConfig(process.env));
 const alive: Record<Role, boolean> = { primary: true, backup: true };
 const jobs = new Map<string, Job>();
 const startedAt = Date.now();
+const indexer = new EscrowIndexer(loadIndexerConfig(process.env, chain.escrow, chain.addresses, REPORT_DIR));
+const agentName = (role: Role) => `${role === "primary" ? "Primary" : "Backup"} Agent ${chain.addresses[role].slice(0, 6)}…${chain.addresses[role].slice(-4)}`;
 
 const log = (role: Role | "system", msg: string) =>
   console.log(`${new Date().toISOString()} [${role}] ${msg}`);
@@ -79,6 +81,7 @@ async function heartbeat(job: Job) {
     // The escrow rejected us: the task was reassigned or closed. A zombie agent must stop, not retry.
     if (/NotActiveAgent|InvalidStatus/.test(msg)) {
       log(job.role, `task #${job.taskId} no longer ours (${msg}); standing down`);
+      indexer.push("warn", `${agentName(job.role)} rejected by escrow on audit #${job.taskId} (${/NotActiveAgent/.test(msg) ? "NotActiveAgent" : "InvalidStatus"}) -> standing down`);
       stopJob(job, "lost", msg);
     } else {
       log(job.role, `task #${job.taskId} heartbeat failed: ${msg}`);
@@ -99,6 +102,7 @@ async function runJob(role: Role, task: OnchainTask) {
   jobs.set(key, job);
   const tier = TIER_NAMES[task.tier] ?? "FAST_SCAN";
   log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
+  indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} audit on #${task.id} (${tier} · ${router.modelFor(tier)})`);
 
   try {
     await heartbeat(job);
@@ -134,6 +138,7 @@ async function runJob(role: Role, task: OnchainTask) {
     const lost = /NotActiveAgent|InvalidStatus/.test(msg);
     stopJob(job, lost ? "lost" : "failed", msg);
     log(role, `task #${task.id} ${lost ? "lost to failover" : "failed"}: ${msg}`);
+    indexer.push("warn", `${agentName(role)} ${lost ? "lost audit #" + task.id + " to failover" : "failed audit #" + task.id + ": " + msg.slice(0, 140)}`);
   }
 }
 
@@ -153,23 +158,10 @@ async function consider(taskId: bigint) {
 }
 
 async function watch() {
-  let cursor = await chain.blockNumber();
   if (!SKIP_EXISTING) await resumeOpenTasks();
-  log("system", `watching escrow ${chain.escrow} from block ${cursor}`);
-  for (;;) {
-    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
-    try {
-      const head = await chain.blockNumber();
-      while (cursor < head) {
-        const to = head - cursor > MAX_BLOCK_RANGE ? cursor + MAX_BLOCK_RANGE : head;
-        const { created, reassigned } = await chain.pollEvents(cursor + 1n, to);
-        for (const id of new Set([...created, ...reassigned])) await consider(id);
-        cursor = to;
-      }
-    } catch (e) {
-      log("system", `poll failed: ${errMsg(e)}`);
-    }
-  }
+  indexer.onWork = (id) => void consider(id).catch((e) => log("system", `consider #${id} failed: ${errMsg(e)}`));
+  log("system", `watching escrow ${chain.escrow}`);
+  await indexer.run(POLL_INTERVAL_MS, (m) => log("system", m));
 }
 
 async function resumeOpenTasks() {
@@ -186,11 +178,13 @@ function killPrimary() {
     }
   }
   log("primary", "KILLED: heartbeats and audits halted");
+  indexer.push("alert", `ALERT: ${agentName("primary")} killed / offline — heartbeats halted`);
 }
 
 async function revivePrimary() {
   alive.primary = true;
   log("primary", "revived");
+  indexer.push("ok", `${agentName("primary")} revived — back online for new audits`);
   // Pick up tasks that are still assigned to the primary (the escrow rejects anything already reassigned).
   await resumeOpenTasks().catch((e) => log("system", `resume failed: ${errMsg(e)}`));
 }
@@ -208,6 +202,7 @@ function statusBody() {
     chainId: chain.chain.id,
     ai: router.describe(),
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    indexer: { ready: indexer.ready, baseBlock: indexer.cursor.toString(), reactiveBlock: indexer.reactiveCursor.toString(), reactiveError: indexer.reactiveError },
   };
 }
 
@@ -227,6 +222,12 @@ app.get("/", (_req, res) => { res.json({ service: "snowmoon-omni-agent", ...stat
 app.get("/status", (_req, res) => { res.json(statusBody()); });
 app.post("/kill-primary", (_req, res) => { killPrimary(); res.json(statusBody()); });
 app.post("/revive-primary", async (_req, res) => { await revivePrimary(); res.json(statusBody()); });
+app.get("/logs", (req, res) => { res.json(indexer.linesAfter(Number(req.query.after) || 0)); });
+app.get("/proof", (_req, res) => { res.json({ ready: indexer.ready, proofs: indexer.allProofs() }); });
+app.get("/proof/:taskId", (req, res) => {
+  if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
+  res.json({ ready: indexer.ready, ...indexer.proof(BigInt(req.params.taskId)) });
+});
 app.get("/reports/:taskId", async (req, res) => {
   if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
   try {
@@ -242,6 +243,7 @@ async function main() {
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
     log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
+    indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${router.liveMode ? "NEAR AI Cloud" : "local auditor"}`);
   });
   await watch();
 }

@@ -2,22 +2,19 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { createPublicClient, defineChain, http, numberToHex, type Abi, type Address, type Hex } from "viem";
+import { type Abi, type Address, type Hex } from "viem";
 import { useAccount, usePublicClient, useWriteContract } from "wagmi";
-import { escrowAbi, reactiveAbi, usdcAbi, type Task } from "./abi";
+import { escrowAbi, usdcAbi, type Task } from "./abi";
 import {
   AGENT_URL,
   BASE_SEPOLIA_ID,
   ESCROW_ADDRESS,
   REACTIVE_ADDRESS,
-  REACTIVE_LASNA_ID,
-  REACTIVE_RPC_URL,
   USDC_ADDRESS,
 } from "./config";
 import { errorMessage } from "./format";
 
 const MAX_TASKS = 12;
-const MAX_LOG_LOOKBACK = 9_000n;
 
 /** Chain time in seconds, ticking every second and re-anchored to the latest Base Sepolia block. */
 export function useChainNow(): number {
@@ -178,14 +175,6 @@ export function useTx() {
 
 // ───────────────────────── 3-Tx proof ledger ─────────────────────────
 
-const lasna = defineChain({
-  id: REACTIVE_LASNA_ID,
-  name: "Reactive Lasna",
-  nativeCurrency: { name: "lREACT", symbol: "lREACT", decimals: 18 },
-  rpcUrls: { default: { http: [REACTIVE_RPC_URL] } },
-});
-const lasnaClient = createPublicClient({ chain: lasna, transport: http(REACTIVE_RPC_URL) });
-
 export type LoopKind = "failover" | "autoRelease" | "refund";
 export interface ProofLoop {
   kind: LoopKind;
@@ -196,84 +185,57 @@ export interface ProofLoop {
 export interface Proof {
   createdTx?: Hex;
   submittedTx?: Hex;
+  settledTx?: Hex;
   heartbeats: number;
   loops: ProofLoop[];
   reactiveLookupFailed: boolean;
 }
 
-const KIND_BY_INDEX: LoopKind[] = ["failover", "autoRelease", "refund"];
 
-export function useProof(task: Task, chainNow: number) {
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+/** Proof ledger rows come from the agent's indexer, which backfills from the escrow's deployment block. */
+export function useProof(task: Task, _chainNow?: number) {
   const settled = task.status >= 4;
   return useQuery({
     queryKey: ["proof", ESCROW_ADDRESS, task.id.toString()],
-    enabled: !!client && !!ESCROW_ADDRESS && chainNow > 0,
-    refetchInterval: (q) => (settled && q.state.data?.loops.every((l) => l.reactiveTx || !REACTIVE_ADDRESS) ? false : 5_000),
+    refetchInterval: (q) => (settled && q.state.data?.loops.every((l) => l.reactiveTx || !REACTIVE_ADDRESS) ? 30_000 : 4_000),
+    retry: 1,
     queryFn: async (): Promise<Proof> => {
-      const head = await client!.getBlockNumber();
-      const age = BigInt(Math.max(0, chainNow - Number(task.createdAt))) + 300n;
-      const lookback = age > MAX_LOG_LOOKBACK ? MAX_LOG_LOOKBACK : age;
-      const fromBlock = head > lookback ? head - lookback : 0n;
-      const logs = await client!.getContractEvents({
-        address: ESCROW_ADDRESS!,
-        abi: escrowAbi,
-        fromBlock,
-        toBlock: head,
-        // every task event has taskId as its first indexed topic
-        args: { taskId: task.id } as never,
-      });
-
-      const proof: Proof = { heartbeats: 0, loops: [], reactiveLookupFailed: false };
-      const callbacks: Partial<Record<LoopKind, Hex>> = {};
-      for (const log of logs) {
-        const args = log.args as { taskId?: bigint; autoReleased?: boolean };
-        if (args.taskId !== task.id) continue;
-        const tx = log.transactionHash ?? undefined;
-        switch (log.eventName) {
-          case "TaskCreated": proof.createdTx = tx; break;
-          case "AgentHeartbeat": proof.heartbeats++; break;
-          case "WorkSubmitted": proof.submittedTx = tx; break;
-          case "TaskReassigned": callbacks.failover = tx; break;
-          case "TaskCompleted": if (args.autoReleased) callbacks.autoRelease = tx; break;
-          case "TaskRefunded": callbacks.refund = tx; break;
-        }
-      }
-
-      const dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>> = {};
-      if (REACTIVE_ADDRESS) {
-        try {
-          const rHead = await lasnaClient.getBlockNumber();
-          const rLogs = await lasnaClient.getContractEvents({
-            address: REACTIVE_ADDRESS,
-            abi: reactiveAbi,
-            eventName: "CallbackDispatched",
-            args: { taskId: task.id },
-            fromBlock: rHead > MAX_LOG_LOOKBACK ? rHead - MAX_LOG_LOOKBACK : 0n,
-            toBlock: rHead,
-          });
-          for (const log of rLogs) {
-            const kind = KIND_BY_INDEX[Number(log.args.kind)];
-            if (!kind || !log.transactionHash || log.args.originTxHash === undefined) continue;
-            dispatched[kind] = {
-              originTx: numberToHex(log.args.originTxHash, { size: 32 }),
-              reactiveTx: log.transactionHash,
-            };
-          }
-        } catch {
-          proof.reactiveLookupFailed = true;
-        }
-      }
-
-      for (const kind of KIND_BY_INDEX) {
-        const d = dispatched[kind];
-        const callbackTx = callbacks[kind];
-        if (!d && !callbackTx) continue;
-        proof.loops.push({ kind, originTx: d?.originTx, reactiveTx: d?.reactiveTx, callbackTx });
-      }
-      return proof;
+      const res = await fetch(`${AGENT_URL}/proof/${task.id}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
     },
   });
+}
+
+export interface TerminalLine { seq: number; ts: number; level: "info" | "ok" | "warn" | "alert" | "reactive"; text: string }
+
+/** Polls the agent's live event stream, keeping the newest 300 lines. */
+export function useAgentLogs() {
+  const [lines, setLines] = useState<TerminalLine[]>([]);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [cleared, setCleared] = useState(0);
+  useEffect(() => {
+    let after = 0;
+    let stop = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(`${AGENT_URL}/logs?after=${after}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
+        const body = (await res.json()) as { lines: TerminalLine[]; lastSeq: number };
+        if (body.lastSeq < after) after = 0; // agent restarted
+        if (!stop && body.lines.length) setLines((old) => [...old, ...body.lines.filter((l) => l.seq > cleared)].slice(-300));
+        after = body.lastSeq;
+        if (!stop) setOnline(true);
+      } catch {
+        if (!stop) setOnline(false);
+      }
+    };
+    void poll();
+    const t = setInterval(poll, 2_000);
+    return () => { stop = true; clearInterval(t); };
+  }, [cleared]);
+  const clear = useCallback(() => { setLines((l) => { setCleared(l.at(-1)?.seq ?? 0); return []; }); }, []);
+  return { lines, online, clear };
 }
 
 export function useReport(uri: string, enabled: boolean) {

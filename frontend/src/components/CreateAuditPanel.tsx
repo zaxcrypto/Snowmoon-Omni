@@ -94,7 +94,7 @@ export function CreateAuditPanel() {
   return (
     <section className="card">
       <div className="card-head">
-        <h2 className="card-title">Create Security Audit</h2>
+        <h2 className="card-title">Create &amp; Fund Audit</h2>
         <span className="badge badge-accent" title={`NEAR AI model: ${tier.model}`}>
           {tier.label} · {tier.model}
         </span>
@@ -162,11 +162,11 @@ export function CreateAuditPanel() {
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
         <button className="btn btn-snow" disabled={!!problem || !!tx.pending} onClick={submit}>
-          {tx.pending ?? (needsApproval ? `Approve & lock ${budget} USDC` : `Lock ${validBudget ? budget : "—"} USDC & start audit`)}
+          {tx.pending ?? (needsApproval ? `Approve & Lock ${validBudget ? budget : "—"} USDC` : `Lock ${validBudget ? budget : "—"} USDC & Start Audit`)}
         </button>
         {problem && <span className="text-xs text-muted">{problem}</span>}
         {!problem && tx.error && <span className="text-xs text-neg">{tx.error}</span>}
-        {!problem && !tx.error && created && <span className="text-xs text-pos">Audit created. Watch it on the task board.</span>}
+        {!problem && !tx.error && created && <span className="text-xs text-pos">Audit funded. Follow it in the live stream and the ledger below.</span>}
       </div>
     </section>
   );

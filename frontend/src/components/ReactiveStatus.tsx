@@ -1,0 +1,62 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { createPublicClient, formatEther, http } from "viem";
+import { usePublicClient } from "wagmi";
+import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, REACTIVE_ADDRESS, REACTIVE_RPC_URL, REACTSCAN } from "@/lib/config";
+import { shortAddr } from "@/lib/format";
+import { useAgentStatus } from "@/lib/hooks";
+
+const lasna = createPublicClient({ transport: http(REACTIVE_RPC_URL) });
+
+export function ReactiveStatus() {
+  const base = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { data: agent } = useAgentStatus();
+  const { data } = useQuery({
+    queryKey: ["reserves", ESCROW_ADDRESS, REACTIVE_ADDRESS],
+    refetchInterval: 15_000,
+    enabled: !!base,
+    queryFn: async () => ({
+      escrow: ESCROW_ADDRESS ? await base!.getBalance({ address: ESCROW_ADDRESS }) : null,
+      reactive: REACTIVE_ADDRESS ? await lasna.getBalance({ address: REACTIVE_ADDRESS }).catch(() => null) : null,
+    }),
+  });
+  const idx = (agent as { indexer?: { ready: boolean; baseBlock: string; reactiveBlock: string; reactiveError: string | null } } | undefined)?.indexer;
+  const rows = [
+    { k: "Escrow · Base Sepolia", v: ESCROW_ADDRESS, href: ESCROW_ADDRESS && `${BASESCAN}/address/${ESCROW_ADDRESS}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
+    { k: "Reactive · Lasna", v: REACTIVE_ADDRESS, href: REACTIVE_ADDRESS && `${REACTSCAN}/address/${REACTIVE_ADDRESS}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} lREACT gas reserve` : "" },
+  ];
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2 className="card-title">Reactive Failover Network</h2>
+        <span className={`badge ${idx?.ready ? "badge-pos" : ""}`}>{idx?.ready ? "Indexer synced" : "Indexer starting"}</span>
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {rows.map((r) => (
+          <div key={r.k} className="flow px-4 py-3">
+            <div className="text-xs text-muted">{r.k}</div>
+            {r.href ? (
+              <a className="mono mt-0.5 block truncate text-ink underline decoration-line-2 underline-offset-4" href={r.href} target="_blank" rel="noreferrer">{shortAddr(r.v)}</a>
+            ) : (
+              <div className="mono mt-0.5 text-muted-2">not configured</div>
+            )}
+            <div className="mt-1 text-[11px] text-muted-2">{r.extra}</div>
+          </div>
+        ))}
+      </div>
+      <ul className="mt-4 space-y-1.5 text-xs text-muted">
+        <li>Heartbeat lapse → <span className="text-ink-2">onAgentOffline</span> reassigns the task to the backup agent.</li>
+        <li>Review window lapse → <span className="text-ink-2">onReviewTimeout</span> auto-releases USDC to the worker.</li>
+        <li>Execution deadline lapse → <span className="text-ink-2">onExecutionExpired</span> refunds the client.</li>
+        <li>Wake-ups: escrow events, Reactive Cron10 ticks, or a manual <span className="text-ink-2">triggerTick()</span>.</li>
+      </ul>
+      {idx && (
+        <p className="mt-3 text-[11px] text-muted-2">
+          Indexed to Base block {idx.baseBlock} · Lasna block {idx.reactiveBlock}
+          {idx.reactiveError ? ` · Lasna error: ${idx.reactiveError}` : ""}
+        </p>
+      )}
+    </section>
+  );
+}

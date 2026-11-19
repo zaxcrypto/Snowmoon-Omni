@@ -16,7 +16,7 @@ const LOOP_LABEL: Record<LoopKind, string> = {
   refund: "Execution expiry refund",
 };
 
-function TxLink({ hash, base }: { hash?: string; base: string }) {
+export function TxLink({ hash, base }: { hash?: string; base: string }) {
   if (!hash) return <span className="mono text-muted-2">pending</span>;
   return (
     <a className="mono text-ink underline decoration-line-2 underline-offset-4 hover:decoration-ink" href={`${base}/tx/${hash}`} target="_blank" rel="noreferrer">
@@ -44,7 +44,7 @@ function countdown(task: Task, now: number) {
   return null;
 }
 
-function Countdown({ task, now }: { task: Task; now: number }) {
+export function Countdown({ task, now }: { task: Task; now: number }) {
   const reviewTotal = useReviewDuration(task);
   const c = countdown(task, now);
   if (!c || now === 0) return null;
@@ -68,7 +68,7 @@ function Countdown({ task, now }: { task: Task; now: number }) {
   );
 }
 
-function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
+export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
   return (
     <div className="flow mt-4 overflow-x-auto px-4 py-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -126,7 +126,7 @@ function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
   );
 }
 
-function Report({ uri }: { uri: string }) {
+export function Report({ uri }: { uri: string }) {
   const [open, setOpen] = useState(false);
   const { data, isLoading, error } = useReport(uri, open);
   const fetchable = /^https?:\/\//.test(uri);
@@ -159,7 +159,7 @@ function Report({ uri }: { uri: string }) {
 function TaskCard({ task, now }: { task: Task; now: number }) {
   const { address, chainId } = useAccount();
   const tx = useTx();
-  const { data: proof, isLoading } = useProof(task, now);
+  const { data: proof, isLoading } = useProof(task);
   const [showCode, setShowCode] = useState(false);
 
   const reassigned = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
