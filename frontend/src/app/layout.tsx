@@ -18,6 +18,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${mono.variable}`}>
       <body>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{document.documentElement.dataset.theme=localStorage.getItem("snowmoon-theme")==="light"?"light":"dark"}catch(_){}`,
+          }}
+        />
         <Providers>{children}</Providers>
       </body>
     </html>

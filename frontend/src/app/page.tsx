@@ -8,6 +8,7 @@ import { Header } from "@/components/Header";
 import { ProofLedgerView } from "@/components/ProofLedgerView";
 import { ReactiveStatus } from "@/components/ReactiveStatus";
 import { Terminal } from "@/components/Terminal";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { WorkforceStrip } from "@/components/WorkforceStrip";
 import { useTasks } from "@/lib/hooks";
 
@@ -29,11 +30,7 @@ const VIEWS: { id: View; label: string; sub: string; icon: ReactNode }[] = [
 ];
 
 function NetPill({ label }: { label: string }) {
-  return (
-    <div className="flex items-center gap-2 text-xs font-medium text-ink-2">
-      <span className="dot text-pos" /> {label}
-    </div>
-  );
+  return <div className="text-xs font-medium text-ink-2">{label}</div>;
 }
 
 export default function Page() {
@@ -60,6 +57,7 @@ export default function Page() {
           <div className="sidebar-foot">
             <NetPill label="Base Sepolia · 84532" />
             <NetPill label="Reactive Lasna · 5318007" />
+            <ThemeToggle />
           </div>
         </aside>
 

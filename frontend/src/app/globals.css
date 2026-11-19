@@ -220,3 +220,63 @@
 }
 @keyframes termBlink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
 @keyframes drawerIn { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Light theme (ported from zaxcrypto/SnowMoon's snowmoon-theme preference). */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f4f6;
+  --bg-2: #ececee;
+  --well: #e9e9ec;
+  --panel: #ffffff;
+  --panel-2: #f4f4f5;
+  --panel-3: #e4e4e7;
+  --hover: rgba(0, 0, 0, 0.045);
+  --border: rgba(0, 0, 0, 0.1);
+  --border-2: rgba(0, 0, 0, 0.18);
+  --text: #18181b;
+  --text-2: #3f3f46;
+  --muted: #52525b;
+  --muted-2: #71717a;
+  --pos: #059669;
+  --pos-bg: rgba(16, 185, 129, 0.12);
+  --pos-border: rgba(16, 185, 129, 0.35);
+  --neg: #dc2626;
+  --neg-bg: rgba(220, 38, 38, 0.08);
+  --neg-border: rgba(220, 38, 38, 0.3);
+  --amber: #b45309;
+  --amber-bg: rgba(245, 158, 11, 0.12);
+  --amber-border: rgba(245, 158, 11, 0.35);
+  --accent-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(238, 238, 241, 0.98) 100%);
+  --accent-btn-border: rgba(0, 0, 0, 0.14);
+  --accent-btn-shadow: 0 4px 12px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --accent-bg: rgba(0, 0, 0, 0.05);
+  --accent-border: rgba(0, 0, 0, 0.16);
+  --card-bg: linear-gradient(165deg, rgba(255, 255, 255, 0.94) 0%, rgba(250, 250, 251, 0.97) 55%, rgba(243, 243, 245, 0.99) 100%);
+  --card-border: rgba(0, 0, 0, 0.1);
+  --card-shadow: 0 14px 34px rgba(15, 15, 20, 0.1), 0 2px 6px rgba(15, 15, 20, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --flow-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.85) 0%, rgba(244, 244, 246, 0.95) 100%);
+  --flow-shadow: 0 6px 16px rgba(15, 15, 20, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --body-bg: radial-gradient(960px 440px at 18% -6%, rgba(0, 0, 0, 0.035), transparent 65%),
+    radial-gradient(760px 380px at 84% 0%, rgba(70, 70, 90, 0.03), transparent 60%), var(--bg);
+  --input-bg: linear-gradient(180deg, rgba(250, 250, 251, 0.95) 0%, rgba(238, 238, 241, 0.9) 100%);
+  --input-border: rgba(0, 0, 0, 0.14);
+  --input-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 0 rgba(255, 255, 255, 0.8);
+  --input-focus-border: rgba(0, 0, 0, 0.32);
+  --input-focus-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.06), 0 0 0 3px rgba(0, 0, 0, 0.07);
+}
+:root[data-theme="light"] .trace-feed { background: rgba(24, 24, 27, 0.94); }
+:root[data-theme="light"] .drawer { background: linear-gradient(180deg, #fafafb 0%, #f1f1f4 100%); border-left-color: rgba(0, 0, 0, 0.12); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.18); }
+:root[data-theme="light"] .trace-feed,
+:root[data-theme="light"] .report code { color: #fafafa; }
+:root[data-theme="light"] .report code { background: var(--panel-3); color: var(--text); }
+:root[data-theme="light"] header { background: rgba(244, 244, 246, 0.85); }
+:root[data-theme="light"] .btn-snow { background: linear-gradient(180deg, #27272a 0%, #3f3f46 100%); border-color: #27272a; color: #fafafa; }
+
+@layer components {
+  .theme-toggle {
+    width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: color 0.14s, border-color 0.14s, transform 0.12s;
+  }
+  .theme-toggle:hover { color: var(--text); border-color: var(--border-2); transform: translateY(-0.5px); }
+}
