@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
@@ -70,7 +71,8 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
+  // Portal to <body>: the cards' backdrop-filter would otherwise trap a fixed-position drawer inside them.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Audit #${task.id}`}>
       <button className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm" aria-label="Close" onClick={onClose} />
       <aside className="drawer relative flex h-full w-full max-w-[720px] flex-col">
@@ -86,7 +88,8 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
           {mode === "report" ? (task.auditReportURI ? <ReportBody uri={task.auditReportURI} /> : <p className="text-sm text-muted">No report submitted yet.</p>) : <ProofBody task={task} />}
         </div>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
