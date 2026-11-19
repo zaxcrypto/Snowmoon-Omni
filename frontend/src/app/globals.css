@@ -25,7 +25,7 @@
   --neg: #e5484d;
   --neg-bg: rgba(248, 113, 113, 0.1);
   --neg-border: rgba(248, 113, 113, 0.24);
-  --amber: #f5b950;
+  --amber: var(--accent);
   --amber-bg: rgba(245, 185, 80, 0.1);
   --amber-border: rgba(245, 185, 80, 0.26);
   --accent-grad: linear-gradient(180deg, rgba(39, 39, 42, 0.92) 0%, rgba(18, 18, 21, 0.96) 100%);
@@ -92,16 +92,14 @@
   .num { font-variant-numeric: tabular-nums; }
 
   .badge {
-    @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-[3px] text-[11px] font-semibold;
-    border: 1px solid var(--border);
-    background: var(--panel-2);
+    @apply inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] font-semibold;
     color: var(--text-2);
-    letter-spacing: 0.01em;
+    letter-spacing: 0.02em;
   }
-  .badge-pos { color: var(--pos); background: var(--pos-bg); border-color: var(--pos-border); }
-  .badge-neg { color: var(--neg); background: var(--neg-bg); border-color: var(--neg-border); }
-  .badge-amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-border); }
-  .badge-accent { background: var(--accent-bg); color: var(--text); border-color: var(--accent-border); }
+  .badge-pos { color: var(--pos); }
+  .badge-neg { color: var(--neg); }
+  .badge-amber { color: var(--text-2); }
+  .badge-accent { color: var(--text-2); }
   .dot { @apply inline-block h-1.5 w-1.5 rounded-full; background: currentColor; }
   .dot-live { animation: pulse 1.6s ease-in-out infinite; }
 
@@ -244,7 +242,7 @@
   --neg: #dc2626;
   --neg-bg: rgba(220, 38, 38, 0.08);
   --neg-border: rgba(220, 38, 38, 0.3);
-  --amber: #b45309;
+  --amber: #64748b;
   --amber-bg: rgba(245, 158, 11, 0.12);
   --amber-border: rgba(245, 158, 11, 0.35);
   --accent-grad: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(238, 238, 241, 0.98) 100%);
