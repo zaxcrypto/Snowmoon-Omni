@@ -3,9 +3,9 @@
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { AGENT_URL, BACKUP_AGENT, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, TIERS } from "@/lib/config";
+import { AGENT_URL, BACKUP_AGENT, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, REACTSCAN, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
-import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx } from "@/lib/hooks";
+import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { Drawer, ReportBody, STATE, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
@@ -28,6 +28,7 @@ function Kv({ k, children }: { k: string; children: React.ReactNode }) {
 function WorkforceOps() {
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
+  const force = useAgentControl();
   const { isConnected, chainId } = useAccount();
   const tick = useTx();
   const reachable = !!data && !isError;
@@ -52,6 +53,12 @@ function WorkforceOps() {
       </div>
       {row("Primary agent", data?.agents?.primary ?? PRIMARY_AGENT, reachable ? data.primaryAlive : null)}
       {row("Backup agent", data?.agents?.backup ?? BACKUP_AGENT, reachable ? data.backupAlive : null)}
+      <Kv k="x402 specialist">
+        <span className="ops-stack">
+          <span className="mono text-ink-2">{data?.specialist ? shortAddr(data.specialist) : "not configured"}</span>
+          <span className="text-muted-2">Deep reasoning · paid per hire in USDC (EIP-3009) · {data?.forceSpecialist ? <span className="text-pos">force on</span> : "auto on failed verification"}</span>
+        </span>
+      </Kv>
       <div className="ops-actions">
         {reachable && !data.primaryAlive ? (
           <button className="ops-btn" disabled={control.pending} onClick={() => control.call("revive-primary")}>
@@ -63,6 +70,15 @@ function WorkforceOps() {
           </button>
         )}
         <button
+          className={`ops-btn ${data?.forceSpecialist ? "armed" : ""}`}
+          disabled={!reachable || force.pending}
+          aria-pressed={!!data?.forceSpecialist}
+          title="Escalate every deliverable: EscalationRequested -> Reactive Lasna callback -> FloatPool advance -> x402 specialist hire"
+          onClick={() => force.call("force-specialist", { enabled: !data?.forceSpecialist })}
+        >
+          {force.pending ? "Updating…" : data?.forceSpecialist ? "Force Specialist: On" : "Trigger Escalation / Force Specialist"}
+        </button>
+        <button
           className="ops-btn"
           disabled={!ESCROW_ADDRESS || !isConnected || chainId !== BASE_SEPOLIA_ID || !!tick.pending}
           title="Emits HeartbeatTick so Reactive Network re-checks every timer immediately"
@@ -70,7 +86,7 @@ function WorkforceOps() {
         >
           {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
         </button>
-        {(control.error || tick.error) && <span className="text-[11px] text-neg">{control.error || tick.error}</span>}
+        {(control.error || force.error || tick.error) && <span className="text-[11px] text-neg">{control.error || force.error || tick.error}</span>}
       </div>
     </section>
   );
@@ -83,6 +99,33 @@ function TaskStatus({ task, failedOver }: { task: Task; failedOver: boolean }) {
       <Dot tone={live ? "pos" : task.status === 3 ? "amber" : task.status === 6 ? "neg" : "muted"} />
       {failedOver && task.status <= 1 ? "Failed Over" : STATE[task.status]}
     </span>
+  );
+}
+
+function EscalationProofView({ proof }: { proof: Proof }) {
+  const e = proof.escalation!;
+  const loop = proof.loops.find((l) => l.kind === "escalation");
+  const usdc = (v?: string) => (v ? `${formatUsdc(BigInt(v))} USDC` : "");
+  return (
+    <>
+      <div className="ops-subhead"><span>Escalation · FloatPool · x402 specialist</span></div>
+      <Kv k="Trigger"><span className="text-ink-2">{e.reason ?? "requested"}</span></Kv>
+      <Kv k="Origin"><span className="text-muted-2">EscalationRequested </span><TxLink hash={e.requestTx ?? loop?.originTx} base={BASESCAN} /></Kv>
+      <Kv k="Reactive"><span className="text-muted-2">Lasna dispatch </span><TxLink hash={loop?.reactiveTx} base={REACTSCAN} /></Kv>
+      <Kv k="Advance">
+        {e.declined ? <span className="text-neg">declined by pool </span> : <span className="text-ink-2">{usdc(e.principal)} {e.fee ? `(fee ${usdc(e.fee)}) ` : ""}</span>}
+        <TxLink hash={e.advanceTx ?? loop?.callbackTx} base={BASESCAN} />
+      </Kv>
+      <Kv k="x402 hire"><span className="text-ink-2">{usdc(e.specialistAmount)} </span><TxLink hash={e.specialistTx} base={BASESCAN} /></Kv>
+      <Kv k="Waterfall">
+        {e.repaid ? (
+          <span className="text-ink-2">pool repaid {usdc(e.repaid)} first · worker net {usdc(e.agentNet)} </span>
+        ) : (
+          <span className="text-muted-2">pool is repaid first when the client settles </span>
+        )}
+        {e.repayTx && <TxLink hash={e.repayTx} base={BASESCAN} />}
+      </Kv>
+    </>
   );
 }
 
@@ -135,7 +178,11 @@ function Deliverable({ task }: { task: Task }) {
           >
             {tx.pending ? "Paying…" : `Approve & Pay ${formatUsdc(task.budget)} USDC`}
           </button>
-          <span className="text-[11px] text-muted-2">Auto-releases when the review window ends.</span>
+          <span className="text-[11px] text-muted-2">
+            {proof?.escalation?.principal && !proof.escalation.repaid
+              ? `FloatPool is repaid ${formatUsdc(BigInt(proof.escalation.principal) + BigInt(proof.escalation.fee ?? 0))} USDC first; the rest goes to the worker.`
+              : "Auto-releases when the review window ends."}
+          </span>
         </div>
       )}
       {task.status === 5 && <p className="ops-note text-pos">Auto-released to the worker by the Reactive review-timeout callback.</p>}
@@ -155,6 +202,7 @@ function Deliverable({ task }: { task: Task }) {
       <div className="ops-subhead"><span>3-Tx proof · Origin → Reactive → Callback</span></div>
       <ProofLedger proof={proof} loading={isLoading} />
       {proof?.createdTx && <div className="ops-note">Escrow lock: <TxLink hash={proof.createdTx} base={BASESCAN} /></div>}
+      {proof?.escalation && <EscalationProofView proof={proof} />}
       {modal.state && <Drawer task={task} mode={modal.state.mode} onClose={modal.close} />}
     </section>
   );

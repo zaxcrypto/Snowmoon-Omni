@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AgentControl } from "@/components/AgentControl";
 import { AuditsLedger } from "@/components/AuditsLedger";
 import { Header } from "@/components/Header";
+import { FloatView } from "@/components/FloatView";
 import { ProofLedgerView } from "@/components/ProofLedgerView";
 import { Rail, type View } from "@/components/Rail";
 import { ReactiveStatus } from "@/components/ReactiveStatus";
@@ -13,6 +14,7 @@ import { useTasks } from "@/lib/hooks";
 
 const TITLES: Record<Exclude<View, "new">, { title: string; sub: string }> = {
   ledger: { title: "Tasks & Escrow Ledger", sub: "Every on-chain task: active worker, failover, USDC, state, deliverable and 3-Tx proof." },
+  float: { title: "Float Pool", sub: "Working capital for agents: Reactive-approved advances against escrowed budgets, repaid to the pool first at settlement." },
   workforce: { title: "Workforce & Reactive Health", sub: "Worker wallets, kill switch, contract addresses and gas reserves for the Reactive failover loop." },
 };
 
@@ -53,6 +55,7 @@ export default function Page() {
                   <ProofLedgerView />
                 </div>
               )}
+              {view === "float" && <FloatView />}
               {view === "workforce" && (
                 <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
                   <AgentControl />

@@ -13,6 +13,7 @@ const STATUS_BADGE = ["badge-accent", "badge-pos", "badge-amber", "badge-amber",
 const LOOP_LABEL: Record<LoopKind, string> = {
   failover: "Agent failover",
   autoRelease: "Review timeout auto-release",
+  escalation: "Escalation → FloatPool advance",
   refund: "Execution expiry refund",
 };
 

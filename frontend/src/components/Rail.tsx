@@ -3,12 +3,13 @@
 import { Icon } from "./Icons";
 import { ThemeToggle } from "./ThemeToggle";
 
-export type View = "new" | "ledger" | "workforce";
+export type View = "new" | "ledger" | "workforce" | "float";
 
 const ITEMS: { id: View; label: string; icon: string }[] = [
   { id: "new", label: "New Task", icon: "plus" },
   { id: "ledger", label: "Tasks & Escrow Ledger", icon: "ledger" },
   { id: "workforce", label: "Workforce & Reactive Health", icon: "pulse" },
+  { id: "float", label: "Float Pool", icon: "coins" },
 ];
 
 export function Rail({ view, onSelect, count }: { view: View; onSelect: (v: View) => void; count?: number }) {

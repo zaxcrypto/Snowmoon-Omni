@@ -6,7 +6,7 @@ import { useProof, useTasks, type LoopKind } from "@/lib/hooks";
 import { Drawer, STATE, useDrawer } from "./AuditsLedger";
 import { TxLink } from "./TaskBoard";
 
-const LOOP: Record<LoopKind, string> = { failover: "Agent failover", autoRelease: "Review auto-release", refund: "Expiry refund" };
+const LOOP: Record<LoopKind, string> = { failover: "Agent failover", autoRelease: "Review auto-release", refund: "Expiry refund", escalation: "Escalation → FloatPool advance" };
 
 function ProofRows({ task, open }: { task: Task; open: () => void }) {
   const { data: proof, isLoading, isError } = useProof(task);

@@ -8,6 +8,7 @@ export const REACTIVE_LASNA_ID = 5318007;
 export const ESCROW_ADDRESS = addr(process.env.NEXT_PUBLIC_ESCROW_ADDRESS);
 export const USDC_ADDRESS = addr(process.env.NEXT_PUBLIC_USDC_ADDRESS);
 export const REACTIVE_ADDRESS = addr(process.env.NEXT_PUBLIC_REACTIVE_ADDRESS);
+export const FLOAT_POOL_ADDRESS = addr(process.env.NEXT_PUBLIC_FLOAT_POOL_ADDRESS);
 export const PRIMARY_AGENT = addr(process.env.NEXT_PUBLIC_PRIMARY_AGENT);
 export const BACKUP_AGENT = addr(process.env.NEXT_PUBLIC_BACKUP_AGENT);
 

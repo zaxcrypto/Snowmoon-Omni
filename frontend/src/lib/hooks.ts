@@ -99,6 +99,9 @@ export interface AgentStatus {
   recentTasks?: AgentJob[];
   agents?: { primary: Address; backup: Address };
   ai?: { engine: string; models: Record<string, string> };
+  forceSpecialist?: boolean;
+  specialist?: Address | null;
+  floatPool?: Address | null;
 }
 
 export function useAgentStatus() {
@@ -119,11 +122,15 @@ export function useAgentControl() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const call = useCallback(
-    async (action: "kill-primary" | "revive-primary") => {
+    async (action: "kill-primary" | "revive-primary" | "force-specialist", body?: Record<string, unknown>) => {
       setPending(true);
       setError("");
       try {
-        const res = await fetch(`${AGENT_URL}/${action}`, { method: "POST" });
+        const res = await fetch(`${AGENT_URL}/${action}`, {
+          method: "POST",
+          headers: body ? { "content-type": "application/json" } : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
         if (!res.ok) throw new Error(`agent responded ${res.status}`);
         qc.setQueryData(["agent-status"], await res.json());
       } catch (e) {
@@ -175,7 +182,11 @@ export function useTx() {
 
 // ───────────────────────── 3-Tx proof ledger ─────────────────────────
 
-export type LoopKind = "failover" | "autoRelease" | "refund";
+export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
+export interface EscalationProof {
+  reason?: string; requestTx?: Hex; advanceTx?: Hex; agent?: string; principal?: string; fee?: string; declined?: boolean;
+  specialistTx?: Hex; specialistAmount?: string; repaid?: string; agentNet?: string; repayTx?: Hex;
+}
 export interface ProofLoop {
   kind: LoopKind;
   originTx?: Hex;
@@ -183,6 +194,7 @@ export interface ProofLoop {
   callbackTx?: Hex;
 }
 export interface Proof {
+  escalation?: EscalationProof;
   createdTx?: Hex;
   submittedTx?: Hex;
   settledTx?: Hex;
@@ -191,6 +203,35 @@ export interface Proof {
   reactiveLookupFailed: boolean;
 }
 
+
+// ───────────────────────── FloatPool ─────────────────────────
+
+export interface FloatAdvance {
+  taskId: string; agent: Address; principal: string; fee: string; rateBps: number;
+  status: "open" | "repaid" | "written_off"; issuedTx: Hex; closedTx?: Hex; block: string;
+}
+export interface FloatData {
+  pool: Address; usdc: Address; escrow: Address;
+  totalAssets: string; totalOutstanding: string; idle: string; reserve: string; totalWrittenOff: string; maxAdvance: string;
+  agents: { role: "primary" | "backup"; address: Address; rateBps: number; accepted: number; writtenOff: number }[];
+  specialist: Address | null; forceSpecialist: boolean;
+  rateHistory: { agent: Address; bps: number; tx: Hex; block: string }[];
+  advances: FloatAdvance[];
+  deposits: { lp: Address; assets: string; tx: Hex }[];
+}
+
+export function useFloat() {
+  return useQuery({
+    queryKey: ["float"],
+    refetchInterval: 5_000,
+    retry: false,
+    queryFn: async (): Promise<FloatData> => {
+      const res = await fetch(`${AGENT_URL}/float`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
+    },
+  });
+}
 
 /** Proof ledger rows come from the agent's indexer, which backfills from the escrow's deployment block. */
 export function useProof(task: Task, _chainNow?: number) {

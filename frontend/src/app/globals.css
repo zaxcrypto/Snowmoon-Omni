@@ -518,3 +518,8 @@
   .with-drawer .shell-main { margin-right: 560px; }
   .drawer-wide .shell-main { margin-right: 780px; }
 }
+
+.ops-btn.armed { border-color: var(--pos); color: var(--pos); }
+.float-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .float-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.float-stat { border: 1px solid var(--border); border-radius: 14px; background: var(--panel); padding: 14px 16px; }
