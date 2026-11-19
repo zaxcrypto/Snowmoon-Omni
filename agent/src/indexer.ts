@@ -14,27 +14,49 @@ const escrowEvents = parseAbi([
   "event TaskRefunded(uint256 indexed taskId, address indexed client, uint256 amount)",
   "event HeartbeatTick(uint256 timestamp)",
   "event CallbackSkipped(uint256 indexed taskId, bytes4 indexed callback, uint8 status)",
+  "event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason)",
+  "event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal)",
+  "event EscalationDeclined(uint256 indexed taskId, bytes reason)",
+  "event AdvanceSettled(uint256 indexed taskId, uint256 advanceRepaid, uint256 agentNet)",
 ]);
+const poolEvents = parseAbi([
+  "event AdvanceIssued(uint256 indexed taskId, address indexed agent, uint256 principal, uint256 fee, uint16 rateBps)",
+  "event AdvanceRepaid(uint256 indexed taskId, uint256 principal, uint256 fee, uint256 toReserve)",
+  "event AdvanceWrittenOff(uint256 indexed taskId, uint256 reserveUsed, uint256 socialized)",
+  "event RateChanged(address indexed agent, uint16 newRateBps)",
+  "event Deposited(address indexed lp, uint256 assets, uint256 shares)",
+]);
+const allEvents = [...escrowEvents, ...poolEvents];
 const reactiveEvents = parseAbi([
   "event CallbackDispatched(uint256 indexed taskId, uint8 indexed kind, uint256 originChainId, uint256 originTxHash)",
 ]);
 
-export type LoopKind = "failover" | "autoRelease" | "refund";
-const KINDS: LoopKind[] = ["failover", "autoRelease", "refund"];
+export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
+const KINDS: LoopKind[] = ["failover", "autoRelease", "refund", "escalation"];
 export type LineLevel = "info" | "ok" | "warn" | "alert" | "reactive";
 export interface TerminalLine { seq: number; ts: number; level: LineLevel; text: string }
 export interface ProofLoop { kind: LoopKind; originTx?: Hex; reactiveTx?: Hex; callbackTx?: Hex }
+export interface EscalationProof {
+  reason?: string; requestTx?: Hex; advanceTx?: Hex; agent?: string; principal?: string; fee?: string; declined?: boolean;
+  specialistTx?: Hex; specialistAmount?: string; repaid?: string; agentNet?: string; repayTx?: Hex;
+}
+export interface FloatAdvance {
+  taskId: string; agent: string; principal: string; fee: string; rateBps: number; status: "open" | "repaid" | "written_off";
+  issuedTx: Hex; closedTx?: Hex; block: string;
+}
 export interface Proof {
+  escalation?: EscalationProof;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; loops: ProofLoop[]; reactiveLookupFailed: boolean;
 }
 interface TaskRecord {
+  escalation?: EscalationProof;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number;
   callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>>;
 }
 
 export interface IndexerConfig {
   escrow: Address; logRpcUrl: string; deployBlock: bigint; blockRange: bigint;
-  reactive?: Address; reactiveRpcUrl: string; reactiveDeployBlock: bigint; reportDir: string;
+  reactive?: Address; floatPool?: Address; reactiveRpcUrl: string; reactiveDeployBlock: bigint; reportDir: string;
   agents: { primary: Address; backup: Address };
 }
 
@@ -42,6 +64,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv, escrow: Address, agent
   const reactive = env.REACTIVE_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(env.REACTIVE_ADDRESS) ? (env.REACTIVE_ADDRESS as Address) : undefined;
   return {
     escrow, agents, reportDir, reactive,
+    floatPool: env.FLOAT_POOL_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(env.FLOAT_POOL_ADDRESS) ? (env.FLOAT_POOL_ADDRESS as Address) : undefined,
     // Public Base Sepolia allows 200-block eth_getLogs; Alchemy's free tier only 10, so logs default to the public node.
     logRpcUrl: env.LOG_RPC_URL || "https://sepolia.base.org",
     blockRange: BigInt(env.LOG_BLOCK_RANGE || 200),
@@ -64,6 +87,9 @@ export class EscrowIndexer {
   reactiveCursor = 0n;
   reactiveError: string | null = null;
   ready = false;
+  readonly rateHistory: { agent: string; bps: number; tx: Hex; block: string }[] = [];
+  readonly advances = new Map<string, FloatAdvance>();
+  readonly deposits: { lp: string; assets: string; tx: Hex }[] = [];
   onWork: (taskId: bigint) => void = () => {};
 
   constructor(private readonly cfg: IndexerConfig) {
@@ -99,13 +125,22 @@ export class EscrowIndexer {
   proof(id: bigint): Proof {
     const r = this.tasks.get(id.toString());
     const proof: Proof = { heartbeats: r?.heartbeats ?? 0, loops: [], reactiveLookupFailed: !!this.reactiveError,
-      createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
+      escalation: r?.escalation, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
     for (const kind of KINDS) {
       const d = r?.dispatched[kind];
       const cb = r?.callbacks[kind];
       if (d || cb) proof.loops.push({ kind, originTx: d?.originTx, reactiveTx: d?.reactiveTx, callbackTx: cb });
     }
     return proof;
+  }
+
+  noteSpecialist(id: bigint, tx: Hex, amount: string) {
+    const r = this.rec(id);
+    r.escalation = { ...r.escalation, specialistTx: tx, specialistAmount: amount };
+  }
+
+  floatData() {
+    return { rateHistory: this.rateHistory.slice(-100), advances: [...this.advances.values()].reverse(), deposits: this.deposits };
   }
 
   allProofs(): Record<string, Proof> {
@@ -124,7 +159,8 @@ export class EscrowIndexer {
   }
 
   private async scanEscrow(from: bigint, to: bigint, live: boolean) {
-    const logs = await this.base.getContractEvents({ address: this.cfg.escrow, abi: escrowEvents, fromBlock: from, toBlock: to });
+    const address = this.cfg.floatPool ? [this.cfg.escrow, this.cfg.floatPool] : this.cfg.escrow;
+    const logs = await this.base.getContractEvents({ address, abi: allEvents, fromBlock: from, toBlock: to });
     for (const log of logs) {
       const a = log.args as Record<string, unknown>;
       const id = a.taskId as bigint | undefined;
@@ -167,6 +203,42 @@ export class EscrowIndexer {
         case "HeartbeatTick":
           if (live) this.push("info", `Wake-up tick emitted on Base Sepolia (tx: ${short(tx)}) -> Reactive Network re-checks every timer`);
           break;
+        case "EscalationRequested":
+          r!.escalation = { ...r!.escalation, reason: a.reason as string, requestTx: tx };
+          break;
+        case "EscalationApproved":
+          r!.callbacks.escalation = tx;
+          r!.escalation = { ...r!.escalation, advanceTx: tx, agent: a.agent as string, principal: (a.principal as bigint).toString() };
+          if (live) this.push("reactive", `Callback landed on Base Sepolia: escalation approved for #${id} -> FloatPool advanced ${usdc(a.principal as bigint)} USDC to ${this.role(a.agent as string)} (tx: ${short(tx)})`);
+          break;
+        case "EscalationDeclined":
+          r!.callbacks.escalation = tx;
+          r!.escalation = { ...r!.escalation, advanceTx: tx, declined: true };
+          if (live) this.push("warn", `Escalation callback for #${id} landed but FloatPool declined the advance (tx: ${short(tx)})`);
+          break;
+        case "AdvanceSettled":
+          r!.escalation = { ...r!.escalation, repaid: (a.advanceRepaid as bigint).toString(), agentNet: (a.agentNet as bigint).toString(), repayTx: tx };
+          if (live) this.push("ok", `WATERFALL #${id}: FloatPool repaid ${usdc(a.advanceRepaid as bigint)} USDC first -> agent net ${usdc(a.agentNet as bigint)} USDC, same tx (${short(tx)})`);
+          break;
+        case "AdvanceIssued":
+          r!.escalation = { ...r!.escalation, fee: (a.fee as bigint).toString() };
+          this.advances.set(id!.toString(), { taskId: id!.toString(), agent: a.agent as string, principal: (a.principal as bigint).toString(),
+            fee: (a.fee as bigint).toString(), rateBps: Number(a.rateBps), status: "open", issuedTx: tx, block: log.blockNumber.toString() });
+          break;
+        case "AdvanceRepaid":
+        case "AdvanceWrittenOff": {
+          const adv = this.advances.get(id!.toString());
+          if (adv) { adv.status = log.eventName === "AdvanceRepaid" ? "repaid" : "written_off"; adv.closedTx = tx; }
+          if (live && log.eventName === "AdvanceWrittenOff") this.push("warn", `FloatPool wrote off the advance on refunded audit #${id}: reserve absorbs the loss first (tx: ${short(tx)})`);
+          break;
+        }
+        case "RateChanged":
+          this.rateHistory.push({ agent: a.agent as string, bps: Number(a.newRateBps), tx, block: log.blockNumber.toString() });
+          if (live) this.push("info", `FloatPool credit curve: ${this.role(a.agent as string)} advance rate -> ${(Number(a.newRateBps) / 100).toFixed(0)}% (tx: ${short(tx)})`);
+          break;
+        case "Deposited":
+          this.deposits.push({ lp: a.lp as string, assets: (a.assets as bigint).toString(), tx });
+          break;
         case "CallbackSkipped":
           if (live) this.push("info", `Stale Reactive callback for audit #${id} ignored safely (tx: ${short(tx)})`);
           break;
@@ -190,8 +262,8 @@ export class EscrowIndexer {
           const reactiveTx = log.transactionHash as Hex;
           this.rec(log.args.taskId).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash, { size: 32 }), reactiveTx };
           if (live) {
-            const what = kind === "failover" ? "Missed heartbeat detected" : kind === "autoRelease" ? "Review window expired" : "Execution deadline passed";
-            const then = kind === "failover" ? "failover" : kind === "autoRelease" ? "auto-release" : "refund";
+            const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
+            const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
             this.push("alert", `REACTIVE LASNA: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
           }
         }

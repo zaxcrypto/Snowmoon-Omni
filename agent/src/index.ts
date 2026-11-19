@@ -1,7 +1,10 @@
 import "dotenv/config";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import cors from "cors";
+import { createWalletClient, formatUnits, http, type Address, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
 import express from "express";
 import {
   ChainClient,
@@ -12,7 +15,10 @@ import {
   type Role,
 } from "./chainClient.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
-import { NearAiRouter, loadRouterConfig } from "./nearAiRouter.js";
+import { NearAiRouter, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
+import { Treasury, type SpecialistResult } from "./treasury.js";
+import { buildChallenge, decodeB64, encodeB64, settlePayment, verifyPayment, type PaymentPayload } from "./x402.js";
+import { floatPoolAbi } from "./chainClient.js";
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_URL = (process.env.AGENT_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
@@ -45,6 +51,19 @@ const alive: Record<Role, boolean> = { primary: true, backup: true };
 const jobs = new Map<string, Job>();
 const startedAt = Date.now();
 const indexer = new EscrowIndexer(loadIndexerConfig(process.env, chain.escrow, chain.addresses, REPORT_DIR));
+const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"),
+  (process.env.SPECIALIST_URL || `http://127.0.0.1:${PORT}`).replace(/\/+$/, ""), (level, text) => indexer.push(level, text),
+  Number(process.env.ESCALATION_TIMEOUT_MS) || 300_000);
+let forceSpecialist = process.env.FORCE_SPECIALIST === "true";
+const forcedTasks = new Set<string>();
+const USDC_ADDRESS = (process.env.USDC_ADDRESS || "") as Address;
+const SPECIALIST_PRICE_BPS = BigInt(process.env.SPECIALIST_PRICE_BPS || 3000);
+const specialistKey = process.env.SPECIALIST_PRIVATE_KEY;
+const specialistAccount = specialistKey ? privateKeyToAccount((specialistKey.startsWith("0x") ? specialistKey : `0x${specialistKey}`) as Hex) : null;
+const specialistWallet = specialistAccount
+  ? createWalletClient({ account: specialistAccount, chain: chain.chain, transport: http(process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org") })
+  : null;
+const fmt = (v: bigint | string | null) => (v == null ? "?" : formatUnits(BigInt(v), 6));
 const agentName = (role: Role) => `${role === "primary" ? "Primary" : "Backup"} Agent ${chain.addresses[role].slice(0, 6)}…${chain.addresses[role].slice(-4)}`;
 
 const log = (role: Role | "system", msg: string) =>
@@ -122,11 +141,25 @@ async function runJob(role: Role, task: OnchainTask) {
     if (!alive[role] || job.phase !== "auditing") return;
     job.model = result.model;
     job.engine = result.engine;
+    let markdown = result.markdown;
+    let digest = result.sha256;
+    const reason = escalationReason(task.id, result);
+    if (reason) {
+      const merged = await escalateAndHire(role, task, job, reason, markdown).catch((e) => {
+        if (!job.abort.signal.aborted) indexer.push("warn", `#${task.id} escalation failed: ${errMsg(e).slice(0, 180)} -> submitting base deliverable`);
+        return null;
+      });
+      if (!alive[role] || job.phase !== "auditing") return;
+      if (merged) {
+        markdown = merged;
+        digest = createHash("sha256").update(merged).digest("hex");
+      }
+    }
 
     await mkdir(REPORT_DIR, { recursive: true });
-    await writeFile(path.join(REPORT_DIR, `${task.id}.md`), result.markdown, "utf8");
-    const uri = `${PUBLIC_URL}/reports/${task.id}#sha256=${result.sha256}`;
-    indexer.push("info", `#${task.id} ${result.capability} deliverable hashed (sha256:${result.sha256.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
+    await writeFile(path.join(REPORT_DIR, `${task.id}.md`), markdown, "utf8");
+    const uri = `${PUBLIC_URL}/reports/${task.id}#sha256=${digest}`;
+    indexer.push("info", `#${task.id} ${result.capability} deliverable hashed (sha256:${digest.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
 
     job.phase = "submitting";
     if (job.timer) clearInterval(job.timer);
@@ -142,6 +175,34 @@ async function runJob(role: Role, task: OnchainTask) {
     log(role, `task #${task.id} ${lost ? "lost to failover" : "failed"}: ${msg}`);
     indexer.push("warn", `${agentName(role)} ${lost ? "lost audit #" + task.id + " to failover" : "failed audit #" + task.id + ": " + msg.slice(0, 140)}`);
   }
+}
+
+/** verifyDeliverable() already ran twice inside the router; a still-failing report, a lost NEAR AI call or the operator switch escalates. */
+function escalationReason(id: bigint, result: AuditResult): string | null {
+  if (forceSpecialist || forcedTasks.has(id.toString())) return "forced by operator (Force Specialist)";
+  if (result.verification && !result.verification.ok) return "verifyDeliverable() failed twice";
+  if (router.liveMode && result.engine === "local-fallback") return "low confidence: NEAR AI unavailable, local fallback";
+  return null;
+}
+
+async function escalateAndHire(role: Role, task: OnchainTask, job: Job, reason: string, base: string): Promise<string | null> {
+  const rec = await treasury.escalate(role, task.id, reason, job.abort.signal);
+  if (rec.state !== "executed" && rec.state !== "specialist_paid") return null;
+  const spec = await treasury.hireSpecialist(role, task.id, {}, job.abort.signal);
+  if (!spec) return null;
+  indexer.noteSpecialist(task.id, spec.settleTx, spec.amount);
+  indexer.push("info", `#${task.id} merging specialist review into the deliverable...`);
+  return [
+    base.trim(), "", "---", "", "## Escalation: x402 Specialist Review", "",
+    "| | |", "|---|---|",
+    `| **Trigger** | ${reason} |`,
+    `| **Reactive escalation tx** | \`${rec.escalationTx ?? "n/a"}\` |`,
+    `| **FloatPool advance** | ${fmt(rec.principal)} USDC (fee ${fmt(rec.fee)} USDC, repaid first at settlement) |`,
+    `| **Specialist** | \`${spec.payTo}\` |`,
+    `| **x402 payment** | ${fmt(spec.amount)} USDC via EIP-3009 · tx \`${spec.settleTx}\` |`,
+    `| **Model** | \`${spec.model}\` |`, "",
+    spec.markdown.trim(), "",
+  ].join("\n");
 }
 
 /** Starts work on a task if this role is its active agent and the task is still workable. */
@@ -204,6 +265,12 @@ function statusBody() {
     chainId: chain.chain.id,
     ai: router.describe(),
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    forceSpecialist,
+    forcedTasks: [...forcedTasks],
+    specialist: specialistAccount?.address ?? null,
+    floatPool: process.env.FLOAT_POOL_ADDRESS ?? null,
+    usdc: USDC_ADDRESS || null,
+    treasury: treasury.all().slice(0, 20),
     indexer: { ready: indexer.ready, baseBlock: indexer.cursor.toString(), reactiveBlock: indexer.reactiveCursor.toString(), reactiveError: indexer.reactiveError },
   };
 }
@@ -256,6 +323,84 @@ app.post("/preflight", async (req, res) => {
     res.status(500).json({ error: errMsg(e) });
   }
 });
+app.post("/force-specialist", (req, res) => {
+  const body = (req.body ?? {}) as { enabled?: unknown; taskId?: unknown };
+  if (typeof body.enabled === "boolean") forceSpecialist = body.enabled;
+  if (body.taskId != null && /^\d+$/.test(String(body.taskId))) forcedTasks.add(String(body.taskId));
+  indexer.push("warn", `Operator: Force Specialist ${forceSpecialist || body.taskId != null ? "ARMED" : "disarmed"}${body.taskId != null ? ` for #${body.taskId}` : ""} -> deliverables escalate via Reactive -> FloatPool -> x402 specialist`);
+  res.json(statusBody());
+});
+
+const settledNonces = new Map<string, SpecialistResult>();
+const pendingNonces = new Set<string>();
+/** x402 seller: deep-reasoning specialist, priced at SPECIALIST_PRICE_BPS of the task budget, paid in USDC via EIP-3009. */
+app.post("/specialist/audit", async (req, res) => {
+  if (!specialistAccount || !specialistWallet || !/^0x[0-9a-fA-F]{40}$/.test(USDC_ADDRESS)) {
+    res.status(503).json({ error: "specialist not configured" });
+    return;
+  }
+  let taskId: bigint;
+  try { taskId = BigInt(String((req.body as { taskId?: unknown })?.taskId)); } catch { res.status(400).json({ error: "taskId required" }); return; }
+  const task = await chain.getTask(taskId).catch(() => null);
+  if (!task || task.client === "0x0000000000000000000000000000000000000000") { res.status(404).json({ error: "unknown task" }); return; }
+  const price = (task.budget * SPECIALIST_PRICE_BPS) / 10_000n;
+  const challenge = buildChallenge({ payTo: specialistAccount.address, amount: price, asset: USDC_ADDRESS, description: `SnowMoon deep-reasoning specialist review · task #${taskId}` });
+  const accept = challenge.accepts[0]!;
+  const header = req.header("x-payment");
+  const payment = header ? decodeB64<PaymentPayload>(header) : null;
+  const bad = !header ? "X-PAYMENT header is required" : !payment ? "malformed X-PAYMENT" : await verifyPayment(payment, accept);
+  if (bad || !payment) {
+    res.setHeader("payment-required", encodeB64(challenge));
+    res.status(402).json({ ...challenge, error: bad });
+    return;
+  }
+  const nonce = payment.payload.authorization.nonce;
+  const done = settledNonces.get(nonce);
+  if (done) { res.json(done); return; }
+  if (pendingNonces.has(nonce)) { res.status(409).json({ error: "payment already in flight" }); return; }
+  pendingNonces.add(nonce);
+  try {
+    const from = payment.payload.authorization.from;
+    indexer.push("info", `x402 specialist ${specialistAccount.address.slice(0, 6)}…${specialistAccount.address.slice(-4)}: authorization from ${from.slice(0, 6)}…${from.slice(-4)} verified -> settling ${fmt(price)} USDC via self-facilitator...`);
+    const settleTx = await settlePayment(specialistWallet, chain.publicClient as never, USDC_ADDRESS, payment);
+    const result = await router.audit({
+      taskId, tier: 2, budget: task.budget, target: task.targetCodeOrSpec, agentLabel: `x402 Specialist ${specialistAccount.address}`,
+      onStep: (level, text) => indexer.push(level, `[specialist] ${text}`),
+    });
+    const out: SpecialistResult = { markdown: result.markdown, model: result.model, settleTx, payTo: specialistAccount.address, amount: price.toString() };
+    settledNonces.set(nonce, out);
+    res.json(out);
+  } catch (e) {
+    res.status(502).json({ error: errMsg(e).slice(0, 300) });
+  } finally {
+    pendingNonces.delete(nonce);
+  }
+});
+
+app.get("/float", async (_req, res) => {
+  const pool = process.env.FLOAT_POOL_ADDRESS as Address | undefined;
+  if (!pool) { res.status(503).json({ error: "FLOAT_POOL_ADDRESS not set" }); return; }
+  try {
+    const read = (functionName: string, args: unknown[] = []) =>
+      chain.publicClient.readContract({ address: pool, abi: floatPoolAbi, functionName, args } as never) as Promise<unknown>;
+    const [totalAssets, totalOutstanding, idle, reserve, totalWrittenOff, maxAdvance] = await Promise.all(
+      ["totalAssets", "totalOutstanding", "idle", "reserve", "totalWrittenOff", "maxAdvance"].map((f) => read(f)));
+    const agents = await Promise.all((["primary", "backup"] as const).map(async (role) => {
+      const a = chain.addresses[role];
+      const [rate, accepted, writtenOff] = await Promise.all([read("advanceRate", [a]), read("acceptedTasks", [a]), read("writtenOffTasks", [a])]);
+      return { role, address: a, rateBps: Number(rate), accepted: Number(accepted), writtenOff: Number(writtenOff) };
+    }));
+    const str = (v: unknown) => (v as bigint).toString();
+    res.json({
+      pool, usdc: USDC_ADDRESS, escrow: chain.escrow,
+      totalAssets: str(totalAssets), totalOutstanding: str(totalOutstanding), idle: str(idle), reserve: str(reserve),
+      totalWrittenOff: str(totalWrittenOff), maxAdvance: str(maxAdvance), agents, specialist: specialistAccount?.address ?? null,
+      forceSpecialist, ...indexer.floatData(), treasury: treasury.all(),
+    });
+  } catch (e) {
+    res.status(502).json({ error: errMsg(e).slice(0, 200) });
+  }
+});
 app.get("/capabilities", (_req, res) => { res.json(router.describe().capabilities); });
 app.get("/logs", (req, res) => { res.json(indexer.linesAfter(Number(req.query.after) || 0)); });
 app.get("/proof", (_req, res) => { res.json({ ready: indexer.ready, proofs: indexer.allProofs() }); });
@@ -275,6 +420,8 @@ app.get("/reports/:taskId", async (req, res) => {
 
 async function main() {
   await chain.assertChain();
+  await treasury.load();
+  for (const r of treasury.all()) if (r.specialistTx && r.specialistPrice) indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice);
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
     log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);

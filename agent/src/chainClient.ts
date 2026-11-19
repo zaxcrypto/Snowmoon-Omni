@@ -17,11 +17,39 @@ export const escrowAbi = parseAbi([
   "function getActiveAgent(uint256 taskId) view returns (address)",
   "function sendHeartbeat(uint256 taskId)",
   "function submitWork(uint256 taskId, string auditReportURI)",
+  "function requestEscalation(uint256 taskId, string reason)",
+  "function escalated(uint256 taskId) view returns (bool)",
+  "function floatPool() view returns (address)",
+  "event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason)",
+  "event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal)",
+  "event EscalationDeclined(uint256 indexed taskId, bytes reason)",
+  "event AdvanceSettled(uint256 indexed taskId, uint256 advanceRepaid, uint256 agentNet)",
+  "error AlreadyEscalated()",
   "event TaskCreated(uint256 indexed taskId, address indexed client, address indexed primaryAgent, address backupAgent, uint256 budget, uint8 tier, uint256 heartbeatInterval, uint256 executionDeadline, uint256 reviewDuration, uint256 createdAt)",
   "event TaskReassigned(uint256 indexed taskId, address indexed backupAgent, uint256 timestamp)",
   "error NotActiveAgent()",
   "error InvalidStatus(uint8 status)",
   "error UnknownTask()",
+]);
+
+export const floatPoolAbi = parseAbi([
+  "function openAdvanceOf(uint256 taskId) view returns (uint256 principal, uint256 fee, bool open)",
+  "function advances(uint256 taskId) view returns (address agent, uint256 principal, uint256 fee, uint64 openedAt, uint8 status)",
+  "function advanceRate(address agent) view returns (uint16)",
+  "function totalAssets() view returns (uint256)",
+  "function totalOutstanding() view returns (uint256)",
+  "function idle() view returns (uint256)",
+  "function reserve() view returns (uint256)",
+  "function totalShares() view returns (uint256)",
+  "function totalWrittenOff() view returns (uint256)",
+  "function maxAdvance() view returns (uint256)",
+  "function acceptedTasks(address agent) view returns (uint32)",
+  "function writtenOffTasks(address agent) view returns (uint32)",
+  "event AdvanceIssued(uint256 indexed taskId, address indexed agent, uint256 principal, uint256 fee, uint16 rateBps)",
+  "event AdvanceRepaid(uint256 indexed taskId, uint256 principal, uint256 fee, uint256 toReserve)",
+  "event AdvanceWrittenOff(uint256 indexed taskId, uint256 reserveUsed, uint256 socialized)",
+  "event RateChanged(address indexed agent, uint16 newRateBps)",
+  "event Deposited(address indexed lp, uint256 assets, uint256 shares)",
 ]);
 
 export const TaskStatus = {
@@ -163,7 +191,41 @@ export class ChainClient {
     return { created, reassigned };
   }
 
-  private async send(role: Role, functionName: "sendHeartbeat" | "submitWork", args: readonly unknown[]): Promise<Hex> {
+  account(role: Role) {
+    return this.wallets[role].account;
+  }
+
+  private poolAddr: Address | null = null;
+  async floatPool(): Promise<Address | null> {
+    if (this.poolAddr) return this.poolAddr;
+    const a = (await this.publicClient.readContract({ address: this.escrow, abi: escrowAbi, functionName: "floatPool" }).catch(() => null)) as Address | null;
+    if (a && !/^0x0{40}$/i.test(a)) this.poolAddr = a;
+    return this.poolAddr;
+  }
+
+  async isEscalated(taskId: bigint): Promise<boolean> {
+    return (await this.publicClient.readContract({ address: this.escrow, abi: escrowAbi, functionName: "escalated", args: [taskId] })) as boolean;
+  }
+
+  async openAdvanceOf(taskId: bigint): Promise<{ principal: bigint; fee: bigint; open: boolean } | null> {
+    const pool = await this.floatPool();
+    if (!pool) return null;
+    const [principal, fee, open] = (await this.publicClient.readContract({ address: pool, abi: floatPoolAbi, functionName: "openAdvanceOf", args: [taskId] })) as [bigint, bigint, boolean];
+    return { principal, fee, open };
+  }
+
+  async advanceStatus(taskId: bigint): Promise<number> {
+    const pool = await this.floatPool();
+    if (!pool) return 0;
+    const r = (await this.publicClient.readContract({ address: pool, abi: floatPoolAbi, functionName: "advances", args: [taskId] })) as readonly unknown[];
+    return Number(r[4]);
+  }
+
+  requestEscalation(role: Role, taskId: bigint, reason: string): Promise<Hex> {
+    return this.send(role, "requestEscalation", [taskId, reason]);
+  }
+
+  private async send(role: Role, functionName: "sendHeartbeat" | "submitWork" | "requestEscalation", args: readonly unknown[]): Promise<Hex> {
     const wallet = this.wallets[role];
     // Simulate first so a zombie agent gets a clean NotActiveAgent / InvalidStatus error instead of burning gas.
     const { request } = await this.publicClient.simulateContract({
