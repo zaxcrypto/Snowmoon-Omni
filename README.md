@@ -1,0 +1,174 @@
+# SnowMoon Omni
+
+**Autonomous, offline-resilient AI security-audit escrow, powered by Reactive Network.**
+
+A client locks test USDC on Base Sepolia to buy a smart-contract security audit. A primary AI agent does the work and proves it is alive with on-chain heartbeats. If it goes dark, a reactive contract on Reactive Lasna notices the missed heartbeat and calls back into the escrow to hand the job to a backup agent. The same mechanism auto-releases payment when the client does not review in time, and refunds the client when nobody delivers.
+
+No keeper bot and no cron server: every timeout is enforced by the Origin Tx → Reactive Tx → Callback Tx loop.
+
+```
+┌────────────────────────── Base Sepolia (84532) ──────────────────────────┐
+│  MockUSDC ──► SnowMoonEscrow                                             │
+│               createTask / sendHeartbeat / submitWork / approveWork      │
+│               emits TaskCreated, AgentHeartbeat, WorkSubmitted, …        │
+│               callbacks: onAgentOffline / onReviewTimeout /              │
+│                          onExecutionExpired   ◄──── Callback Proxy       │
+└──────────────┬───────────────────────────────────────────▲───────────────┘
+        1. Origin Tx (event log)                    3. Callback Tx
+               ▼                                           │
+┌────────────────────────── Reactive Lasna (5318007) ──────┴───────────────┐
+│  SnowMoonReactive.react()   2. Reactive Tx                               │
+│   · mirrors every task (status, lastHeartbeat, deadlines)                │
+│   · on every wake-up compares block.timestamp against the timers         │
+│   · requests a callback when one has lapsed                              │
+└──────────────────────────────────────────────────────────────────────────┘
+        ▲ agent/  primary + backup AI workers (viem, NEAR AI, Express)
+        ▲ frontend/  Next.js dashboard (RainbowKit + wagmi + viem)
+```
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `contracts/` | Foundry project: `MockUSDC`, `SnowMoonEscrow`, `SnowMoonReactive`, tests, deploy scripts |
+| `agent/` | TypeScript worker: primary + backup agents, NEAR AI model router, kill-switch HTTP API |
+| `frontend/` | Next.js App Router + Tailwind dashboard, visual identity ported from [zaxcrypto/SnowMoon](https://github.com/zaxcrypto/SnowMoon) |
+
+## Task lifecycle
+
+```
+OPEN ──heartbeat──► IN_PROGRESS ──submitWork──► SUBMITTED ──approveWork──► APPROVED
+  │                     │                           └──onReviewTimeout──► AUTO_RELEASED
+  └──onAgentOffline─────┴──► REASSIGNED ──submitWork──► SUBMITTED
+OPEN / IN_PROGRESS / REASSIGNED ──onExecutionExpired──► REFUNDED
+```
+
+| Budget | Tier | Default NEAR AI model |
+|---|---|---|
+| < 5 USDC | `FAST_SCAN` | `llama-v3p1-8b-instruct` |
+| 5–14.99 USDC | `STANDARD_AUDIT` | `llama-v3p1-70b-instruct` |
+| ≥ 15 USDC | `DEEP_REASONING` | `deepseek-r1` |
+
+## The four edge cases
+
+| # | Risk | How it is handled |
+|---|---|---|
+| 1 | Block-number timers break across chains | Every timer in both contracts uses `block.timestamp`. `block.number` is never read. |
+| 2 | "Zombie" primary submits after failover | `sendHeartbeat` and `submitWork` require `msg.sender == getActiveAgent(taskId)` and a status of `OPEN`, `IN_PROGRESS` or `REASSIGNED`. After `onAgentOffline`, the active agent is the backup, so the primary reverts with `NotActiveAgent`. Callbacks that arrive late (task already submitted, paid or refunded, or the timer no longer lapsed) change nothing and emit `CallbackSkipped`, so nothing is paid twice. |
+| 3 | Dead air: a crashed agent emits no event, so `react()` never runs | While any task is active, `SnowMoonReactive` also subscribes to a high-traffic Base Sepolia contract's `Sync` and `Swap` (V2 and V3) logs and, optionally, a Reactive Cron topic. Each of those wakes `react()`, which sweeps the timers. `triggerTick()` on the escrow is a manual wake-up for demos. The extra subscriptions are dropped when no task is active, to save gas. |
+| 4 | Callbacks stop when a contract runs out of gas funds | Both constructors are `payable` and the deploy scripts fund them (`REACTIVE_GAS_RESERVE`, `CALLBACK_GAS_RESERVE`). Both expose `coverDebt()` and accept top-ups via `receive()`. |
+
+Sweeps are bounded (12 tasks scanned and 3 callbacks requested per `react()`, round-robin) so a wake-up always fits the reactive gas cap, and a 20-second cooldown stops duplicate callback requests.
+
+## Reactive Network version
+
+The contracts target the current **Reactive Omni** stack ([`reactive-lib-omni`](https://github.com/Reactive-Network/reactive-lib-omni)): system contract `0x8888…8888`, `react()` guarded by `onlySystem`, callbacks requested with `requestCallbackV_1_0`. The Base Sepolia callback proxy defaults to `0x476F44b11F5C942c58f4c8E3d0300E5710743585` and can be overridden with `CALLBACK_PROXY_ADDRESS`. Check the [Reactive docs](https://dev.reactive.network/origins-and-destinations) for the current addresses before deploying.
+
+## 1. Contracts
+
+Requires [Foundry](https://getfoundry.sh).
+
+```bash
+git clone --recurse-submodules https://github.com/zaxcrypto/Snowmoon-Omni
+cd Snowmoon-Omni/contracts
+forge build
+forge test -vvv
+```
+
+The 29 tests cover the happy path, primary crash and reassignment, the zombie-primary race in both directions, review-timeout auto-release, execution-expiry refund, duplicate and stale callbacks, callback authentication, gas reserves and `coverDebt()`, and the full Origin → Reactive → Callback loop against a mock system contract.
+
+### Deploy
+
+You need a key with Base Sepolia ETH and Lasna lREACT (see the [Reactive docs](https://dev.reactive.network/) for how to get lREACT).
+
+```bash
+cp .env.example .env    # set PRIVATE_KEY, optionally WAKE_UP_CONTRACT and CRON_TOPIC
+source .env
+
+# 1. Reactive contract on Lasna (funded with REACTIVE_GAS_RESERVE)
+forge script script/DeployReactiveLasna.s.sol --rpc-url reactive_lasna --broadcast
+export REACTIVE_ADDRESS=0x...
+
+# 2. MockUSDC + escrow on Base Sepolia (escrow funded with CALLBACK_GAS_RESERVE)
+forge script script/DeployBaseSepolia.s.sol --rpc-url base_sepolia --broadcast
+export ESCROW_ADDRESS=0x...
+
+# 3. Point the reactive contract at the escrow (creates the event subscriptions)
+forge script script/DeployReactiveLasna.s.sol:WireReactiveLasna --rpc-url reactive_lasna --broadcast
+```
+
+The reactive contract is deployed first because the escrow stores its address as the only authorised callback sender.
+
+Maintenance:
+
+```bash
+# top up and settle gas debt
+cast send $ESCROW_ADDRESS --value 0.01ether --rpc-url $BASE_SEPOLIA_RPC_URL --private-key $PRIVATE_KEY
+cast send $ESCROW_ADDRESS "coverDebt()" --rpc-url $BASE_SEPOLIA_RPC_URL --private-key $PRIVATE_KEY
+cast send $REACTIVE_ADDRESS "coverDebt()" --rpc-url $REACTIVE_LASNA_RPC_URL --private-key $PRIVATE_KEY
+```
+
+## 2. Agent
+
+```bash
+cd agent
+npm install
+cp .env.example .env    # ESCROW_ADDRESS + two funded agent keys
+npm run build
+npm start
+```
+
+One process runs both workers. The primary handles `TaskCreated`; the backup handles `TaskReassigned`. While auditing, a worker calls `sendHeartbeat()` every `max(10, heartbeatInterval / 2)` seconds. If the escrow rejects it with `NotActiveAgent` or `InvalidStatus`, the worker stands down instead of retrying.
+
+Audits go to `https://api.near.ai/v1/chat/completions` with the model chosen by tier. With `NEAR_AI_API_KEY` blank, or if the request fails, a deterministic rule-based analyzer produces the report (reentrancy, access control, timestamp and block pitfalls, gas). The report is stored by the worker and its URL plus SHA-256 is written on-chain; the dashboard re-hashes what it downloads.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /status` | `{ primaryAlive, backupAlive, activeTasks, … }` |
+| `POST /kill-primary` | Halts the primary's heartbeats and audits immediately |
+| `POST /revive-primary` | Restarts the primary for the next run |
+| `GET /reports/:taskId` | Markdown audit report |
+
+The control endpoints have no authentication. Run the worker on localhost or behind your own access control.
+
+## 3. Frontend
+
+```bash
+cd frontend
+npm install
+cp .env.example .env.local   # contract + agent addresses
+npm run build
+npm run dev                  # http://localhost:3000
+```
+
+Wallets: with `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` blank, RainbowKit offers the injected browser wallet only, so no API key is needed.
+
+## Live failover demo
+
+1. Connect a wallet on Base Sepolia and click **Mint 1,000 Test USDC**.
+2. Paste Solidity code, pick **15 USDC** (Deep Reasoning) and **Demo Fast-Mode** (60s heartbeat, 120s review, 300s execution), then lock the USDC.
+3. The primary agent picks the task up and the heartbeat bar keeps refilling.
+4. Click **Kill Primary AI Agent**. The bar runs down to zero.
+5. Reactive Lasna detects the lapsed heartbeat and calls `onAgentOffline`. The card flips to **Reassigned** and the proof ledger shows the three transactions. If Base Sepolia is quiet, click **Send Wake-Up Tick**.
+6. The backup agent submits the report. Click **Approve & Pay**, or wait 120 seconds for the auto-release.
+7. Click **Revive Primary AI** before the next run.
+
+### 3-Tx proof
+
+| Step | Chain | What to look for | Explorer |
+|---|---|---|---|
+| Origin Tx | Base Sepolia | The log that woke `react()` (escrow event, DEX `Sync`/`Swap`, or `HeartbeatTick`) | `https://sepolia.basescan.org/tx/…` |
+| Reactive Tx | Reactive Lasna | `SnowMoonReactive` emits `CallbackDispatched(taskId, kind, originChainId, originTxHash)` | `https://lasna.reactscan.net/tx/…` |
+| Callback Tx | Base Sepolia | Escrow emits `TaskReassigned`, `TaskCompleted(autoReleased = true)` or `TaskRefunded` | `https://sepolia.basescan.org/tx/…` |
+
+## Local end-to-end run without testnets
+
+```bash
+anvil --chain-id 84532 --block-time 1
+```
+
+Deploy `MockUSDC` and `SnowMoonEscrow` with `forge create`, passing an Anvil account as the callback proxy and any address as the reactive contract. Start the agent and frontend against `http://127.0.0.1:8545`, then play the role of Reactive Network by calling `onAgentOffline(reactive, taskId)` from the proxy account.
+
+## Licence
+
+MIT

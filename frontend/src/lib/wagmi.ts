@@ -1,0 +1,35 @@
+import { connectorsForWallets } from "@rainbow-me/rainbowkit";
+import {
+  coinbaseWallet,
+  injectedWallet,
+  metaMaskWallet,
+  rainbowWallet,
+  walletConnectWallet,
+} from "@rainbow-me/rainbowkit/wallets";
+import { createConfig, http } from "wagmi";
+import { baseSepolia } from "wagmi/chains";
+import { BASE_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./config";
+
+// Without a WalletConnect project id only the injected (browser extension) wallet is offered,
+// so the app works out of the box with zero API keys.
+const wallets = WALLETCONNECT_PROJECT_ID
+  ? [injectedWallet, metaMaskWallet, coinbaseWallet, rainbowWallet, walletConnectWallet]
+  : [injectedWallet];
+
+const connectors = connectorsForWallets([{ groupName: "Wallets", wallets }], {
+  appName: "SnowMoon Omni",
+  projectId: WALLETCONNECT_PROJECT_ID || "snowmoon-omni-injected-only",
+});
+
+export const wagmiConfig = createConfig({
+  chains: [baseSepolia],
+  connectors,
+  transports: { [baseSepolia.id]: http(BASE_RPC_URL) },
+  ssr: true,
+});
+
+declare module "wagmi" {
+  interface Register {
+    config: typeof wagmiConfig;
+  }
+}

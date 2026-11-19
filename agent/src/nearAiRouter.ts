@@ -225,7 +225,7 @@ function extractFunctions(src: string): Fn[] {
 
 const EXTERNAL_CALL = /\.call\s*\{|\.call\s*\(|\.send\s*\(|\.transfer\s*\(|\.safeTransfer(From)?\s*\(|\.transferFrom\s*\(/;
 const STATE_WRITE = /(^|[;{}\s])([A-Za-z_$][\w$]*(\[[^\]]*\])*(\.[A-Za-z_$][\w$]*)*)\s*(=(?!=)|\+=|-=|\*=|\+\+|--)/;
-const AUTH_HINT = /\bonly[A-Z]\w*|\bauth\w*\b|\bwhenNotPaused\b|\brequiresAuth\b|msg\.sender\s*(==|!=)|\b_checkOwner\b|\b_checkRole\b|\bhasRole\b/;
+const AUTH_HINT = /\bonly[A-Z]\w*|\bauth\w*\b|\bwhenNotPaused\b|\brequiresAuth\b|msg\.sender\s*(==|!=)|\[msg\.sender\]|\b_checkOwner\b|\b_checkRole\b|\bhasRole\b/;
 const SENSITIVE_NAME = /^(set|update|change|transferOwnership|upgrade|withdraw|sweep|rescue|mint|burn|pause|unpause|kill|destroy|initialize|init|grant|revoke|add|remove)/i;
 
 export function analyze(source: string): { findings: Finding[]; functions: number; lines: number; looksLikeCode: boolean } {
