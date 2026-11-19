@@ -460,3 +460,25 @@
 :root:not([data-theme="light"]) .seg button.on { background: #2a2b2f; border-color: rgba(255, 255, 255, 0.08); }
 :root:not([data-theme="light"]) .suggest-chip { background: rgba(30, 31, 34, 0.7); border-color: rgba(255, 255, 255, 0.08); }
 :root:not([data-theme="light"]) .has-thread .composer-wrap { background: linear-gradient(180deg, rgba(17, 17, 19, 0) 0%, rgba(17, 17, 19, 0.92) 30%); }
+
+/* Premium composer (v3): tinted frame wrapping a clean inner card, options strip in the frame. */
+@layer components {
+  .composer-shell { border-radius: 30px; padding: 7px 7px 0; background: var(--panel-2); border: 1px solid var(--border); }
+  .composer { margin: 0; border-radius: 24px; padding: 18px 12px 12px 22px; border-width: 1.5px; }
+  .composer textarea { font-size: 16.5px; min-height: 52px; padding: 0 2px 10px; }
+  .composer-bar { gap: 8px; }
+  .composer-tray { padding: 9px 16px 11px; gap: 10px; }
+  .tray-btn { font-size: 13px; padding: 3px 6px; }
+  .send-btn { width: 40px; height: 40px; }
+  .ghost-btn { font-size: 13px; height: 36px; padding: 0 12px; }
+}
+:root[data-theme="light"] .composer-shell { background: #e3eef0; border-color: #d3e3e6; box-shadow: 0 10px 30px rgba(15, 40, 50, 0.06); }
+:root[data-theme="light"] .composer { background: #ffffff; border-color: #9ccbcf; box-shadow: 0 2px 10px rgba(30, 80, 90, 0.1); }
+:root[data-theme="light"] .composer:focus-within { border-color: #6fb3b9; }
+:root[data-theme="light"] .send-btn { background: #1f1f1f; color: #fff; }
+:root[data-theme="light"] .tray-btn { color: #3f5a5f; }
+:root:not([data-theme="light"]) .composer-shell { background: rgba(38, 52, 102, 0.34); border-color: rgba(138, 164, 255, 0.14); box-shadow: 0 16px 50px rgba(6, 12, 40, 0.45); }
+:root:not([data-theme="light"]) .composer { background: #1d1e22; border-color: rgba(150, 175, 255, 0.3); box-shadow: 0 2px 12px rgba(6, 12, 40, 0.5); }
+:root:not([data-theme="light"]) .composer:focus-within { border-color: rgba(160, 185, 255, 0.45); }
+:root:not([data-theme="light"]) .tray-btn { color: #aab4d4; }
+:root:not([data-theme="light"]) .tray-btn:hover { color: #fff; }

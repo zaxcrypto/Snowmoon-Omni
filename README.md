@@ -169,12 +169,12 @@ Browser reads go through the `/api/rpc` route, which forwards read-only JSON-RPC
 
 Wallets: with `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` blank, RainbowKit offers the injected browser wallet only, so no API key is needed.
 
-The workspace is a single prompt composer: `+` attaches `.sol .rs .ts .js .py .md` files (or drop them in), `@` picks the capability, the budget pill sets the USDC tier and timers, and the gear holds worker routing. **Chat** runs the free NEAR AI preflight; **Task** approves and locks USDC in the escrow. The **Terminal** button in the top bar opens the slide-over drawer with the live agent stream, the kill switch, and the selected task's deliverable, Approve & Pay and 3-Tx proof. The left rail switches to the Tasks & Escrow Ledger and Workforce & Reactive Health views.
+The workspace is a single prompt composer: `+` attaches `.sol .rs .ts .js .py .md` files (or drop them in), `@` or the strip under the box picks the capability, the budget pill sets the USDC tier and timers, and Worker routing sets the primary and backup wallets. Sending always runs the free NEAR AI preflight first; its reply has a **Lock N USDC & Run** button that approves and locks USDC in the escrow. The **Terminal** button in the top bar opens the slide-over drawer with the live agent stream, the kill switch, and the selected task's deliverable, Approve & Pay and 3-Tx proof. The left rail switches to the Tasks & Escrow Ledger and Workforce & Reactive Health views.
 
 ## Live failover demo
 
 1. Connect a wallet on Base Sepolia and click **Mint 1,000 Test USDC**.
-2. Paste Solidity code (or click the SnowVault suggestion), optionally check it in **Chat**, then switch to **Task**, pick **15 USDC · Deep** and **Demo Fast-Mode** (60s heartbeat, 120s review, 300s execution) and send. The terminal drawer opens on the new task.
+2. Paste Solidity code (or click the SnowVault suggestion), pick **15 USDC · Deep** and **Demo Fast-Mode** (60s heartbeat, 120s review, 300s execution) and send. When the preflight reply appears, click **Lock 15 USDC & Run**. The terminal drawer opens on the new task.
 3. The primary agent picks the task up and the heartbeat bar keeps refilling.
 4. Click **Kill Primary AI Agent** in the drawer. The bar runs down to zero.
 5. Reactive Lasna detects the lapsed heartbeat and calls `onAgentOffline`. The card flips to **Reassigned** and the proof ledger shows the three transactions. If Base Sepolia is quiet, click **Send Wake-Up Tick**.

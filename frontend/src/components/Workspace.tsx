@@ -35,7 +35,7 @@ import { useAgentStatus, useTasks, useTx, useUsdc } from "@/lib/hooks";
 import { STATE } from "./AuditsLedger";
 import { Icon } from "./Icons";
 
-type Mode = "chat" | "task";
+type Mode = "chat";
 
 interface Preflight {
   engine: "near-ai" | "heuristic";
@@ -148,7 +148,7 @@ function PreflightBubble({ m, onRun, onSwitch, busy }: { m: Extract<Msg, { role:
           <button className="btn btn-sm" onClick={() => onSwitch(p.suggestedCapability!)}>Switch to {capabilityById(p.suggestedCapability).label}</button>
         )}
         <button className="btn btn-sm btn-snow" disabled={busy} onClick={() => onRun(m.draft)}>
-          Run as Task · lock {m.draft.budget} USDC
+          Lock {m.draft.budget} USDC &amp; Run
         </button>
         <span className="text-[11px] text-muted-2">
           {p.engine === "near-ai" ? `NEAR AI ${p.model}` : "Heuristic check"} · {(p.latencyMs / 1000).toFixed(1)}s · {p.detected} · executes on {p.tierModel}
@@ -167,7 +167,6 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const tx = useTx();
   const pop = usePopover();
 
-  const [mode, setMode] = useState<Mode>("chat");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
@@ -300,17 +299,11 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     if (busy) return;
     const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : "2" };
     if (!d.text && !d.files.length) return;
-    if (mode === "task") {
-      const problem = taskProblem(d);
-      if (problem === "connect") { openConnectModal?.(); return; }
-      if (problem) { setNotice(problem); return; }
-    }
     setNotice("");
-    push({ role: "user", draft: d, mode });
+    push({ role: "user", draft: d, mode: "chat" });
     setText("");
     setFiles([]);
-    if (mode === "chat") await runPreflight(d);
-    else await lockTask(d);
+    await runPreflight(d);
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -334,7 +327,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
 
   const empty = thread.length === 0;
   const caps = CAPABILITIES.filter((c) => !capFilter || c.label.toLowerCase().includes(capFilter.toLowerCase()) || c.id.includes(capFilter.toLowerCase()));
-  const sendLabel = mode === "chat" ? "Free NEAR AI preflight — no USDC spent" : `Locks ${validBudget ? budget : "—"} USDC in SnowMoonEscrow · ${tier.label} · ${tier.model}`;
+  const sendLabel = "Free NEAR AI check first — USDC locks only when you confirm";
 
   return (
     <div className={`canvas ${empty ? "is-empty" : "has-thread"}`}>
@@ -350,7 +343,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
               <div key={m.id} className="bubble-user">
                 <div className="mb-1 flex flex-wrap items-center justify-end gap-1.5">
                   <span className="badge">{capabilityById(m.draft.capability).label}</span>
-                  <span className="badge">{m.mode === "chat" ? "Chat · preflight" : `Task · ${m.draft.budget} USDC`}</span>
+                  <span className="badge">{m.draft.budget} USDC</span>
                 </div>
                 {m.draft.text && <div className={`bubble-text whitespace-pre-wrap break-words ${/[{};]\s*$/m.test(m.draft.text) && m.draft.text.includes("\n") ? "is-code" : ""}`}>{m.draft.text}</div>}
                 {m.draft.files.length > 0 && (
@@ -358,7 +351,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                 )}
               </div>
             ) : m.role === "preflight" ? (
-              <PreflightBubble key={m.id} m={m} busy={busy} onSwitch={(c) => setCapability(c)} onRun={(d) => { setMode("task"); void lockTask(d); }} />
+              <PreflightBubble key={m.id} m={m} busy={busy} onSwitch={(c) => setCapability(c)} onRun={(d) => void lockTask(d)} />
             ) : m.role === "task" ? (
               <TaskBubble key={m.id} m={m} onOpen={onOpenTask} />
             ) : (
@@ -402,24 +395,16 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
               spellCheck={false}
               onChange={(e) => onTextChange(e.target.value)}
               onKeyDown={onKey}
-              placeholder={empty ? "Paste code, a GitHub link, or ask anything…" : "Reply or refine…"}
+              placeholder={empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"}
               aria-label="Task prompt"
             />
             <div className="composer-bar">
               <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
               <button className="icon-btn" title="Attach .sol .rs .ts .js .py .md files" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
-              <div className="seg" role="tablist" aria-label="Mode">
-                <button role="tab" aria-selected={mode === "chat"} className={mode === "chat" ? "on" : ""} onClick={() => setMode("chat")} title="Free NEAR AI preflight — no USDC spent">
-                  <Icon name="text" size={14} /> Chat
-                </button>
-                <button role="tab" aria-selected={mode === "task"} className={mode === "task" ? "on" : ""} onClick={() => setMode("task")} title="Lock USDC in escrow and dispatch to the workers">
-                  <Icon name="shield" size={14} /> Task
-                </button>
-              </div>
               <div className="ml-auto flex items-center gap-1.5">
                 <div className="relative">
                   <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={`${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
-                    {validBudget ? budget : "—"} USDC · {tier.label.split(" ")[0]} <Icon name="chevron" size={12} />
+                    <Icon name="dots" size={13} /> {validBudget ? budget : "—"} USDC · {tier.label.split(" ")[0]} <Icon name="chevron" size={12} />
                   </button>
                   {pop.open === "budget" && (
                     <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
@@ -447,8 +432,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                     </div>
                   )}
                 </div>
-                <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label={mode === "chat" ? "Send for preflight" : "Lock USDC and start task"} title={sendLabel}>
-                  <Icon name="send" size={17} />
+                <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label="Send" title={sendLabel}>
+                  <Icon name="send" size={16} />
                 </button>
               </div>
             </div>
@@ -489,7 +474,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                 </div>
               )}
             </div>
-            <span className="tray-hint">{mode === "chat" ? "Free preflight" : `Locks ${validBudget ? budget : "—"} USDC`}</span>
+            <span className="tray-hint">Free check first · USDC locks when you confirm</span>
           </div>
         </div>
 
