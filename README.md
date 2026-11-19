@@ -132,6 +132,12 @@ npm start
 
 One process runs both workers. The primary handles `TaskCreated`; the backup handles `TaskReassigned`. While auditing, a worker calls `sendHeartbeat()` every `max(10, heartbeatInterval / 2)` seconds. If the escrow rejects it with `NotActiveAgent` or `InvalidStatus`, the worker stands down instead of retrying.
 
+### Capabilities
+
+Every task carries one of six capabilities, stored on-chain as a `[snowmoon:capability=<id>]` header on the task spec (older tasks without it are Security Audits): `security-audit`, `analysis`, `research`, `code-review`, `summarization`, `data-extraction`. `agent/src/capabilities.ts` holds a strict playbook per capability (DOs, DON'Ts, required output sections, verification standard), ported from the SnowMoon capability rules. The rules apply even when the client gives no instructions: a Security Audit always runs the Reentrancy, Access Control, Arithmetic & Logic and External Calls & DoS checklist, classifies severity as Critical/High/Medium/Low, and gives an exploit scenario and patched code per finding.
+
+Source files reach the model with a line-number gutter. GitHub file and repo links in the task are fetched by the worker (repos: the highest-risk files first). After the model answers, the worker checks the deliverable for every required section, checklist item and valid line reference; if anything is missing it asks for one corrected pass, and anything still missing is listed under "Verification Notes".
+
 Audits go to NEAR AI Cloud, `https://cloud-api.near.ai/v1/chat/completions` (the older `api.near.ai` endpoint now returns HTTP 410), with the model chosen by tier. With `NEAR_AI_API_KEY` blank, or if the request fails, a deterministic rule-based analyzer produces the report (reentrancy, access control, timestamp and block pitfalls, gas). The report is stored by the worker and its URL plus SHA-256 is written on-chain; the dashboard re-hashes what it downloads.
 
 | Endpoint | Purpose |
@@ -140,6 +146,8 @@ Audits go to NEAR AI Cloud, `https://cloud-api.near.ai/v1/chat/completions` (the
 | `POST /kill-primary` | Halts the primary's heartbeats and audits immediately |
 | `POST /revive-primary` | Restarts the primary for the next run |
 | `GET /reports/:taskId` | Markdown audit report |
+| `POST /preflight` | Free Chat-mode check: `{ capability, input, budgetUsdc, history? }` → verdict (`ready`, `needs_input`, `mismatch`), detected input, execution plan, reply. Uses the Fast model; 30 requests per IP per 10 minutes |
+| `GET /capabilities` | The six capability playbooks (sections and checklist) |
 | `GET /logs?after=<seq>` | Live terminal events (audit locked, heartbeats, kill, Reactive callbacks, submissions) |
 | `GET /proof/:taskId` | 3-Tx proof for one audit: Origin, Reactive and Callback tx hashes |
 
@@ -161,12 +169,14 @@ Browser reads go through the `/api/rpc` route, which forwards read-only JSON-RPC
 
 Wallets: with `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` blank, RainbowKit offers the injected browser wallet only, so no API key is needed.
 
+The workspace is a single prompt composer: `+` attaches `.sol .rs .ts .js .py .md` files (or drop them in), `@` picks the capability, the budget pill sets the USDC tier and timers, and the gear holds worker routing. **Chat** runs the free NEAR AI preflight; **Task** approves and locks USDC in the escrow. The **Terminal** button in the top bar opens the slide-over drawer with the live agent stream, the kill switch, and the selected task's deliverable, Approve & Pay and 3-Tx proof. The left rail switches to the Tasks & Escrow Ledger and Workforce & Reactive Health views.
+
 ## Live failover demo
 
 1. Connect a wallet on Base Sepolia and click **Mint 1,000 Test USDC**.
-2. Paste Solidity code, pick **15 USDC** (Deep Reasoning) and **Demo Fast-Mode** (60s heartbeat, 120s review, 300s execution), then lock the USDC.
+2. Paste Solidity code (or click the SnowVault suggestion), optionally check it in **Chat**, then switch to **Task**, pick **15 USDC · Deep** and **Demo Fast-Mode** (60s heartbeat, 120s review, 300s execution) and send. The terminal drawer opens on the new task.
 3. The primary agent picks the task up and the heartbeat bar keeps refilling.
-4. Click **Kill Primary AI Agent**. The bar runs down to zero.
+4. Click **Kill Primary AI Agent** in the drawer. The bar runs down to zero.
 5. Reactive Lasna detects the lapsed heartbeat and calls `onAgentOffline`. The card flips to **Reassigned** and the proof ledger shows the three transactions. If Base Sepolia is quiet, click **Send Wake-Up Tick**.
 6. The backup agent submits the report. Click **Approve & Pay**, or wait 120 seconds for the auto-release.
 7. Click **Revive Primary AI** before the next run.

@@ -6,6 +6,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
+import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useChainNow, useProof, useReport, useTasks, useTx } from "@/lib/hooks";
@@ -16,7 +17,7 @@ const STATE_BADGE = ["badge-accent", "badge-accent", "badge-amber", "badge-amber
 
 type DrawerMode = "report" | "proof";
 
-function ReportBody({ uri }: { uri: string }) {
+export function ReportBody({ uri }: { uri: string }) {
   const { data, isLoading, error } = useReport(uri, true);
   if (!/^https?:\/\//.test(uri)) return <p className="mono break-all text-muted">{uri}</p>;
   if (isLoading) return <p className="text-xs text-muted">Loading report…</p>;
@@ -73,14 +74,14 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
   }, [onClose]);
   // Portal to <body>: the cards' backdrop-filter would otherwise trap a fixed-position drawer inside them.
   return createPortal(
-    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Audit #${task.id}`}>
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`Task #${task.id}`}>
       <button className="absolute inset-0 cursor-default bg-black/60 backdrop-blur-sm" aria-label="Close" onClick={onClose} />
       <aside className="drawer relative flex h-full w-full max-w-[720px] flex-col">
         <div className="flex items-center justify-between gap-3 border-b border-line px-6 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
-            <h2 className="text-[15px] font-semibold text-ink">Audit #{task.id.toString()}</h2>
+            <h2 className="text-[15px] font-semibold text-ink">Task #{task.id.toString()}</h2>
             <span className={`badge ${STATE_BADGE[task.status]}`}>{STATE[task.status]}</span>
-            <span className="text-xs text-muted">{mode === "report" ? "Vulnerability report" : "3-Tx cross-chain proof"}</span>
+            <span className="text-xs text-muted">{mode === "report" ? `${capabilityById(describeSpec(task.targetCodeOrSpec).capability).label} deliverable` : "3-Tx cross-chain proof"}</span>
           </div>
           <button className="btn btn-sm" onClick={onClose}>Close</button>
         </div>
@@ -93,7 +94,7 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
   );
 }
 
-function Row({ task, open }: { task: Task; open: (t: Task, m: DrawerMode) => void }) {
+function Row({ task, open, onOpenLive }: { task: Task; open: (t: Task, m: DrawerMode) => void; onOpenLive?: (id: bigint) => void }) {
   const { address, chainId } = useAccount();
   const tx = useTx();
   const { data: proof } = useProof(task);
@@ -101,14 +102,15 @@ function Row({ task, open }: { task: Task; open: (t: Task, m: DrawerMode) => voi
   const worker = failedOver ? task.backupAgent : task.primaryAgent;
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
   const tier = TIERS[task.tier] ?? TIERS[0];
-  const title = /contract\s+(\w+)/.exec(task.targetCodeOrSpec)?.[1] ?? task.targetCodeOrSpec.slice(0, 40);
+  const spec = describeSpec(task.targetCodeOrSpec);
+  const title = spec.title;
 
   return (
     <tr>
       <td>
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate font-medium text-ink">{title}</span>
-          <span className="mono text-[11px] text-muted-2">#{task.id.toString()} · {tier.label}</span>
+          <span className="max-w-[260px] truncate font-medium text-ink" title={title}>{title}</span>
+          <span className="mono text-[11px] text-muted-2">#{task.id.toString()} · {capabilityById(spec.capability).label} · {tier.label}</span>
         </div>
       </td>
       <td>
@@ -140,6 +142,7 @@ function Row({ task, open }: { task: Task; open: (t: Task, m: DrawerMode) => voi
               {tx.pending ? "Paying…" : "Approve & Pay"}
             </button>
           )}
+          {onOpenLive && task.status <= 2 && <button className="btn btn-sm" onClick={() => onOpenLive(task.id)}>Live</button>}
           <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => open(task, "report")}>View Report</button>
           <button className="btn btn-sm" onClick={() => open(task, "proof")}>3-Tx Proof</button>
         </div>
@@ -154,7 +157,7 @@ export function useDrawer() {
   return { state, open: (t: Task, mode: DrawerMode) => setState({ id: t.id, mode }), close: () => setState(null) };
 }
 
-export function AuditsLedger() {
+export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void } = {}) {
   const { data, isLoading, error } = useTasks();
   const drawer = useDrawer();
   const active = drawer.state && data?.tasks.find((t) => t.id === drawer.state!.id);
@@ -162,25 +165,25 @@ export function AuditsLedger() {
   return (
     <section className="card !px-0 !pb-2">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-6">
-        <h2 className="card-title">Audits &amp; Escrow Ledger</h2>
-        <span className="text-xs text-muted-2">{data ? `${data.count} audit${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : "Reading Base Sepolia…"}</span>
+        <h2 className="card-title">Tasks &amp; Escrow Ledger</h2>
+        <span className="text-xs text-muted-2">{data ? `${data.count} task${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : "Reading Base Sepolia…"}</span>
       </div>
       <div className="table-wrap">
         <table className="ledger">
           <thead>
-            <tr><th>Audit</th><th>Active worker</th><th>Amount</th><th>State</th><th className="!text-right">Action</th></tr>
+            <tr><th>Task</th><th>Active worker</th><th>Amount</th><th>State</th><th className="!text-right">Action</th></tr>
           </thead>
           <tbody>
             {!ESCROW_ADDRESS ? (
-              <tr><td colSpan={5} className="empty-row">Set NEXT_PUBLIC_ESCROW_ADDRESS to load audits.</td></tr>
+              <tr><td colSpan={5} className="empty-row">Set NEXT_PUBLIC_ESCROW_ADDRESS to load tasks.</td></tr>
             ) : error ? (
               <tr><td colSpan={5} className="empty-row !text-neg">Could not read the escrow: {(error as Error).message.split("\n")[0]}</td></tr>
             ) : isLoading ? (
-              <tr><td colSpan={5} className="empty-row">Loading audits…</td></tr>
+              <tr><td colSpan={5} className="empty-row">Loading tasks…</td></tr>
             ) : !data?.tasks.length ? (
-              <tr><td colSpan={5} className="empty-row">No audits yet. Mint Test USDC and create the first one.</td></tr>
+              <tr><td colSpan={5} className="empty-row">No tasks yet. Mint Test USDC and create the first one from New Task.</td></tr>
             ) : (
-              data.tasks.map((t) => <Row key={t.id.toString()} task={t} open={drawer.open} />)
+              data.tasks.map((t) => <Row key={t.id.toString()} task={t} open={drawer.open} onOpenLive={onOpenLive} />)
             )}
           </tbody>
         </table>

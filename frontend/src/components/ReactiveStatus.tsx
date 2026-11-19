@@ -13,23 +13,27 @@ export function ReactiveStatus() {
   const base = usePublicClient({ chainId: BASE_SEPOLIA_ID });
   const { data: agent } = useAgentStatus();
   const { data } = useQuery({
-    queryKey: ["reserves", ESCROW_ADDRESS, REACTIVE_ADDRESS],
+    queryKey: ["reserves", ESCROW_ADDRESS, REACTIVE_ADDRESS, agent?.agents?.primary],
     refetchInterval: 15_000,
     enabled: !!base,
     queryFn: async () => ({
       escrow: ESCROW_ADDRESS ? await base!.getBalance({ address: ESCROW_ADDRESS }) : null,
       reactive: REACTIVE_ADDRESS ? await lasna.getBalance({ address: REACTIVE_ADDRESS }).catch(() => null) : null,
+      primary: agent?.agents?.primary ? await base!.getBalance({ address: agent.agents.primary }) : null,
+      backup: agent?.agents?.backup ? await base!.getBalance({ address: agent.agents.backup }) : null,
     }),
   });
   const idx = (agent as { indexer?: { ready: boolean; baseBlock: string; reactiveBlock: string; reactiveError: string | null } } | undefined)?.indexer;
   const rows = [
     { k: "Escrow · Base Sepolia", v: ESCROW_ADDRESS, href: ESCROW_ADDRESS && `${BASESCAN}/address/${ESCROW_ADDRESS}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
+    { k: "Primary worker · Base Sepolia", v: agent?.agents?.primary, href: agent?.agents?.primary && `${BASESCAN}/address/${agent.agents.primary}`, extra: data?.primary != null ? `${Number(formatEther(data.primary)).toFixed(4)} ETH for heartbeats & submissions` : "" },
+    { k: "Backup worker · Base Sepolia", v: agent?.agents?.backup, href: agent?.agents?.backup && `${BASESCAN}/address/${agent.agents.backup}`, extra: data?.backup != null ? `${Number(formatEther(data.backup)).toFixed(4)} ETH for heartbeats & submissions` : "" },
     { k: "Reactive · Lasna", v: REACTIVE_ADDRESS, href: REACTIVE_ADDRESS && `${REACTSCAN}/address/${REACTIVE_ADDRESS}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} lREACT gas reserve` : "" },
   ];
   return (
     <section className="card">
       <div className="card-head">
-        <h2 className="card-title">Reactive Failover Network</h2>
+        <h2 className="card-title">Contracts, Gas Reserves &amp; Worker Wallets</h2>
         <span className={`badge ${idx?.ready ? "badge-pos" : ""}`}>{idx?.ready ? "Indexer synced" : "Indexer starting"}</span>
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">

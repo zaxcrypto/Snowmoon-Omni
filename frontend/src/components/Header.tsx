@@ -5,7 +5,8 @@ import { useAccount, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
 import { BASE_SEPOLIA_ID, MINT_AMOUNT, USDC_ADDRESS } from "@/lib/config";
 import { formatUsdc } from "@/lib/format";
-import { useTx, useUsdc } from "@/lib/hooks";
+import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
+import { Icon } from "./Icons";
 
 function Wordmark() {
   // SnowMoon wordmark, ported from the reference repo.
@@ -29,7 +30,9 @@ function Wordmark() {
   );
 }
 
-export function Header() {
+export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boolean; onToggleTerminal: () => void }) {
+  const { data: agent } = useAgentStatus();
+  const running = agent?.activeTasks?.length ?? 0;
   const { address, isConnected, chainId } = useAccount();
   const { switchChain, isPending: switching } = useSwitchChain();
   const { data: usdc } = useUsdc();
@@ -37,16 +40,14 @@ export function Header() {
   const wrongChain = isConnected && chainId !== BASE_SEPOLIA_ID;
 
   return (
-    <header className="sticky top-0 z-40 border-b border-line bg-bg">
-      <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-7">
+    <header className="topbar">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-6">
         <div className="flex items-center gap-3">
           <Wordmark />
           <span className="badge badge-accent">OMNI</span>
-          <span className="badge hidden sm:inline-flex">
-            <span className="dot text-pos" /> Base Sepolia · 84532
-          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <span className="badge hidden md:inline-flex">Base Sepolia · 84532</span>
           {isConnected && !wrongChain && (
             <span className="badge mono !text-xs !text-ink" title="Test USDC balance">
               {formatUsdc(usdc?.balance)} USDC
@@ -69,6 +70,10 @@ export function Header() {
             </button>
           )}
           <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
+          <button className={`term-toggle ${terminalOpen ? "on" : ""}`} aria-pressed={terminalOpen} onClick={onToggleTerminal} title="Toggle the live agent terminal">
+            <Icon name="terminal" size={15} /> Terminal
+            {running > 0 && <span className="term-count">{running}</span>}
+          </button>
         </div>
       </div>
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}

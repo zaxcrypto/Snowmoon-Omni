@@ -1,0 +1,35 @@
+export const CAPABILITIES = [
+  { id: "security-audit", label: "Security Audit", icon: "shield", hint: "Paste Solidity / Rust / TS code, attach a file, or link a GitHub repo to audit…", chip: "Audit the SnowVault sample contract" },
+  { id: "analysis", label: "Analysis", icon: "chart", hint: "Describe what to analyse: metrics, logs, a system, or a document…", chip: "Analyse the failover risks of a single-agent escrow" },
+  { id: "research", label: "Research", icon: "search", hint: "Ask a research question or paste docs / URLs to investigate…", chip: "Research Reactive Network cron vs event wake-ups" },
+  { id: "code-review", label: "Code Review", icon: "code", hint: "Paste code or link a GitHub file / PR to review…", chip: "Review a TypeScript worker for race conditions" },
+  { id: "summarization", label: "Summarization", icon: "text", hint: "Paste an article, spec or transcript to summarise…", chip: "Summarize the ERC-4626 vault standard" },
+  { id: "data-extraction", label: "Data Extraction", icon: "table", hint: "Paste text, JSON or a page URL and say which fields to extract…", chip: "Extract token fields from a JSON payload" },
+] as const;
+
+export type CapabilityId = (typeof CAPABILITIES)[number]["id"];
+export const capabilityById = (id: string) => CAPABILITIES.find((c) => c.id === id) ?? CAPABILITIES[0];
+
+export interface AttachedFile { name: string; content: string; size: number }
+
+export const MAX_SPEC_CHARS = 24_000;
+
+/** On-chain spec: capability header, client instructions, then SnowMoon-style attached file blocks. */
+export function encodeSpec(capability: CapabilityId, text: string, files: AttachedFile[]): string {
+  const cap = capabilityById(capability);
+  let base = text.trim();
+  if (!base && files.length) base = `Perform a ${cap.label.toLowerCase()} of the attached file${files.length > 1 ? "s" : ""} (${files.map((f) => f.name).join(", ")}).`;
+  const blocks = files.map((f) => `--- ATTACHED CODE FILE: ${f.name} ---\n\`\`\`${(f.name.split(".").pop() || "txt").toLowerCase()}\n${f.content}\n\`\`\``);
+  return [`[snowmoon:capability=${capability}]`, base, ...blocks].filter(Boolean).join("\n\n");
+}
+
+export function describeSpec(spec: string): { capability: CapabilityId; title: string } {
+  const m = /^\[snowmoon:capability=([a-z-]+)\]\s*/.exec(spec);
+  const capability = (m ? capabilityById(m[1]!).id : "security-audit") as CapabilityId;
+  const body = m ? spec.slice(m[0].length) : spec;
+  const file = /--- ATTACHED CODE FILE: (.+?) ---/.exec(body)?.[1];
+  const contract = /\b(?:contract|library)\s+(\w+)/.exec(body)?.[1];
+  const firstLine = body.split("\n").find((l) => l.trim() && !l.startsWith("---"))?.trim() ?? "";
+  const title = /^(\/\/|pragma|import)/.test(firstLine) ? contract ?? file ?? "Pasted code" : firstLine.slice(0, 60) || file || contract || "Untitled task";
+  return { capability, title };
+}
