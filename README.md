@@ -32,11 +32,35 @@ Dashboard: https://snowmoon-omni.vercel.app
 
 | Contract | Chain | Address |
 |---|---|---|
-| `MockUSDC` | Base Sepolia | [`0x0E96df7C7Ab3434c9ed10CA1eDD09b59aA420AFA`](https://sepolia.basescan.org/address/0x0E96df7C7Ab3434c9ed10CA1eDD09b59aA420AFA) |
-| `SnowMoonEscrow` | Base Sepolia | [`0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93`](https://sepolia.basescan.org/address/0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93) |
-| `SnowMoonReactive` | Reactive Lasna | [`0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4`](https://lasna.reactscan.net/address/0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4) |
+| `MockUSDC (EIP-3009)` | Base Sepolia | [`0x3746bDAF3A15Bc2B1Fcf099726B050785357c863`](https://sepolia.basescan.org/address/0x3746bDAF3A15Bc2B1Fcf099726B050785357c863) |
+| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x646B9eC0b0b504B9A8D144BdBfeF015D91bADAC5`](https://sepolia.basescan.org/address/0x646B9eC0b0b504B9A8D144BdBfeF015D91bADAC5) |
+| `SnowMoonEscrow v2` | Base Sepolia | [`0xF20F1C2f30d78bc7cfdbeaf7fdCe33527338bA48`](https://sepolia.basescan.org/address/0xF20F1C2f30d78bc7cfdbeaf7fdCe33527338bA48) |
+| `SnowMoonReactive` | Reactive Lasna | [`0xDE1e7Fc014a7f4459EffA42e808055A773D4Bc89`](https://lasna.reactscan.net/address/0xDE1e7Fc014a7f4459EffA42e808055A773D4Bc89) |
+| `x402 specialist wallet` | Base Sepolia | [`0xD098944c27857f8094E831B2ec8214DA181fED9b`](https://sepolia.basescan.org/address/0xD098944c27857f8094E831B2ec8214DA181fED9b) |
+
+Worker wallets: primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4`, backup `0x0FCbD06cc0675F4baFD920E21d9046498337600E` (both allowlisted in the pool).
+
+The v1 set (MockUSDC `0x0E96…0AFA`, escrow `0xC37e…9B93`, reactive `0x9D62…d5a4`) is retired; its settled task #1 stays on-chain.
 
 The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Agent worker (Railway): https://agent-production-3465c7d9.up.railway.app (`GET /status`).
+
+## Five acts: one watchdog for liveness and liquidity
+
+SnowMoon Omni now combines Reactive Network's watchdog with a Snapfall-style working-capital pool. The same Origin → Reactive → Callback proof chain covers crashes **and** capital.
+
+| Act | What happens | Proof |
+|---|---|---|
+| 1. Lock | Client locks USDC in `SnowMoonEscrow`; the primary agent starts and heartbeats on-chain | `TaskCreated`, `AgentHeartbeat` |
+| 2. Failover | Kill the primary: Reactive Lasna sees the missed heartbeat and calls `onAgentOffline`; the backup takes over | Origin → Reactive → `TaskReassigned` |
+| 3. Escalate | `verifyDeliverable()` fails twice, NEAR AI is unavailable, or the operator presses **Trigger Escalation / Force Specialist**: the agent emits `EscalationRequested`; Reactive calls back `onEscalationApproved` | Origin → Reactive → `EscalationApproved` |
+| 4. Advance + hire | Inside that callback `SnowMoonFloatPool` advances working capital to the active agent (rate from its on-chain record). The agent hires a deep-reasoning specialist over **x402**: `402 Payment Required` → EIP-3009 `transferWithAuthorization` signed by the agent → settled on Base Sepolia before the work is released | `AdvanceIssued`, USDC `AuthorizationUsed` |
+| 5. Waterfall | The merged report is submitted. On approval (or Reactive auto-release) `_payout` repays the pool **first** (principal + 2% fee) and pays the agent the net, in one transaction; the agent's advance rate rises 5% | `AdvanceSettled`, `AdvanceRepaid`, `RateChanged` |
+
+**Credit curve:** `rate = clamp(50% + 5% × accepted − 15% × written off, 30%, 85%)`. Fee 2%, of which 20% funds a first-loss reserve. A refunded task writes its advance off against the reserve first, then LP capital. Advances only go to allowlisted worker wallets, one per task, capped at 25% of pool assets per agent and 80% utilization.
+
+**Testnet only, Circle-ready:** x402 settles through a self-facilitator (the specialist's relayer broadcasts the signed EIP-3009 authorization), so judges need nothing beyond Base Sepolia and Lasna. `agent/src/x402.ts` keeps the wire format (v1 body + v2 `payment-required` header, CAIP-2 `eip155:84532`) separate from settlement, which is the slot for a Circle Gateway facilitator / Developer Wallet on mainnet.
+
+**Demo:** open the terminal drawer, press **Trigger Escalation / Force Specialist** (beside **Kill Primary AI Agent**), lock a task, and watch: escalation → Reactive callback → FloatPool advance → x402 payment → merged report → Approve & Pay → pool repaid first. The **Float Pool** page shows TVL, idle liquidity, outstanding advances, reserve, per-agent rates and rate history.
 
 ## Repository layout
 
