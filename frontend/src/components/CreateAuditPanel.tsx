@@ -110,16 +110,21 @@ export function CreateAuditPanel() {
         placeholder="// paste Solidity source here"
       />
 
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="label" htmlFor="primary">Primary agent</label>
-          <input id="primary" className="field mono !text-xs" value={primary} placeholder="0x…" onChange={(e) => setPrimaryInput(e.target.value.trim())} />
+      <details className="flow mt-4 px-3.5 py-2.5 open:pb-3.5">
+        <summary className="cursor-pointer select-none text-xs font-semibold text-muted-2">
+          Advanced: Worker Routing <span className="font-normal text-muted">(pre-filled with the default workers)</span>
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor="primary">Primary agent</label>
+            <input id="primary" className="field mono !text-xs" value={primary} placeholder="0x…" onChange={(e) => setPrimaryInput(e.target.value.trim())} />
+          </div>
+          <div>
+            <label className="label" htmlFor="backup">Backup agent</label>
+            <input id="backup" className="field mono !text-xs" value={backup} placeholder="0x… (empty = refund on failure)" onChange={(e) => setBackupInput(e.target.value.trim())} />
+          </div>
         </div>
-        <div>
-          <label className="label" htmlFor="backup">Backup agent</label>
-          <input id="backup" className="field mono !text-xs" value={backup} placeholder="0x… (empty = refund on failure)" onChange={(e) => setBackupInput(e.target.value.trim())} />
-        </div>
-      </div>
+      </details>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div>
