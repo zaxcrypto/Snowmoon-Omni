@@ -140,6 +140,10 @@ Audits go to NEAR AI Cloud, `https://cloud-api.near.ai/v1/chat/completions` (the
 | `POST /kill-primary` | Halts the primary's heartbeats and audits immediately |
 | `POST /revive-primary` | Restarts the primary for the next run |
 | `GET /reports/:taskId` | Markdown audit report |
+| `GET /logs?after=<seq>` | Live terminal events (audit locked, heartbeats, kill, Reactive callbacks, submissions) |
+| `GET /proof/:taskId` | 3-Tx proof for one audit: Origin, Reactive and Callback tx hashes |
+
+The worker also indexes every escrow event from `ESCROW_DEPLOY_BLOCK` and every `CallbackDispatched` log on Lasna from `REACTIVE_DEPLOY_BLOCK`. It reads logs from `LOG_RPC_URL` in `LOG_BLOCK_RANGE` chunks: public Base Sepolia allows 200-block `eth_getLogs`, while Alchemy's free tier allows only 10, so keep logs on the public node even when `BASE_SEPOLIA_RPC_URL` is Alchemy.
 
 The control endpoints have no authentication. Run the worker on localhost or behind your own access control.
 
@@ -152,6 +156,8 @@ cp .env.example .env.local   # contract + agent addresses
 npm run build
 npm run dev                  # http://localhost:3000
 ```
+
+Browser reads go through the `/api/rpc` route, which forwards read-only JSON-RPC methods to the server-only `BASE_SEPOLIA_RPC_URL`, so a keyed RPC URL never reaches the browser bundle. The 3-Tx proof ledger and the live terminal come from the agent's `/proof` and `/logs` endpoints.
 
 Wallets: with `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` blank, RainbowKit offers the injected browser wallet only, so no API key is needed.
 
