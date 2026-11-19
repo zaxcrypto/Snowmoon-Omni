@@ -180,6 +180,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const [thinking, setThinking] = useState(false);
   const [notice, setNotice] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [shuffle, setShuffle] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -339,8 +340,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     <div className={`canvas ${empty ? "is-empty" : "has-thread"}`}>
       {empty ? (
         <div className="canvas-hero">
+          <span className="hero-icon" aria-hidden><Icon name="moon" size={22} /></span>
           <h1 className="hero-title">What should SnowMoon execute?</h1>
-          <p className="hero-sub">Scope it for free in <b>Chat</b>, then switch to <b>Task</b> to lock USDC on Base Sepolia. Reactive Lasna keeps the job alive if a worker dies.</p>
         </div>
       ) : (
         <div className="thread" role="log" aria-live="polite">
@@ -375,43 +376,91 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       )}
 
       <div className="composer-wrap">
-        <div
-          className={`composer ${dragging ? "dragging" : ""}`}
-          onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-        >
-          {files.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {files.map((f) => (
-                <span key={f.name} className="file-chip">
-                  <Icon name="clip" size={12} />
-                  <span className="mono">{f.name}</span>
-                  <span className="text-muted-2">{f.content.split("\n").length} lines</span>
-                  <button aria-label={`Remove ${f.name}`} onClick={() => setFiles((cur) => cur.filter((c) => c.name !== f.name))}><Icon name="close" size={11} /></button>
-                </span>
-              ))}
+        <div className="composer-shell" ref={pop.ref}>
+          <div
+            className={`composer ${dragging ? "dragging" : ""}`}
+            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+          >
+            {files.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {files.map((f) => (
+                  <span key={f.name} className="file-chip">
+                    <Icon name="clip" size={12} />
+                    <span className="mono">{f.name}</span>
+                    <span className="text-muted-2">{f.content.split("\n").length} lines</span>
+                    <button aria-label={`Remove ${f.name}`} onClick={() => setFiles((cur) => cur.filter((c) => c.name !== f.name))}><Icon name="close" size={11} /></button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <textarea
+              ref={textarea}
+              rows={1}
+              value={text}
+              spellCheck={false}
+              onChange={(e) => onTextChange(e.target.value)}
+              onKeyDown={onKey}
+              placeholder={empty ? "Paste code, a GitHub link, or ask anything…" : "Reply or refine…"}
+              aria-label="Task prompt"
+            />
+            <div className="composer-bar">
+              <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
+              <button className="icon-btn" title="Attach .sol .rs .ts .js .py .md files" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
+              <div className="seg" role="tablist" aria-label="Mode">
+                <button role="tab" aria-selected={mode === "chat"} className={mode === "chat" ? "on" : ""} onClick={() => setMode("chat")} title="Free NEAR AI preflight — no USDC spent">
+                  <Icon name="text" size={14} /> Chat
+                </button>
+                <button role="tab" aria-selected={mode === "task"} className={mode === "task" ? "on" : ""} onClick={() => setMode("task")} title="Lock USDC in escrow and dispatch to the workers">
+                  <Icon name="shield" size={14} /> Task
+                </button>
+              </div>
+              <div className="ml-auto flex items-center gap-1.5">
+                <div className="relative">
+                  <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={`${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
+                    {validBudget ? budget : "—"} USDC · {tier.label.split(" ")[0]} <Icon name="chevron" size={12} />
+                  </button>
+                  {pop.open === "budget" && (
+                    <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
+                      <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Budget → NEAR AI model</div>
+                      {BUDGETS.map((b) => {
+                        const t = TIERS[tierIndexForBudget(Number(b.v))];
+                        return (
+                          <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => setBudget(b.v)}>
+                            <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
+                          </button>
+                        );
+                      })}
+                      <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
+                        Custom
+                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} aria-label="Custom USDC budget" />
+                        USDC
+                      </label>
+                      <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
+                      <div className="flex gap-1.5 px-1">
+                        {(Object.keys(TIMER_PRESETS) as TimerPreset[]).map((k) => (
+                          <button key={k} className={`pill ${preset === k ? "pill-on" : ""}`} onClick={() => setPreset(k)}>{TIMER_PRESETS[k].label}</button>
+                        ))}
+                      </div>
+                      <p className="mt-2 px-1 text-[11px] text-muted-2">{TIMER_PRESETS[preset].detail}</p>
+                    </div>
+                  )}
+                </div>
+                <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label={mode === "chat" ? "Send for preflight" : "Lock USDC and start task"} title={sendLabel}>
+                  <Icon name="send" size={17} />
+                </button>
+              </div>
             </div>
-          )}
-          <textarea
-            ref={textarea}
-            rows={1}
-            value={text}
-            spellCheck={false}
-            onChange={(e) => onTextChange(e.target.value)}
-            onKeyDown={onKey}
-            placeholder={`${cap.hint}  (type @ to switch capability)`}
-            aria-label="Task prompt"
-          />
-          <div className="composer-bar" ref={pop.ref}>
-            <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
-            <button className="icon-btn" title="Attach code or spec files (.sol .rs .ts .js .py .md)" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
+          </div>
+
+          <div className="composer-tray">
             <div className="relative">
-              <button className="chip-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
-                <Icon name="at" size={14} /> {cap.label} <Icon name="chevron" size={12} />
+              <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
+                <Icon name={cap.icon} size={14} /> {cap.label}
               </button>
               {pop.open === "cap" && (
-                <div className="popover" role="menu">
+                <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
                   <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Capability{capFilter ? ` · @${capFilter}` : ""}</div>
                   {caps.map((c) => (
                     <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
@@ -423,78 +472,41 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
               )}
             </div>
             <div className="relative">
-              <button className="chip-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")}>
-                <Icon name="clock" size={14} /> {validBudget ? budget : "—"} USDC · {tier.label.split(" ")[0]} · {preset === "fast" ? "Fast-Mode" : "Standard"} <Icon name="chevron" size={12} />
+              <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
+                <Icon name="gear" size={14} /> Worker routing
               </button>
-              {pop.open === "budget" && (
-                <div className="popover !min-w-[270px] p-3">
-                  <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Budget → NEAR AI model</div>
-                  {BUDGETS.map((b) => {
-                    const t = TIERS[tierIndexForBudget(Number(b.v))];
-                    return (
-                      <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => setBudget(b.v)}>
-                        <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
-                      </button>
-                    );
-                  })}
-                  <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
-                    Custom
-                    <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} aria-label="Custom USDC budget" />
-                    USDC
-                  </label>
-                  <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
-                  <div className="flex gap-1.5 px-1">
-                    {(Object.keys(TIMER_PRESETS) as TimerPreset[]).map((k) => (
-                      <button key={k} className={`pill ${preset === k ? "pill-on" : ""}`} onClick={() => setPreset(k)}>{TIMER_PRESETS[k].label}</button>
-                    ))}
-                  </div>
-                  <p className="mt-2 px-1 text-[11px] text-muted-2">{TIMER_PRESETS[preset].detail}</p>
-                </div>
-              )}
-            </div>
-            <div className="relative">
-              <button className="icon-btn" title="Worker routing" aria-label="Worker routing settings" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}><Icon name="gear" size={16} /></button>
               {pop.open === "settings" && (
-                <div className="popover !min-w-[320px] p-3">
+                <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
                   <label className="label" htmlFor="wr-primary">Primary worker</label>
                   <input id="wr-primary" className="field mono !text-xs" value={primary} onChange={(e) => setPrimaryInput(e.target.value.trim())} />
                   <label className="label mt-2.5" htmlFor="wr-backup">Backup worker</label>
                   <input id="wr-backup" className="field mono !text-xs" value={backup} placeholder="empty = refund on failure" onChange={(e) => setBackupInput(e.target.value.trim())} />
-                  <p className="mt-2 text-[11px] text-muted-2">Defaults are the Railway Primary &amp; Backup wallets. Only change these to route to your own workers.</p>
+                  <p className="mt-2 text-[11px] text-muted-2">Defaults are the Railway Primary &amp; Backup wallets.</p>
                   {(primaryInput !== null || backupInput !== null) && (
                     <button className="btn btn-sm mt-2" onClick={() => { setPrimaryInput(null); setBackupInput(null); }}>Reset to defaults</button>
                   )}
                 </div>
               )}
             </div>
-            <div className="ml-auto flex min-w-0 items-center gap-2">
-              <span className="hidden truncate text-[11px] text-muted-2 lg:inline">{sendLabel}</span>
-              <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label={mode === "chat" ? "Send for preflight" : "Lock USDC and start task"} title={sendLabel}>
-                <Icon name="send" size={17} />
-              </button>
-            </div>
+            <span className="tray-hint">{mode === "chat" ? "Free preflight" : `Locks ${validBudget ? budget : "—"} USDC`}</span>
           </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
-          <div className="mode-toggle" role="tablist" aria-label="Mode">
-            <button role="tab" aria-selected={mode === "chat"} className={mode === "chat" ? "on" : ""} onClick={() => setMode("chat")}>Chat</button>
-            <button role="tab" aria-selected={mode === "task"} className={mode === "task" ? "on" : ""} onClick={() => setMode("task")}>Task</button>
-          </div>
-          <span className="text-xs text-muted-2">
-            {mode === "chat" ? "Free NEAR AI preflight & scoping — checks your input fits the capability." : `On-chain: approve & lock USDC, dispatch to the Railway workers${isConnected ? "" : " (connect a wallet)"}.`}
-          </span>
-        </div>
         {(notice || tx.error) && <p className="mt-2 text-center text-xs text-neg">{notice || tx.error}</p>}
 
         {empty && (
-          <div className="suggest">
-            {CAPABILITIES.map((c) => (
-              <button key={c.id} className="suggest-chip" onClick={() => applySuggestion(c.id)}>
-                <Icon name={c.icon} size={14} /> {c.chip}
-              </button>
-            ))}
+          <div className="suggest-row">
+            <div className="suggest-track">
+              {[...CAPABILITIES.slice(shuffle), ...CAPABILITIES.slice(0, shuffle)].map((c) => (
+                <button key={c.id} className="suggest-chip" onClick={() => applySuggestion(c.id)}>
+                  <Icon name={c.icon} size={14} /> {c.chip}
+                </button>
+              ))}
+            </div>
+            <button className="icon-btn flex-none" aria-label="Shuffle suggestions" title="Shuffle" onClick={() => setShuffle((n) => (n + 2) % CAPABILITIES.length)}>
+              <Icon name="shuffle" size={15} />
+            </button>
           </div>
         )}
       </div>
