@@ -3,7 +3,7 @@
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { AGENT_URL, BACKUP_AGENT, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, REACTSCAN, TIERS } from "@/lib/config";
+import { AGENT_URL, BACKUP_AGENT, BASE_LABEL, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, REACTIVE_LABEL, REACTSCAN, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { Drawer, ReportBody, STATE, useDrawer } from "./AuditsLedger";
@@ -25,7 +25,7 @@ function Kv({ k, children }: { k: string; children: React.ReactNode }) {
   );
 }
 
-function WorkforceOps() {
+function WorkforceOps({ task }: { task?: Task }) {
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
   const force = useAgentControl();
@@ -37,6 +37,13 @@ function WorkforceOps() {
     <Kv k={name}>
       <span className="ops-stack">
         <span className="mono text-ink-2">{shortAddr(addr)}</span>
+        {addr && (() => {
+          const health = addr.toLowerCase() === data?.agentDetails?.primary.address.toLowerCase()
+            ? data.agentDetails.primary : data?.agentDetails?.backup;
+          return health && <span className={health.quarantined ? "text-neg" : health.strikes > 0 ? "text-muted" : "text-pos"}>
+            {health.quarantined ? "Quarantined" : `Strikes: ${health.strikes}/2`}
+          </span>;
+        })()}
         <span className="ops-status">
           <Dot tone={alive === null ? "muted" : alive ? "pos" : "neg"} />
           <span className={alive === false ? "text-neg" : "text-ink-2"}>{alive === null ? "Unknown" : alive ? "Online" : "Offline"}</span>
@@ -59,6 +66,15 @@ function WorkforceOps() {
           <span className="text-muted-2">Deep reasoning · paid per hire in USDC (EIP-3009) · {data?.forceSpecialist ? <span className="text-pos">force on</span> : "auto on failed verification"}</span>
         </span>
       </Kv>
+      <Kv k="Circuit breaker">
+        <span className={data?.circuitBreaker?.tripped ? "text-neg" : "text-pos"}>
+          {data?.circuitBreaker?.tripped ? "Tripped" : "Armed"}
+        </span>
+        <span className="text-muted-2"> · </span>
+        <span className={data?.circuitBreaker?.paused ? "text-neg" : "text-muted"}>
+          {data?.circuitBreaker?.paused ? "Advances paused" : "Advances active"}
+        </span>
+      </Kv>
       <div className="ops-actions">
         {reachable && !data.primaryAlive ? (
           <button className="ops-btn" disabled={control.pending} onClick={() => control.call("revive-primary")}>
@@ -73,8 +89,8 @@ function WorkforceOps() {
           className={`ops-btn ${data?.forceSpecialist ? "armed" : ""}`}
           disabled={!reachable || force.pending}
           aria-pressed={!!data?.forceSpecialist}
-          title="Escalate every deliverable: EscalationRequested -> Reactive Lasna callback -> FloatPool advance -> x402 specialist hire"
-          onClick={() => force.call("force-specialist", { enabled: !data?.forceSpecialist })}
+          title={task && task.status <= 2 ? "Trigger one-shot escalation for the selected active task" : "Toggle force-specialist mode for future deliverables"}
+          onClick={() => force.call("demo/escalate", task && task.status <= 2 ? { taskId: task.id.toString() } : undefined)}
         >
           {force.pending ? "Updating…" : data?.forceSpecialist ? "Force Specialist: On" : "Trigger Escalation / Force Specialist"}
         </button>
@@ -110,8 +126,8 @@ function EscalationProofView({ proof }: { proof: Proof }) {
     <>
       <div className="ops-subhead"><span>Escalation · FloatPool · x402 specialist</span></div>
       <Kv k="Trigger"><span className="text-ink-2">{e.reason ?? "requested"}</span></Kv>
-      <Kv k="Origin"><span className="text-muted-2">EscalationRequested </span><TxLink hash={e.requestTx ?? loop?.originTx} base={BASESCAN} /></Kv>
-      <Kv k="Reactive"><span className="text-muted-2">Lasna dispatch </span><TxLink hash={loop?.reactiveTx} base={REACTSCAN} /></Kv>
+      <Kv k="Origin"><span className="text-muted-2">EscalationRequested · {BASE_LABEL} </span><TxLink hash={e.requestTx ?? loop?.originTx} base={BASESCAN} /></Kv>
+      <Kv k="Reactive"><span className="text-muted-2">{REACTIVE_LABEL} dispatch </span><TxLink hash={loop?.reactiveTx} base={REACTSCAN} /></Kv>
       <Kv k="Advance">
         {e.declined ? <span className="text-neg">declined by pool </span> : <span className="text-ink-2">{usdc(e.principal)} {e.fee ? `(fee ${usdc(e.fee)}) ` : ""}</span>}
         <TxLink hash={e.advanceTx ?? loop?.callbackTx} base={BASESCAN} />
@@ -226,7 +242,7 @@ export function TerminalDrawer({
       </div>
       <div className="term-drawer-body">
         <Terminal />
-        <WorkforceOps />
+        <WorkforceOps task={task} />
         {tasks.length > 0 && (
           <div className="ops-card !px-3.5 !py-2.5">
             <div className="flex items-center gap-2">

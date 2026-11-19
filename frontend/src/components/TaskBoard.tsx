@@ -4,18 +4,13 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
+import type { Hex } from "viem";
 import { escrowAbi, type Task } from "@/lib/abi";
-import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, REACTIVE_ADDRESS, REACTSCAN, STATUS_LABEL, TIERS } from "@/lib/config";
+import { BASESCAN, BASE_LABEL, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, REACTIVE_ADDRESS, REACTIVE_LABEL, REACTSCAN, STATUS_LABEL, TIERS } from "@/lib/config";
 import { formatDuration, formatUsdc, shortAddr, shortHash } from "@/lib/format";
-import { useChainNow, useProof, useReviewDuration, useReport, useTasks, useTx, type LoopKind, type Proof } from "@/lib/hooks";
+import { useChainNow, useProof, useReviewDuration, useReport, useTasks, useTx, type Proof } from "@/lib/hooks";
 
 const STATUS_BADGE = ["badge-accent", "badge-pos", "badge-amber", "badge-amber", "badge-pos", "badge-pos", "badge-neg"];
-const LOOP_LABEL: Record<LoopKind, string> = {
-  failover: "Agent failover",
-  autoRelease: "Review timeout auto-release",
-  escalation: "Escalation → FloatPool advance",
-  refund: "Execution expiry refund",
-};
 
 export function TxLink({ hash, base }: { hash?: string; base: string }) {
   if (!hash) return <span className="mono text-muted-2">pending</span>;
@@ -70,49 +65,37 @@ export function Countdown({ task, now }: { task: Task; now: number }) {
 }
 
 export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
+  const reactiveTxs = proof?.loops.map((loop) => loop.reactiveTx).filter((hash): hash is Hex => !!hash) ?? [];
+  const callbackTxs = proof?.loops.map((loop) => loop.callbackTx).filter((hash): hash is Hex => !!hash) ?? [];
+  if (proof?.escalation?.advanceTx) callbackTxs.push(proof.escalation.advanceTx);
   return (
     <div className="flow mt-4 overflow-x-auto px-4 py-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-ink">3-Tx Proof Ledger</span>
-        <span className="text-[11px] text-muted-2">Origin Tx → Reactive Tx → Callback Tx</span>
+        <span className="text-xs font-semibold text-ink">Five-Act Proof Ledger</span>
+        <span className="text-[11px] text-muted-2">{BASE_LABEL} → {REACTIVE_LABEL} → {BASE_LABEL}</span>
       </div>
       <table className="w-full min-w-[520px] text-left text-xs">
         <thead className="text-muted-2">
           <tr>
-            <th className="pb-1.5 pr-3 font-medium">Loop</th>
-            <th className="pb-1.5 pr-3 font-medium">Origin Tx · Base Sepolia</th>
-            <th className="pb-1.5 pr-3 font-medium">Reactive Tx · Lasna</th>
-            <th className="pb-1.5 font-medium">Callback Tx · Base Sepolia</th>
+            <th className="pb-1.5 pr-3 font-medium">Escrow Lock</th>
+            <th className="pb-1.5 pr-3 font-medium">Reactive Tx</th>
+            <th className="pb-1.5 pr-3 font-medium">Callback &amp; FloatPool advance</th>
+            <th className="pb-1.5 pr-3 font-medium">x402 settlement</th>
+            <th className="pb-1.5 font-medium">Waterfall payout</th>
           </tr>
         </thead>
         <tbody>
-          {proof?.loops.map((loop) => (
-            <tr key={loop.kind} className="border-t border-line">
-              <td className="py-2 pr-3 text-ink-2">{LOOP_LABEL[loop.kind]}</td>
-              <td className="py-2 pr-3">
-                {loop.originTx || REACTIVE_ADDRESS ? <TxLink hash={loop.originTx} base={BASESCAN} /> : <span className="text-muted-2">not configured</span>}
-              </td>
-              <td className="py-2 pr-3">
-                {loop.reactiveTx ? (
-                  <TxLink hash={loop.reactiveTx} base={REACTSCAN} />
-                ) : REACTIVE_ADDRESS ? (
-                  <a className="text-muted underline underline-offset-4" href={`${REACTSCAN}/address/${REACTIVE_ADDRESS}`} target="_blank" rel="noreferrer">
-                    view contract
-                  </a>
-                ) : (
-                  <span className="text-muted-2">not configured</span>
-                )}
-              </td>
-              <td className="py-2"><TxLink hash={loop.callbackTx} base={BASESCAN} /></td>
-            </tr>
-          ))}
-          {!proof?.loops.length && (
-            <tr className="border-t border-line">
-              <td colSpan={4} className="py-2 text-muted-2">
-                {loading ? "Loading on-chain events…" : "No Reactive callback yet. One fires when a heartbeat, review or execution timer lapses."}
-              </td>
-            </tr>
-          )}
+          <tr className="border-t border-line">
+            <td className="py-2 pr-3"><TxLink hash={proof?.createdTx} base={BASESCAN} /></td>
+            <td className="py-2 pr-3">
+              {reactiveTxs.length ? <div className="flex flex-col items-start gap-1">{reactiveTxs.map((hash) => <TxLink key={hash} hash={hash} base={REACTSCAN} />)}</div> : REACTIVE_ADDRESS ? <a className="text-muted underline underline-offset-4" href={`${REACTSCAN}/address/${REACTIVE_ADDRESS}`} target="_blank" rel="noreferrer">view contract</a> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
+            </td>
+            <td className="py-2 pr-3">
+              {callbackTxs.length ? <div className="flex flex-col items-start gap-1">{callbackTxs.map((hash) => <TxLink key={hash} hash={hash} base={BASESCAN} />)}</div> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
+            </td>
+            <td className="py-2 pr-3"><TxLink hash={proof?.escalation?.specialistTx} base={BASESCAN} /></td>
+            <td className="py-2"><TxLink hash={proof?.escalation?.repayTx ?? proof?.settledTx} base={BASESCAN} /></td>
+          </tr>
         </tbody>
       </table>
       {proof && (
@@ -255,7 +238,7 @@ export function TaskBoard() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
           <h2 className="text-base font-semibold text-ink">Live Task Board</h2>
-          <p className="text-xs text-muted-2">{data ? `${data.count} audit${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : "Reading Base Sepolia…"}</p>
+          <p className="text-xs text-muted-2">{data ? `${data.count} audit${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${BASE_LABEL}…`}</p>
         </div>
         <div className="flex items-center gap-2.5">
           {tick.error && <span className="text-xs text-neg">{tick.error}</span>}
@@ -277,7 +260,7 @@ export function TaskBoard() {
       ) : isLoading ? (
         <div className="card text-sm text-muted">Loading audits…</div>
       ) : !data?.tasks.length ? (
-        <div className="card text-sm text-muted">No audits yet. Mint Test USDC and create the first one.</div>
+        <div className="card text-sm text-muted">No audits yet. {IS_MAINNET ? "Fund your wallet with USDC" : "Mint Test USDC"} and create the first one.</div>
       ) : (
         <div className="space-y-4">
           {data.tasks.map((t) => <TaskCard key={t.id.toString()} task={t} now={now} />)}

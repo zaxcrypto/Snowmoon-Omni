@@ -3,7 +3,7 @@
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useAccount, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
-import { BASE_SEPOLIA_ID, MINT_AMOUNT, USDC_ADDRESS } from "@/lib/config";
+import { BASE_LABEL, BASE_SEPOLIA_ID, IS_MAINNET, MINT_AMOUNT, USDC_ADDRESS } from "@/lib/config";
 import { formatUsdc } from "@/lib/format";
 import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
 import { Icon } from "./Icons";
@@ -47,17 +47,17 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
           <span className="badge badge-accent">OMNI</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="badge hidden md:inline-flex">Base Sepolia · 84532</span>
+          <span className="badge hidden md:inline-flex">{BASE_LABEL}</span>
           {isConnected && !wrongChain && (
-            <span className="badge mono !text-xs !text-ink" title="Test USDC balance">
-              {formatUsdc(usdc?.balance)} USDC
+            <span className="badge mono !text-xs !text-ink" title="USDC balance">
+              USDC · {formatUsdc(usdc?.balance)}
             </span>
           )}
           {wrongChain ? (
             <button className="btn btn-sm btn-neg" disabled={switching} onClick={() => switchChain({ chainId: BASE_SEPOLIA_ID })}>
-              {switching ? "Switching…" : "Switch to Base Sepolia"}
+              {switching ? "Switching…" : `Switch to ${BASE_LABEL.split(" · ")[0]}`}
             </button>
-          ) : (
+          ) : !IS_MAINNET ? (
             <button
               className="btn btn-sm"
               disabled={!isConnected || !USDC_ADDRESS || !!tx.pending}
@@ -68,7 +68,7 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
             >
               {tx.pending ? "Minting…" : "Mint 1,000 Test USDC"}
             </button>
-          )}
+          ) : null}
           <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
           <button className={`term-toggle ${terminalOpen ? "on" : ""}`} aria-pressed={terminalOpen} onClick={onToggleTerminal} title="Toggle the live agent terminal">
             <Icon name="terminal" size={15} /> Terminal

@@ -16,7 +16,7 @@ import { errorMessage } from "./format";
 
 const MAX_TASKS = 12;
 
-/** Chain time in seconds, ticking every second and re-anchored to the latest Base Sepolia block. */
+/** Chain time in seconds, ticking every second and re-anchored to the latest selected Base profile block. */
 export function useChainNow(): number {
   const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
   const { data: offset } = useQuery({
@@ -98,6 +98,11 @@ export interface AgentStatus {
   activeTasks: AgentJob[];
   recentTasks?: AgentJob[];
   agents?: { primary: Address; backup: Address };
+  agentDetails?: {
+    primary: { address: Address; strikes: number; quarantined: boolean };
+    backup: { address: Address; strikes: number; quarantined: boolean };
+  };
+  circuitBreaker?: { tripped: boolean; paused: boolean };
   ai?: { engine: string; models: Record<string, string> };
   forceSpecialist?: boolean;
   specialist?: Address | null;
@@ -122,7 +127,7 @@ export function useAgentControl() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const call = useCallback(
-    async (action: "kill-primary" | "revive-primary" | "force-specialist", body?: Record<string, unknown>) => {
+    async (action: "kill-primary" | "revive-primary" | "force-specialist" | "demo/escalate", body?: Record<string, unknown>) => {
       setPending(true);
       setError("");
       try {
@@ -212,7 +217,8 @@ export interface FloatAdvance {
 }
 export interface FloatData {
   pool: Address; usdc: Address; escrow: Address;
-  totalAssets: string; totalOutstanding: string; idle: string; reserve: string; totalWrittenOff: string; maxAdvance: string;
+  totalAssets: string; totalOutstanding: string; idle: string; reserve: string; totalWrittenOff: string;
+  maxAdvance: string; maxTotalExposure: string; paused: boolean; circuitBreakerTripped: boolean;
   agents: { role: "primary" | "backup"; address: Address; rateBps: number; accepted: number; writtenOff: number }[];
   specialist: Address | null; forceSpecialist: boolean;
   rateHistory: { agent: Address; bps: number; tx: Hex; block: string }[];

@@ -6,12 +6,14 @@ import { useAccount } from "wagmi";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
   BACKUP_AGENT,
+  BASE_LABEL,
   BASE_SEPOLIA_ID,
   BUDGET_PRESETS,
   ESCROW_ADDRESS,
   PRIMARY_AGENT,
   SAMPLE_CONTRACT,
   TIERS,
+  IS_MAINNET,
   TIMER_PRESETS,
   USDC_ADDRESS,
   USDC_DECIMALS,
@@ -30,7 +32,7 @@ export function CreateAuditPanel() {
   const [code, setCode] = useState(SAMPLE_CONTRACT);
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
-  const [budget, setBudget] = useState("15");
+  const [budget, setBudget] = useState(String(BUDGET_PRESETS[2]));
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [created, setCreated] = useState(false);
 
@@ -49,7 +51,7 @@ export function CreateAuditPanel() {
     : !isConnected
       ? "Connect a wallet to create an audit."
       : chainId !== BASE_SEPOLIA_ID
-        ? "Switch your wallet to Base Sepolia."
+        ? `Switch your wallet to ${BASE_LABEL}.`
         : !code.trim()
           ? "Paste the Solidity code to audit."
           : !isAddress(primary)
@@ -61,7 +63,7 @@ export function CreateAuditPanel() {
                 : !validBudget
                   ? "Enter a USDC budget."
                   : usdc && usdc.balance < amount
-                    ? `Insufficient balance (${formatUsdc(usdc.balance)} USDC). Mint Test USDC first.`
+                    ? `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${IS_MAINNET ? "" : " Mint Test USDC first."}`
                     : "";
 
   const needsApproval = !!usdc && usdc.allowance < amount;

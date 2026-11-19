@@ -3,11 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { createPublicClient, formatEther, http } from "viem";
 import { usePublicClient } from "wagmi";
-import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, REACTIVE_ADDRESS, REACTIVE_RPC_URL, REACTSCAN } from "@/lib/config";
+import { BASE_LABEL, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, REACTIVE_ADDRESS, REACTIVE_LABEL, REACTIVE_RPC_URL, REACTSCAN } from "@/lib/config";
 import { shortAddr } from "@/lib/format";
 import { useAgentStatus } from "@/lib/hooks";
 
-const lasna = createPublicClient({ transport: http(REACTIVE_RPC_URL) });
+const reactiveClient = createPublicClient({ transport: http(REACTIVE_RPC_URL) });
 
 export function ReactiveStatus() {
   const base = usePublicClient({ chainId: BASE_SEPOLIA_ID });
@@ -18,17 +18,17 @@ export function ReactiveStatus() {
     enabled: !!base,
     queryFn: async () => ({
       escrow: ESCROW_ADDRESS ? await base!.getBalance({ address: ESCROW_ADDRESS }) : null,
-      reactive: REACTIVE_ADDRESS ? await lasna.getBalance({ address: REACTIVE_ADDRESS }).catch(() => null) : null,
+      reactive: REACTIVE_ADDRESS ? await reactiveClient.getBalance({ address: REACTIVE_ADDRESS }).catch(() => null) : null,
       primary: agent?.agents?.primary ? await base!.getBalance({ address: agent.agents.primary }) : null,
       backup: agent?.agents?.backup ? await base!.getBalance({ address: agent.agents.backup }) : null,
     }),
   });
   const idx = (agent as { indexer?: { ready: boolean; baseBlock: string; reactiveBlock: string; reactiveError: string | null } } | undefined)?.indexer;
   const rows = [
-    { k: "Escrow · Base Sepolia", v: ESCROW_ADDRESS, href: ESCROW_ADDRESS && `${BASESCAN}/address/${ESCROW_ADDRESS}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
-    { k: "Primary worker · Base Sepolia", v: agent?.agents?.primary, href: agent?.agents?.primary && `${BASESCAN}/address/${agent.agents.primary}`, extra: data?.primary != null ? `${Number(formatEther(data.primary)).toFixed(4)} ETH for heartbeats & submissions` : "" },
-    { k: "Backup worker · Base Sepolia", v: agent?.agents?.backup, href: agent?.agents?.backup && `${BASESCAN}/address/${agent.agents.backup}`, extra: data?.backup != null ? `${Number(formatEther(data.backup)).toFixed(4)} ETH for heartbeats & submissions` : "" },
-    { k: "Reactive · Lasna", v: REACTIVE_ADDRESS, href: REACTIVE_ADDRESS && `${REACTSCAN}/address/${REACTIVE_ADDRESS}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} lREACT gas reserve` : "" },
+    { k: `Escrow · ${BASE_LABEL}`, v: ESCROW_ADDRESS, href: ESCROW_ADDRESS && `${BASESCAN}/address/${ESCROW_ADDRESS}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
+    { k: `Primary worker · ${BASE_LABEL}`, v: agent?.agents?.primary, href: agent?.agents?.primary && `${BASESCAN}/address/${agent.agents.primary}`, extra: data?.primary != null ? `${Number(formatEther(data.primary)).toFixed(4)} ETH for heartbeats & submissions` : "" },
+    { k: `Backup worker · ${BASE_LABEL}`, v: agent?.agents?.backup, href: agent?.agents?.backup && `${BASESCAN}/address/${agent.agents.backup}`, extra: data?.backup != null ? `${Number(formatEther(data.backup)).toFixed(4)} ETH for heartbeats & submissions` : "" },
+    { k: REACTIVE_LABEL, v: REACTIVE_ADDRESS, href: REACTIVE_ADDRESS && `${REACTSCAN}/address/${REACTIVE_ADDRESS}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} ${IS_MAINNET ? "REACT" : "lREACT"} gas reserve` : "" },
   ];
   return (
     <section className="card">
@@ -57,8 +57,8 @@ export function ReactiveStatus() {
       </ul>
       {idx && (
         <p className="mt-3 text-[11px] text-muted-2">
-          Indexed to Base block {idx.baseBlock} · Lasna block {idx.reactiveBlock}
-          {idx.reactiveError ? ` · Lasna error: ${idx.reactiveError}` : ""}
+          Indexed to Base block {idx.baseBlock} · Reactive block {idx.reactiveBlock}
+          {idx.reactiveError ? ` · Reactive error: ${idx.reactiveError}` : ""}
         </p>
       )}
     </section>

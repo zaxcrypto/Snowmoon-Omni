@@ -1,6 +1,6 @@
 "use client";
 
-import { BASESCAN, FLOAT_POOL_ADDRESS } from "@/lib/config";
+import { BASE_LABEL, BASESCAN, FLOAT_POOL_ADDRESS, IS_MAINNET } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useFloat } from "@/lib/hooks";
 import { TxLink } from "./TaskBoard";
@@ -35,8 +35,17 @@ export function FloatView() {
       <div className="float-stats">
         <Stat label="Pool TVL (USDC)" value={usd(data.totalAssets)} sub={`${data.deposits.length} LP deposit${data.deposits.length === 1 ? "" : "s"}`} />
         <Stat label="Idle liquidity" value={usd(data.idle)} sub={`max advance ${usd(data.maxAdvance)} USDC`} />
+        <Stat label="Absolute exposure cap" value={`${usd(data.maxTotalExposure)} USDC`} />
         <Stat label="Outstanding advances" value={usd(data.totalOutstanding)} sub={`utilization ${pct(util)} · cap 80%`} />
         <Stat label="First-loss reserve" value={usd(data.reserve)} sub={`written off ${usd(data.totalWrittenOff)} USDC`} />
+      </div>
+
+      <div className="text-sm text-muted-2">
+        Circuit breaker: <span className={data.circuitBreakerTripped ? "text-neg" : "text-pos"}>{data.circuitBreakerTripped ? "Tripped" : "Armed"}</span>
+        <span className="mx-2">·</span>
+        Advances: <span className={data.paused ? "text-neg" : "text-muted"}>{data.paused ? "Paused" : "Active"}</span>
+        <span className="mx-2">·</span>
+        Caps: max advance {usd(data.maxAdvance)} USDC / max exposure {usd(data.maxTotalExposure)} USDC
       </div>
 
       <section className="card !px-0 !pb-2">
@@ -91,7 +100,7 @@ export function FloatView() {
       <section className="card !px-0 !pb-2">
         <div className="card-head px-6">
           <h2 className="card-title">Rate history</h2>
-          <span className="text-xs text-muted-2">RateChanged events on Base Sepolia</span>
+          <span className="text-xs text-muted-2">RateChanged events on {BASE_LABEL}</span>
         </div>
         <div className="table-wrap">
           <table className="ledger">
@@ -111,7 +120,7 @@ export function FloatView() {
       </section>
 
       <p className="text-xs text-muted-2">
-        Base Sepolia testnet · MockUSDC (EIP-3009) · pool{" "}
+        {IS_MAINNET ? `${BASE_LABEL} mainnet · USDC (EIP-3009) · pool ` : `${BASE_LABEL} testnet · MockUSDC (EIP-3009) · pool `}
         {pool && <a className="mono underline underline-offset-4" href={`${BASESCAN}/address/${pool}`} target="_blank" rel="noreferrer">{pool}</a>}
         {data.specialist && <> · x402 specialist <a className="mono underline underline-offset-4" href={`${BASESCAN}/address/${data.specialist}`} target="_blank" rel="noreferrer">{shortAddr(data.specialist)}</a></>}
       </p>

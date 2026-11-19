@@ -18,10 +18,14 @@ import {
 import {
   AGENT_URL,
   BACKUP_AGENT,
+  BASE_LABEL,
   BASESCAN,
+  BUDGET_PRESETS,
   BASE_SEPOLIA_ID,
   ESCROW_ADDRESS,
+  IS_MAINNET,
   PRIMARY_AGENT,
+  REACTIVE_LABEL,
   SAMPLE_CONTRACT,
   TIERS,
   TIMER_PRESETS,
@@ -66,11 +70,10 @@ type Msg =
 
 type NewMsg = Msg extends infer M ? (M extends Msg ? Omit<M, "id"> : never) : never;
 
-const BUDGETS = [
-  { v: "2", label: "2 USDC · Fast" },
-  { v: "10", label: "10 USDC · Standard" },
-  { v: "15", label: "15 USDC · Deep" },
-] as const;
+const BUDGETS = BUDGET_PRESETS.map((v, i) => ({
+  v: String(v),
+  label: `${IS_MAINNET ? v.toFixed(2) : v} USDC · ${["Fast", "Standard", "Deep"][i]}`,
+}));
 
 const ACCEPT = ".sol,.rs,.ts,.tsx,.js,.jsx,.py,.md,.txt,.json";
 const MAX_FILE_BYTES = 200_000;
@@ -112,7 +115,7 @@ function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: 
         <button className="btn btn-sm" onClick={() => onOpen(m.taskId)}><Icon name="terminal" size={14} /> Open live terminal</button>
       </div>
       <p className="mt-2 text-xs text-muted">
-        {m.draft.budget} USDC locked on Base Sepolia (<a className="mono underline decoration-line-2 underline-offset-2" href={`${BASESCAN}/tx/${m.hash}`} target="_blank" rel="noreferrer">{m.hash.slice(0, 10)}…</a>) and dispatched to the Primary worker. Reactive Lasna watches its heartbeats and fails over to the Backup if it goes silent.
+        {m.draft.budget} USDC locked on {BASE_LABEL} (<a className="mono underline decoration-line-2 underline-offset-2" href={`${BASESCAN}/tx/${m.hash}`} target="_blank" rel="noreferrer">{m.hash.slice(0, 10)}…</a>) and dispatched to the Primary worker. {REACTIVE_LABEL} watches its heartbeats and fails over to the Backup if it goes silent.
       </p>
     </div>
   );
@@ -171,7 +174,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
   const [capFilter, setCapFilter] = useState("");
-  const [budget, setBudget] = useState("2");
+  const [budget, setBudget] = useState(String(BUDGET_PRESETS[0]));
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
@@ -255,13 +258,13 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     const spec = encodeSpec(d.capability, d.text, d.files);
     if (!ESCROW_ADDRESS || !USDC_ADDRESS) return "Contract addresses are not configured.";
     if (!isConnected) return "connect";
-    if (chainId !== BASE_SEPOLIA_ID) return "Switch your wallet to Base Sepolia first.";
+    if (chainId !== BASE_SEPOLIA_ID) return `Switch your wallet to ${BASE_LABEL.split(" · ")[0]} first.`;
     if (!isAddress(primary)) return "Primary worker address is invalid (Settings → Worker routing).";
     if (backup && !isAddress(backup)) return "Backup worker address is invalid.";
     if (backup && backup.toLowerCase() === primary.toLowerCase()) return "Primary and backup workers must differ.";
     if (!Number.isFinite(amount) || amount <= 0) return "Choose a USDC budget.";
     if (spec.length > MAX_SPEC_CHARS) return `This task is ${spec.length.toLocaleString()} characters; on-chain specs are capped at ${MAX_SPEC_CHARS.toLocaleString()}. Link large code on GitHub instead.`;
-    if (usdc && usdc.balance < parseUnits(d.budget, USDC_DECIMALS)) return `Insufficient balance (${formatUsdc(usdc.balance)} USDC). Use “Mint 1,000 Test USDC” first.`;
+    if (usdc && usdc.balance < parseUnits(d.budget, USDC_DECIMALS)) return `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${IS_MAINNET ? "" : " Use “Mint 1,000 Test USDC” first."}`;
     return "";
   }
 
@@ -335,6 +338,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
         <div className="canvas-hero">
           <span className="hero-icon" aria-hidden><Icon name="moon" size={22} /></span>
           <h1 className="hero-title">What should SnowMoon execute?</h1>
+          <p className="mt-1 text-xs text-muted-2">AI reasons. Code enforces. Reactive monitors &amp; reacts.</p>
         </div>
       ) : (
         <div className="thread" role="log" aria-live="polite">

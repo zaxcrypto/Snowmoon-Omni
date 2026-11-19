@@ -10,7 +10,7 @@ const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500", "600"],
 export const metadata: Metadata = {
   title: "SnowMoon Omni — Autonomous AI Audit Escrow",
   description:
-    "Offline-resilient AI security audits: USDC escrow on Base Sepolia with heartbeat failover powered by Reactive Network.",
+    "Autonomous AI security audits with USDC escrow, heartbeat failover, and Reactive monitoring.",
   icons: { icon: "/favicon.svg" },
 };
 

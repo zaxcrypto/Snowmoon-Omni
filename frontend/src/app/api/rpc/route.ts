@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-const UPSTREAM = process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org";
+const mainnet = process.env.NEXT_PUBLIC_NETWORK === "base";
+const UPSTREAM = mainnet
+  ? process.env.BASE_RPC_URL || "https://mainnet.base.org"
+  : process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org";
 // Read-only methods the dashboard needs; writes go through the user's wallet, never this proxy.
 const ALLOWED = new Set(["eth_chainId", "eth_blockNumber", "eth_call", "eth_getBlockByNumber", "eth_getTransactionReceipt", "eth_getTransactionByHash", "eth_estimateGas", "eth_gasPrice", "eth_maxPriorityFeePerGas", "eth_feeHistory", "eth_getBalance", "eth_getCode", "eth_getTransactionCount", "net_version"]);
 

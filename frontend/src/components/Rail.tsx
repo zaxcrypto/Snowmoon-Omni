@@ -2,6 +2,7 @@
 
 import { Icon } from "./Icons";
 import { ThemeToggle } from "./ThemeToggle";
+import { REACTIVE_LABEL } from "@/lib/config";
 
 export type View = "new" | "ledger" | "workforce" | "float";
 
@@ -33,7 +34,7 @@ export function Rail({ view, onSelect, count }: { view: View; onSelect: (v: View
         </button>
       ))}
       <div className="rail-foot">
-        <div className="rail-label rail-net">Reactive Lasna · 5318007</div>
+        <div className="rail-label rail-net">{REACTIVE_LABEL}</div>
         <ThemeToggle />
       </div>
     </nav>

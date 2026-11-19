@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, TIERS } from "@/lib/config";
+import { BASESCAN, BASE_LABEL, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useChainNow, useProof, useReport, useTasks, useTx } from "@/lib/hooks";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
@@ -166,7 +166,7 @@ export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void
     <section className="card !px-0 !pb-2">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-6">
         <h2 className="card-title">Tasks &amp; Escrow Ledger</h2>
-        <span className="text-xs text-muted-2">{data ? `${data.count} task${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : "Reading Base Sepolia…"}</span>
+        <span className="text-xs text-muted-2">{data ? `${data.count} task${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${BASE_LABEL}…`}</span>
       </div>
       <div className="table-wrap">
         <table className="ledger">
@@ -181,7 +181,7 @@ export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void
             ) : isLoading ? (
               <tr><td colSpan={5} className="empty-row">Loading tasks…</td></tr>
             ) : !data?.tasks.length ? (
-              <tr><td colSpan={5} className="empty-row">No tasks yet. Mint Test USDC and create the first one from New Task.</td></tr>
+              <tr><td colSpan={5} className="empty-row">No tasks yet. {IS_MAINNET ? "Fund your wallet with USDC" : "Mint Test USDC"} and create the first one from New Task.</td></tr>
             ) : (
               data.tasks.map((t) => <Row key={t.id.toString()} task={t} open={drawer.open} onOpenLive={onOpenLive} />)
             )}
