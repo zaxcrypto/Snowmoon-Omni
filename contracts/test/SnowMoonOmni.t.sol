@@ -491,7 +491,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     // ─────────────────── reactive contract ───────────────────
 
     function test_Reactive_SubscribesToEscrowEvents() public view {
-        assertEq(system.subCount(), 7);
+        assertEq(system.subCount(), 8);
         (uint256 chainId, address target, uint256 topic0) = system.subs(0);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, address(escrow));
@@ -517,13 +517,13 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         uint256 id = _create(backup);
         _relayLogs();
         // Sync + Swap V2 + Swap V3 on the wake-up pool, plus Cron
-        assertEq(system.subCount(), 11);
+        assertEq(system.subCount(), 12);
         assertTrue(reactive.wakeUpSubscribed());
-        (uint256 chainId, address target, uint256 topic0) = system.subs(7);
+        (uint256 chainId, address target, uint256 topic0) = system.subs(8);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, wakePool);
         assertEq(bytes32(topic0), keccak256("Sync(uint112,uint112)"));
-        (chainId, target, topic0) = system.subs(10);
+        (chainId, target, topic0) = system.subs(11);
         assertEq(chainId, block.chainid);
         assertEq(topic0, CRON10);
 

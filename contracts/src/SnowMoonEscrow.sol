@@ -8,6 +8,14 @@ import {TaskStatus, AuditTier, Task, ISnowMoonEscrowEvents} from "./SnowMoonType
 interface IERC20Minimal {
     function transfer(address to, uint256 amount) external returns (bool);
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function approve(address spender, uint256 amount) external returns (bool);
+}
+
+interface IFloatPool {
+    function issueAdvance(uint256 taskId, address agent, uint256 budget) external returns (uint256 principal);
+    function repayAdvance(uint256 taskId) external returns (uint256 owed);
+    function writeOff(uint256 taskId) external;
+    function openAdvanceOf(uint256 taskId) external view returns (uint256 principal, uint256 fee, bool open);
 }
 
 /// @title SnowMoonEscrow
@@ -28,8 +36,16 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
     /// @notice True once a task has failed over to its backup agent. Stays true after submission so the
     ///         backup agent, not the crashed primary, is the one that gets paid.
     mapping(uint256 => bool) public reassigned;
+    /// @notice One escalation (and therefore at most one advance) per task.
+    mapping(uint256 => bool) public escalated;
+
+    address public admin;
+    IFloatPool public floatPool;
 
     error NotActiveAgent();
+    error NotAdmin();
+    error AlreadyWired();
+    error AlreadyEscalated();
     error NotClient();
     error InvalidStatus(TaskStatus status);
     error InvalidParams();
@@ -45,6 +61,15 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
     {
         if (callbackProxy_ == address(0) || usdc_ == address(0)) revert InvalidParams();
         usdc = IERC20Minimal(usdc_);
+        admin = msg.sender;
+    }
+
+    /// @notice Set-once wiring to the working-capital pool. Rebinding mid-flight could redirect repayments.
+    function wireFloatPool(address pool) external {
+        if (msg.sender != admin) revert NotAdmin();
+        if (address(floatPool) != address(0)) revert AlreadyWired();
+        if (pool == address(0)) revert InvalidParams();
+        floatPool = IFloatPool(pool);
     }
 
     // ───────────────────────────── Views ─────────────────────────────
@@ -136,6 +161,19 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         _payout(taskId, t, false);
     }
 
+    /// @notice Ask Reactive Network to approve working capital for a specialist hire. Active agent or client only,
+    ///         once per task, while the task is still being worked.
+    function requestEscalation(uint256 taskId, string calldata reason) external {
+        Task storage t = _existingTask(taskId);
+        if (t.status != TaskStatus.OPEN && t.status != TaskStatus.IN_PROGRESS && t.status != TaskStatus.REASSIGNED) {
+            revert InvalidStatus(t.status);
+        }
+        if (msg.sender != getActiveAgent(taskId) && msg.sender != t.client) revert NotActiveAgent();
+        if (escalated[taskId]) revert AlreadyEscalated();
+        escalated[taskId] = true;
+        emit EscalationRequested(taskId, msg.sender, reason);
+    }
+
     /// @notice Emits a log so demos/keepers can deterministically wake the reactive contract when
     ///         there is no other on-chain traffic.
     function triggerTick() external {
@@ -180,6 +218,34 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         _payout(taskId, t, true);
     }
 
+    /// @notice Reactive approved an escalation: draw a FloatPool advance to the agent active right now.
+    /// @dev Never reverts on a stale or declined advance, so a lost race is a clean no-op.
+    function onEscalationApproved(address sender, uint256 taskId)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(sender)
+    {
+        Task storage t = _tasks[taskId];
+        if (
+            t.client == address(0) || !escalated[taskId] || address(floatPool) == address(0)
+                || (t.status != TaskStatus.OPEN && t.status != TaskStatus.IN_PROGRESS && t.status != TaskStatus.REASSIGNED)
+        ) {
+            emit CallbackSkipped(taskId, this.onEscalationApproved.selector, t.status);
+            return;
+        }
+        (,, bool open) = floatPool.openAdvanceOf(taskId);
+        if (open) {
+            emit CallbackSkipped(taskId, this.onEscalationApproved.selector, t.status);
+            return;
+        }
+        address agent = getActiveAgent(taskId);
+        try floatPool.issueAdvance(taskId, agent, t.budget) returns (uint256 principal) {
+            emit EscalationApproved(taskId, agent, principal);
+        } catch (bytes memory reason) {
+            emit EscalationDeclined(taskId, reason);
+        }
+    }
+
     function onExecutionExpired(address sender, uint256 taskId)
         external
         onlyServiceProvider
@@ -214,14 +280,31 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
     }
 
     /// @dev Status must already be final before calling (checks-effects-interactions).
+    /// @dev The waterfall: an open advance is repaid to the pool FIRST, then the agent receives the remainder,
+    ///      all in this one call. The ordering is control flow, not convention.
     function _payout(uint256 taskId, Task storage t, bool autoReleased) internal {
         address recipient = getActiveAgent(taskId);
         uint256 amount = t.budget;
-        _safeTransfer(recipient, amount);
-        emit TaskCompleted(taskId, recipient, amount, autoReleased);
+        uint256 repaid;
+        if (address(floatPool) != address(0)) {
+            (uint256 principal, uint256 fee, bool open) = floatPool.openAdvanceOf(taskId);
+            if (open) {
+                repaid = principal + fee;
+                _callToken(abi.encodeCall(IERC20Minimal.approve, (address(floatPool), repaid)));
+                floatPool.repayAdvance(taskId);
+            }
+        }
+        uint256 net = amount - repaid;
+        if (repaid != 0) emit AdvanceSettled(taskId, repaid, net);
+        if (net != 0) _safeTransfer(recipient, net);
+        emit TaskCompleted(taskId, recipient, net, autoReleased);
     }
 
     function _refund(uint256 taskId, Task storage t) internal {
+        if (address(floatPool) != address(0)) {
+            (,, bool open) = floatPool.openAdvanceOf(taskId);
+            if (open) floatPool.writeOff(taskId);
+        }
         t.status = TaskStatus.REFUNDED;
         uint256 amount = t.budget;
         _safeTransfer(t.client, amount);

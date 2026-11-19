@@ -58,4 +58,13 @@ interface ISnowMoonEscrowEvents {
     event HeartbeatTick(uint256 timestamp);
     /// @notice A reactive callback arrived after the task had already moved on; nothing was changed.
     event CallbackSkipped(uint256 indexed taskId, bytes4 indexed callback, TaskStatus status);
+    /// @notice The active agent (or client) asks for working capital to hire a specialist. Reactive Network
+    ///         picks this up on Lasna and calls back `onEscalationApproved`.
+    event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason);
+    /// @notice Reactive callback landed: FloatPool advanced `principal` USDC to the active agent.
+    event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal);
+    /// @notice Reactive callback landed but the pool declined (liquidity, cap, allowlist); the task continues.
+    event EscalationDeclined(uint256 indexed taskId, bytes reason);
+    /// @notice Settlement waterfall: pool repaid first (`advanceRepaid`), then `agentNet` to the agent.
+    event AdvanceSettled(uint256 indexed taskId, uint256 advanceRepaid, uint256 agentNet);
 }

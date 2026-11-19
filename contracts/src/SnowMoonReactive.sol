@@ -28,7 +28,8 @@ contract SnowMoonReactive is AbstractReactive {
     enum CallbackKind {
         AGENT_OFFLINE,
         REVIEW_TIMEOUT,
-        EXECUTION_EXPIRED
+        EXECUTION_EXPIRED,
+        ESCALATION
     }
 
     struct MirroredTask {
@@ -113,6 +114,7 @@ contract SnowMoonReactive is AbstractReactive {
         _escrowSubscription(ISnowMoonEscrowEvents.TaskCompleted.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.TaskRefunded.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.HeartbeatTick.selector);
+        _escrowSubscription(ISnowMoonEscrowEvents.EscalationRequested.selector);
         emit EscrowSet(escrow_);
     }
 
@@ -179,6 +181,20 @@ contract SnowMoonReactive is AbstractReactive {
             t.status = MirrorStatus.SUBMITTED;
             t.reviewDeadline = uint64(uint256(bytes32(log_.data[0:32])));
             t.pendingCallbackUntil = 0;
+        } else if (topic0 == ISnowMoonEscrowEvents.EscalationRequested.selector) {
+            // Escalation is event-driven, not a timer: approve it immediately with a callback to the escrow.
+            if (t.status != MirrorStatus.ACTIVE && t.status != MirrorStatus.REASSIGNED) return;
+            if (paused) return;
+            emit CallbackDispatched(taskId, CallbackKind.ESCALATION, log_.chainId, log_.txHash);
+            SYSTEM.requestCallbackV_1_0(
+                ISystemContract.CallbackConfiguration_V_1_0({
+                    chainId: ORIGIN_CHAIN_ID,
+                    recipient: escrow,
+                    gasLimit: CALLBACK_GAS_LIMIT,
+                    payload: _payload(CallbackKind.ESCALATION, taskId)
+                })
+            );
+            return;
         } else if (
             topic0 == ISnowMoonEscrowEvents.TaskCompleted.selector
                 || topic0 == ISnowMoonEscrowEvents.TaskRefunded.selector
@@ -244,6 +260,9 @@ contract SnowMoonReactive is AbstractReactive {
         }
         if (kind == CallbackKind.REVIEW_TIMEOUT) {
             return abi.encodeWithSignature("onReviewTimeout(address,uint256)", address(0), taskId);
+        }
+        if (kind == CallbackKind.ESCALATION) {
+            return abi.encodeWithSignature("onEscalationApproved(address,uint256)", address(0), taskId);
         }
         return abi.encodeWithSignature("onExecutionExpired(address,uint256)", address(0), taskId);
     }
