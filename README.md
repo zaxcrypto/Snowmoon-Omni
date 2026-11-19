@@ -26,6 +26,18 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
         ▲ frontend/  Next.js dashboard (RainbowKit + wagmi + viem)
 ```
 
+## Live testnet deployment
+
+Dashboard: https://snowmoon-omni.vercel.app
+
+| Contract | Chain | Address |
+|---|---|---|
+| `MockUSDC` | Base Sepolia | [`0x0E96df7C7Ab3434c9ed10CA1eDD09b59aA420AFA`](https://sepolia.basescan.org/address/0x0E96df7C7Ab3434c9ed10CA1eDD09b59aA420AFA) |
+| `SnowMoonEscrow` | Base Sepolia | [`0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93`](https://sepolia.basescan.org/address/0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93) |
+| `SnowMoonReactive` | Reactive Lasna | [`0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4`](https://lasna.reactscan.net/address/0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4) |
+
+The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. The agent worker is not hosted; run it yourself (see "Agent") and point it at the escrow above.
+
 ## Repository layout
 
 | Path | What it is |
