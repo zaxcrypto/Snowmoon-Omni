@@ -1,0 +1,189 @@
+import {
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  http,
+  parseAbi,
+  type Address,
+  type Hex,
+} from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { baseSepolia } from "viem/chains";
+
+export const escrowAbi = parseAbi([
+  "struct Task { uint256 id; address client; address primaryAgent; address backupAgent; uint256 budget; uint8 tier; uint256 createdAt; uint256 heartbeatInterval; uint256 lastHeartbeat; uint256 executionDeadline; uint256 reviewDeadline; string targetCodeOrSpec; string auditReportURI; uint8 status; }",
+  "function taskCount() view returns (uint256)",
+  "function getTask(uint256 taskId) view returns (Task)",
+  "function getActiveAgent(uint256 taskId) view returns (address)",
+  "function sendHeartbeat(uint256 taskId)",
+  "function submitWork(uint256 taskId, string auditReportURI)",
+  "event TaskCreated(uint256 indexed taskId, address indexed client, address indexed primaryAgent, address backupAgent, uint256 budget, uint8 tier, uint256 heartbeatInterval, uint256 executionDeadline, uint256 reviewDuration, uint256 createdAt)",
+  "event TaskReassigned(uint256 indexed taskId, address indexed backupAgent, uint256 timestamp)",
+  "error NotActiveAgent()",
+  "error InvalidStatus(uint8 status)",
+  "error UnknownTask()",
+]);
+
+export const TaskStatus = {
+  OPEN: 0,
+  IN_PROGRESS: 1,
+  REASSIGNED: 2,
+  SUBMITTED: 3,
+  APPROVED: 4,
+  AUTO_RELEASED: 5,
+  REFUNDED: 6,
+} as const;
+
+export const STATUS_NAMES = [
+  "OPEN",
+  "IN_PROGRESS",
+  "REASSIGNED",
+  "SUBMITTED",
+  "APPROVED",
+  "AUTO_RELEASED",
+  "REFUNDED",
+] as const;
+
+export const TIER_NAMES = ["FAST_SCAN", "STANDARD_AUDIT", "DEEP_REASONING"] as const;
+export type TierName = (typeof TIER_NAMES)[number];
+
+export interface OnchainTask {
+  id: bigint;
+  client: Address;
+  primaryAgent: Address;
+  backupAgent: Address;
+  budget: bigint;
+  tier: number;
+  createdAt: bigint;
+  heartbeatInterval: bigint;
+  lastHeartbeat: bigint;
+  executionDeadline: bigint;
+  reviewDeadline: bigint;
+  targetCodeOrSpec: string;
+  auditReportURI: string;
+  status: number;
+}
+
+export type Role = "primary" | "backup";
+
+export interface ChainConfig {
+  rpcUrl: string;
+  escrow: Address;
+  primaryKey: Hex;
+  backupKey: Hex;
+}
+
+function normalizeKey(raw: string, name: string): Hex {
+  const key = raw.startsWith("0x") ? raw : `0x${raw}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(key)) throw new Error(`${name} must be a 32-byte hex private key`);
+  return key as Hex;
+}
+
+export function loadChainConfig(env: NodeJS.ProcessEnv): ChainConfig {
+  const escrow = env.ESCROW_ADDRESS ?? "";
+  if (!/^0x[0-9a-fA-F]{40}$/.test(escrow)) throw new Error("ESCROW_ADDRESS is missing or not an address");
+  if (!env.PRIMARY_AGENT_PRIVATE_KEY) throw new Error("PRIMARY_AGENT_PRIVATE_KEY is missing");
+  if (!env.BACKUP_AGENT_PRIVATE_KEY) throw new Error("BACKUP_AGENT_PRIVATE_KEY is missing");
+  return {
+    rpcUrl: env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
+    escrow: escrow as Address,
+    primaryKey: normalizeKey(env.PRIMARY_AGENT_PRIVATE_KEY, "PRIMARY_AGENT_PRIVATE_KEY"),
+    backupKey: normalizeKey(env.BACKUP_AGENT_PRIVATE_KEY, "BACKUP_AGENT_PRIVATE_KEY"),
+  };
+}
+
+/** Thin viem wrapper around SnowMoonEscrow on Base Sepolia (84532) for both worker wallets. */
+export class ChainClient {
+  readonly chain = defineChain({ ...baseSepolia });
+  readonly escrow: Address;
+  readonly publicClient;
+  private readonly wallets;
+  readonly addresses: Record<Role, Address>;
+
+  constructor(cfg: ChainConfig) {
+    this.escrow = cfg.escrow;
+    const transport = http(cfg.rpcUrl, { retryCount: 3, timeout: 20_000 });
+    this.publicClient = createPublicClient({ chain: this.chain, transport });
+    const primary = privateKeyToAccount(cfg.primaryKey);
+    const backup = privateKeyToAccount(cfg.backupKey);
+    if (primary.address === backup.address) throw new Error("Primary and backup agents must be different wallets");
+    this.wallets = {
+      primary: createWalletClient({ account: primary, chain: this.chain, transport }),
+      backup: createWalletClient({ account: backup, chain: this.chain, transport }),
+    };
+    this.addresses = { primary: primary.address, backup: backup.address };
+  }
+
+  async assertChain(): Promise<void> {
+    const id = await this.publicClient.getChainId();
+    if (id !== this.chain.id) throw new Error(`RPC is chain ${id}, expected Base Sepolia (${this.chain.id})`);
+  }
+
+  blockNumber(): Promise<bigint> {
+    return this.publicClient.getBlockNumber();
+  }
+
+  taskCount(): Promise<bigint> {
+    return this.publicClient.readContract({ address: this.escrow, abi: escrowAbi, functionName: "taskCount" });
+  }
+
+  async getTask(taskId: bigint): Promise<OnchainTask> {
+    const t = await this.publicClient.readContract({
+      address: this.escrow,
+      abi: escrowAbi,
+      functionName: "getTask",
+      args: [taskId],
+    });
+    return t as OnchainTask;
+  }
+
+  getActiveAgent(taskId: bigint): Promise<Address> {
+    return this.publicClient.readContract({
+      address: this.escrow,
+      abi: escrowAbi,
+      functionName: "getActiveAgent",
+      args: [taskId],
+    });
+  }
+
+  /** Task ids announced by TaskCreated / TaskReassigned in [fromBlock, toBlock]. */
+  async pollEvents(fromBlock: bigint, toBlock: bigint): Promise<{ created: bigint[]; reassigned: bigint[] }> {
+    const logs = await this.publicClient.getContractEvents({
+      address: this.escrow,
+      abi: escrowAbi,
+      fromBlock,
+      toBlock,
+    });
+    const created: bigint[] = [];
+    const reassigned: bigint[] = [];
+    for (const log of logs) {
+      if (log.eventName === "TaskCreated") created.push(log.args.taskId as bigint);
+      else if (log.eventName === "TaskReassigned") reassigned.push(log.args.taskId as bigint);
+    }
+    return { created, reassigned };
+  }
+
+  private async send(role: Role, functionName: "sendHeartbeat" | "submitWork", args: readonly unknown[]): Promise<Hex> {
+    const wallet = this.wallets[role];
+    // Simulate first so a zombie agent gets a clean NotActiveAgent / InvalidStatus error instead of burning gas.
+    const { request } = await this.publicClient.simulateContract({
+      account: wallet.account,
+      address: this.escrow,
+      abi: escrowAbi,
+      functionName,
+      args,
+    } as never);
+    const hash = await wallet.writeContract(request as never);
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+    if (receipt.status !== "success") throw new Error(`${functionName} reverted in tx ${hash}`);
+    return hash;
+  }
+
+  sendHeartbeat(role: Role, taskId: bigint): Promise<Hex> {
+    return this.send(role, "sendHeartbeat", [taskId]);
+  }
+
+  submitWork(role: Role, taskId: bigint, reportUri: string): Promise<Hex> {
+    return this.send(role, "submitWork", [taskId, reportUri]);
+  }
+}
