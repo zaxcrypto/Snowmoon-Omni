@@ -36,7 +36,7 @@ Dashboard: https://snowmoon-omni.vercel.app
 | `SnowMoonEscrow` | Base Sepolia | [`0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93`](https://sepolia.basescan.org/address/0xC37e32634f5ba21202F1f441Ed7C4f4df3109B93) |
 | `SnowMoonReactive` | Reactive Lasna | [`0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4`](https://lasna.reactscan.net/address/0x9D620fD3bE140f1C227876CCF208c8Bd5E11d5a4) |
 
-The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. The agent worker is not hosted; run it yourself (see "Agent") and point it at the escrow above.
+The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Agent worker (Railway): https://agent-production-3465c7d9.up.railway.app (`GET /status`).
 
 ## Repository layout
 
