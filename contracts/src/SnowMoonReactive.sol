@@ -39,6 +39,7 @@ contract SnowMoonReactive is AbstractReactive {
         uint64 executionDeadline;
         uint64 reviewDeadline;
         uint64 pendingCallbackUntil;
+        bool escalationDispatched;
     }
 
     uint64 public constant CALLBACK_GAS_LIMIT = 1_000_000;
@@ -184,7 +185,8 @@ contract SnowMoonReactive is AbstractReactive {
         } else if (topic0 == ISnowMoonEscrowEvents.EscalationRequested.selector) {
             // Escalation is event-driven, not a timer: approve it immediately with a callback to the escrow.
             if (t.status != MirrorStatus.ACTIVE && t.status != MirrorStatus.REASSIGNED) return;
-            if (paused) return;
+            if (paused || t.escalationDispatched) return;
+            t.escalationDispatched = true;
             emit CallbackDispatched(taskId, CallbackKind.ESCALATION, log_.chainId, log_.txHash);
             SYSTEM.requestCallbackV_1_0(
                 ISystemContract.CallbackConfiguration_V_1_0({

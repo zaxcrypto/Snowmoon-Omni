@@ -582,7 +582,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         vm.prank(primary);
         escrow.sendHeartbeat(id);
         _relayLogs();
-        (SnowMoonReactive.MirrorStatus st, uint64 lastHb, uint64 interval,,,) = reactive.tasks(id);
+        (SnowMoonReactive.MirrorStatus st, uint64 lastHb, uint64 interval,,,,) = reactive.tasks(id);
         assertEq(uint8(st), uint8(SnowMoonReactive.MirrorStatus.ACTIVE));
         assertEq(lastHb, block.timestamp);
         assertEq(interval, HEARTBEAT);
@@ -591,7 +591,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         vm.warp(block.timestamp + 46);
         _tickAndRelay();
         assertEq(uint8(_status(id)), uint8(TaskStatus.REASSIGNED));
-        (st,,,,,) = reactive.tasks(id);
+        (st,,,,,,) = reactive.tasks(id);
         assertEq(uint8(st), uint8(SnowMoonReactive.MirrorStatus.REASSIGNED));
 
         // backup submits; nobody reviews; auto-release after the review window

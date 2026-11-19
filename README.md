@@ -32,15 +32,15 @@ Dashboard: https://snowmoon-omni.vercel.app
 
 | Contract | Chain | Address |
 |---|---|---|
-| `MockUSDC (EIP-3009)` | Base Sepolia | [`0x3746bDAF3A15Bc2B1Fcf099726B050785357c863`](https://sepolia.basescan.org/address/0x3746bDAF3A15Bc2B1Fcf099726B050785357c863) |
-| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x646B9eC0b0b504B9A8D144BdBfeF015D91bADAC5`](https://sepolia.basescan.org/address/0x646B9eC0b0b504B9A8D144BdBfeF015D91bADAC5) |
-| `SnowMoonEscrow v2` | Base Sepolia | [`0xF20F1C2f30d78bc7cfdbeaf7fdCe33527338bA48`](https://sepolia.basescan.org/address/0xF20F1C2f30d78bc7cfdbeaf7fdCe33527338bA48) |
-| `SnowMoonReactive` | Reactive Lasna | [`0xDE1e7Fc014a7f4459EffA42e808055A773D4Bc89`](https://lasna.reactscan.net/address/0xDE1e7Fc014a7f4459EffA42e808055A773D4Bc89) |
+| `MockUSDC (EIP-3009)` | Base Sepolia | [`0x76d216cfd5932179d43584a2fec15f7053c5ea95`](https://sepolia.basescan.org/address/0x76d216cfd5932179d43584a2fec15f7053c5ea95) |
+| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x1e73b136da3bea3554dc82335197243704c17d0b`](https://sepolia.basescan.org/address/0x1e73b136da3bea3554dc82335197243704c17d0b) |
+| `SnowMoonEscrow v2` | Base Sepolia | [`0x5a14aef25a8b0bae2cf5ce905cbdbde5a9796d67`](https://sepolia.basescan.org/address/0x5a14aef25a8b0bae2cf5ce905cbdbde5a9796d67) |
+| `SnowMoonReactive` | Reactive Lasna | [`0x64b372837e7fee228f535257778f6b3bb182b135`](https://lasna.reactscan.net/address/0x64b372837e7fee228f535257778f6b3bb182b135) |
 | `x402 specialist wallet` | Base Sepolia | [`0xD098944c27857f8094E831B2ec8214DA181fED9b`](https://sepolia.basescan.org/address/0xD098944c27857f8094E831B2ec8214DA181fED9b) |
 
 Worker wallets: primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4`, backup `0x0FCbD06cc0675F4baFD920E21d9046498337600E` (both allowlisted in the pool).
 
-The v1 set (MockUSDC `0x0E96…0AFA`, escrow `0xC37e…9B93`, reactive `0x9D62…d5a4`) is retired; its settled task #1 stays on-chain.
+The earlier sets are retired (v1: escrow `0xC37e…9B93`; v2: escrow `0xF20F…bA48`, reactive `0xDE1e…Bc89`); their settled tasks stay on-chain. The v2→v3 redeploy adds an idempotent escalation dispatch so a replayed `EscalationRequested` log cannot re-fire callbacks.
 
 The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Agent worker (Railway): https://agent-production-3465c7d9.up.railway.app (`GET /status`).
 
