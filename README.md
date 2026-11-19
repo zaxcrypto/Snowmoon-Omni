@@ -33,9 +33,9 @@ Dashboard: https://snowmoon-omni.vercel.app
 | Contract | Chain | Address |
 |---|---|---|
 | `MockUSDC (EIP-3009)` | Base Sepolia | [`0x76d216cfd5932179d43584a2fec15f7053c5ea95`](https://sepolia.basescan.org/address/0x76d216cfd5932179d43584a2fec15f7053c5ea95) |
-| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x1e73b136da3bea3554dc82335197243704c17d0b`](https://sepolia.basescan.org/address/0x1e73b136da3bea3554dc82335197243704c17d0b) |
-| `SnowMoonEscrow v2` | Base Sepolia | [`0x5a14aef25a8b0bae2cf5ce905cbdbde5a9796d67`](https://sepolia.basescan.org/address/0x5a14aef25a8b0bae2cf5ce905cbdbde5a9796d67) |
-| `SnowMoonReactive` | Reactive Lasna | [`0x64b372837e7fee228f535257778f6b3bb182b135`](https://lasna.reactscan.net/address/0x64b372837e7fee228f535257778f6b3bb182b135) |
+| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x5d55eb372971b8bd6e9d22dedb0a5c5db281c07b`](https://sepolia.basescan.org/address/0x5d55eb372971b8bd6e9d22dedb0a5c5db281c07b) |
+| `SnowMoonEscrow v2` | Base Sepolia | [`0x4a7878285e52862cde5a8518b450792a1e87a000`](https://sepolia.basescan.org/address/0x4a7878285e52862cde5a8518b450792a1e87a000) |
+| `SnowMoonReactive` | Reactive Lasna | [`0x4ae52bc2836949158dc432fe7d5020fe316d2aac`](https://lasna.reactscan.net/address/0x4ae52bc2836949158dc432fe7d5020fe316d2aac) |
 | `x402 specialist wallet` | Base Sepolia | [`0xD098944c27857f8094E831B2ec8214DA181fED9b`](https://sepolia.basescan.org/address/0xD098944c27857f8094E831B2ec8214DA181fED9b) |
 
 Worker wallets: primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4`, backup `0x0FCbD06cc0675F4baFD920E21d9046498337600E` (both allowlisted in the pool).

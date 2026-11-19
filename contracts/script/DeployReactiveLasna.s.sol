@@ -11,8 +11,9 @@ contract DeployReactiveLasna is Script {
     function run() external returns (SnowMoonReactive reactive) {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         uint256 originChainId = vm.envOr("ORIGIN_CHAIN_ID", uint256(84532));
-        address wakeUpContract = vm.envOr("WAKE_UP_CONTRACT", address(0));
-        uint256 cronTopic = vm.envOr("CRON_TOPIC", uint256(0));
+        // Reactive legacy system contract and its documented Cron10 topic (~10 s): https://dev.reactive.network/economy
+        address wakeUpContract = vm.envOr("WAKE_UP_CONTRACT", address(0x0000000000000000000000000000000000fffFfF));
+        uint256 cronTopic = vm.envOr("CRON_TOPIC", uint256(0x04463f7c1651e6b9774d7f85c85bb94654e3c46ca79b0c16fb16d4183307b687));
         uint256 reserve = vm.envOr("REACTIVE_GAS_RESERVE", uint256(1 ether));
 
         vm.startBroadcast(pk);
