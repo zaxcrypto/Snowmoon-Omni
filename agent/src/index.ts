@@ -102,7 +102,7 @@ async function runJob(role: Role, task: OnchainTask) {
   jobs.set(key, job);
   const tier = TIER_NAMES[task.tier] ?? "FAST_SCAN";
   log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
-  indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} audit on #${task.id} (${tier} · ${router.modelFor(tier)})`);
+  indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
 
   try {
     await heartbeat(job);
@@ -115,6 +115,7 @@ async function runJob(role: Role, task: OnchainTask) {
         taskId: task.id, tier: task.tier, budget: task.budget, target: task.targetCodeOrSpec,
         agentLabel: `${role === "primary" ? "Primary" : "Backup"} agent ${chain.addresses[role]}`,
         signal: job.abort.signal,
+        onStep: (level, text) => { if (alive[role] && job.phase === "auditing") indexer.push(level, text); },
       }),
       sleep(MIN_AUDIT_SECONDS * 1000, job.abort.signal),
     ]);
@@ -125,6 +126,7 @@ async function runJob(role: Role, task: OnchainTask) {
     await mkdir(REPORT_DIR, { recursive: true });
     await writeFile(path.join(REPORT_DIR, `${task.id}.md`), result.markdown, "utf8");
     const uri = `${PUBLIC_URL}/reports/${task.id}#sha256=${result.sha256}`;
+    indexer.push("info", `#${task.id} ${result.capability} deliverable hashed (sha256:${result.sha256.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
 
     job.phase = "submitting";
     if (job.timer) clearInterval(job.timer);
@@ -216,12 +218,45 @@ function serializeJob(j: Job) {
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "64kb" }));
+app.use(express.json({ limit: "400kb" }));
+
+// Preflight calls a paid model, so each client IP gets a small budget.
+const preflightHits = new Map<string, number[]>();
+function preflightAllowed(ip: string): boolean {
+  const now = Date.now();
+  const hits = (preflightHits.get(ip) ?? []).filter((t) => now - t < 10 * 60_000);
+  if (hits.length >= 30) return false;
+  hits.push(now);
+  preflightHits.set(ip, hits);
+  if (preflightHits.size > 5000) preflightHits.clear();
+  return true;
+}
 
 app.get("/", (_req, res) => { res.json({ service: "snowmoon-omni-agent", ...statusBody() }); });
 app.get("/status", (_req, res) => { res.json(statusBody()); });
 app.post("/kill-primary", (_req, res) => { killPrimary(); res.json(statusBody()); });
 app.post("/revive-primary", async (_req, res) => { await revivePrimary(); res.json(statusBody()); });
+app.post("/preflight", async (req, res) => {
+  const body = (req.body ?? {}) as { capability?: unknown; input?: unknown; budgetUsdc?: unknown; history?: unknown };
+  const input = typeof body.input === "string" ? body.input : "";
+  if (!input.trim()) { res.status(400).json({ error: "input is required" }); return; }
+  if (input.length > 300_000) { res.status(413).json({ error: "input too large" }); return; }
+  const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
+  if (!preflightAllowed(ip)) { res.status(429).json({ error: "Preflight limit reached (30 per 10 minutes). Try again shortly." }); return; }
+  try {
+    const history = Array.isArray(body.history)
+      ? (body.history as { role?: unknown; content?: unknown }[])
+          .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+          .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string }))
+      : [];
+    const result = await router.preflight({ capability: String(body.capability ?? ""), input, budgetUsdc: Number(body.budgetUsdc), history });
+    indexer.push("info", `Chat preflight · ${result.capabilityLabel}: ${result.verdict.replace("_", " ")} (${result.detected}) via ${result.engine === "near-ai" ? `NEAR AI ${result.model}` : "heuristic check"}`);
+    res.json(result);
+  } catch (e) {
+    res.status(500).json({ error: errMsg(e) });
+  }
+});
+app.get("/capabilities", (_req, res) => { res.json(router.describe().capabilities); });
 app.get("/logs", (req, res) => { res.json(indexer.linesAfter(Number(req.query.after) || 0)); });
 app.get("/proof", (_req, res) => { res.json({ ready: indexer.ready, proofs: indexer.allProofs() }); });
 app.get("/proof/:taskId", (req, res) => {
