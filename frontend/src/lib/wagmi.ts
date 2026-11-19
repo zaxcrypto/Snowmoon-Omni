@@ -25,6 +25,8 @@ export const wagmiConfig = createConfig({
   chains: [baseSepolia],
   connectors,
   transports: { [baseSepolia.id]: http(BASE_RPC_URL) },
+  // Plain eth_call per read, so the app also works against a local Anvil fork without Multicall3.
+  batch: { multicall: false },
   ssr: true,
 });
 

@@ -88,7 +88,9 @@ function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
           {proof?.loops.map((loop) => (
             <tr key={loop.kind} className="border-t border-line">
               <td className="py-2 pr-3 text-ink-2">{LOOP_LABEL[loop.kind]}</td>
-              <td className="py-2 pr-3"><TxLink hash={loop.originTx} base={BASESCAN} /></td>
+              <td className="py-2 pr-3">
+                {loop.originTx || REACTIVE_ADDRESS ? <TxLink hash={loop.originTx} base={BASESCAN} /> : <span className="text-muted-2">not configured</span>}
+              </td>
               <td className="py-2 pr-3">
                 {loop.reactiveTx ? (
                   <TxLink hash={loop.reactiveTx} base={REACTSCAN} />
