@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.29;
 
+import {IPayable} from "@reactive/src/interfaces/IPayable.sol";
+import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
+
 interface IERC20Pool {
     function transfer(address to, uint256 amount) external returns (bool);
     function transferFrom(address from, address to, uint256 amount) external returns (bool);
@@ -13,7 +16,7 @@ interface IERC20Pool {
 ///         escrow repays principal + fee FIRST, in the same transaction that pays the agent its net.
 /// @dev advanceRate(agent) = clamp(50% + 5%·accepted − 15%·writtenOff, 30%, 85%), a pure function of on-chain history.
 ///      Solvency: the most a task can owe is 85% × 1.02 = 86.7% of its escrowed budget, so the waterfall never runs short.
-contract SnowMoonFloatPool {
+contract SnowMoonFloatPool is AbstractCallback {
     enum AdvanceStatus {
         None,
         Issued,
@@ -43,6 +46,11 @@ contract SnowMoonFloatPool {
     address public admin;
     address public escrow;
     uint256 public maxAdvance;
+    uint256 public maxTotalExposure;
+    bool public depositAllowlistEnabled = true;
+    mapping(address => bool) public allowedDepositor;
+    bool public paused;
+    bool public circuitBreakerTripped;
 
     mapping(address => bool) public allowedAgent;
     mapping(uint256 => Advance) public advances;
@@ -56,6 +64,7 @@ contract SnowMoonFloatPool {
     uint256 public totalOutstanding;
     uint256 public reserve;
     uint256 public totalWrittenOff;
+    uint256 private _lockStatus = 1;
 
     event Deposited(address indexed lp, uint256 assets, uint256 shares);
     event Withdrawn(address indexed lp, uint256 assets, uint256 shares);
@@ -65,6 +74,12 @@ contract SnowMoonFloatPool {
     event RateChanged(address indexed agent, uint16 newRateBps);
     event AgentAllowed(address indexed agent, bool allowed);
     event MaxAdvanceSet(uint256 maxAdvance);
+    event CapsSet(uint256 maxTotalExposure, uint256 maxAdvance);
+    event DepositorAllowed(address indexed depositor, bool allowed);
+    event DepositAllowlistEnabled(bool enabled);
+    event AdvancePauseChanged(bool paused);
+    event CircuitBreakerTripped(uint256 escalationsInWindow);
+    event CircuitBreakerReset();
     event EscrowWired(address indexed escrow);
 
     error NotAdmin();
@@ -80,6 +95,12 @@ contract SnowMoonFloatPool {
     error InsufficientLiquidity();
     error PoolWipedOut();
     error TokenTransferFailed();
+    error ExposureCapExceeded();
+    error CapNotSet();
+    error InvalidCaps();
+    error DepositorNotAllowed();
+    error AdvancesPaused();
+    error Reentrancy();
 
     modifier onlyAdmin() {
         if (msg.sender != admin) revert NotAdmin();
@@ -91,11 +112,28 @@ contract SnowMoonFloatPool {
         _;
     }
 
-    constructor(address usdc_, uint256 maxAdvance_) {
-        if (usdc_ == address(0)) revert ZeroAddress();
+    modifier nonReentrant() {
+        if (_lockStatus == 2) revert Reentrancy();
+        _lockStatus = 2;
+        _;
+        _lockStatus = 1;
+    }
+
+    /// @dev No delayed cap-raise queue: the burner-key hackathon explicitly favors immediate admin controls.
+    constructor(
+        address usdc_,
+        uint256 maxAdvance_,
+        uint256 maxTotalExposure_,
+        address callbackProxy_,
+        address reactive_
+    ) payable AbstractCallback(IPayable(payable(callbackProxy_)), reactive_) {
+        if (usdc_ == address(0) || callbackProxy_ == address(0) || reactive_ == address(0)) revert ZeroAddress();
+        if (maxAdvance_ > maxTotalExposure_) revert InvalidCaps();
         usdc = IERC20Pool(usdc_);
         admin = msg.sender;
         maxAdvance = maxAdvance_;
+        maxTotalExposure = maxTotalExposure_;
+        allowedDepositor[msg.sender] = true;
     }
 
     // ───────────────────────────── Admin ─────────────────────────────
@@ -116,9 +154,52 @@ contract SnowMoonFloatPool {
         emit AgentAllowed(agent, allowed);
     }
 
-    function setMaxAdvance(uint256 maxAdvance_) external onlyAdmin {
+    function setCaps(uint256 maxTotalExposure_, uint256 maxAdvance_) external onlyAdmin {
+        if (maxAdvance_ > maxTotalExposure_) revert InvalidCaps();
+        maxTotalExposure = maxTotalExposure_;
         maxAdvance = maxAdvance_;
         emit MaxAdvanceSet(maxAdvance_);
+        emit CapsSet(maxTotalExposure_, maxAdvance_);
+    }
+
+    function setDepositorAllowed(address depositor, bool allowed) external onlyAdmin {
+        if (depositor == address(0)) revert ZeroAddress();
+        allowedDepositor[depositor] = allowed;
+        emit DepositorAllowed(depositor, allowed);
+    }
+
+    function setDepositAllowlistEnabled(bool enabled) external onlyAdmin {
+        depositAllowlistEnabled = enabled;
+        emit DepositAllowlistEnabled(enabled);
+    }
+
+    function pauseAdvances() external onlyAdmin {
+        paused = true;
+        emit AdvancePauseChanged(true);
+    }
+
+    function unpauseAdvances() external onlyAdmin {
+        paused = false;
+        emit AdvancePauseChanged(false);
+    }
+
+    function triggerCircuitBreaker(address sender, uint256 escalationsInWindow)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(sender)
+    {
+        if (circuitBreakerTripped) return;
+        circuitBreakerTripped = true;
+        emit CircuitBreakerTripped(escalationsInWindow);
+    }
+
+    function resetCircuitBreaker() external onlyAdmin {
+        circuitBreakerTripped = false;
+        emit CircuitBreakerReset();
+    }
+
+    function coverDebt() external {
+        _coverDebt();
     }
 
     // ───────────────────────────── Views ─────────────────────────────
@@ -150,7 +231,8 @@ contract SnowMoonFloatPool {
 
     // ───────────────────────────── LP side ─────────────────────────────
 
-    function deposit(uint256 assets) external returns (uint256 shares) {
+    function deposit(uint256 assets) external nonReentrant returns (uint256 shares) {
+        if (depositAllowlistEnabled && !allowedDepositor[msg.sender]) revert DepositorNotAllowed();
         if (assets == 0) revert ZeroAmount();
         if (totalShares != 0 && totalAssets == 0) revert PoolWipedOut();
         shares = totalShares == 0 ? assets : (assets * totalShares) / totalAssets;
@@ -162,7 +244,7 @@ contract SnowMoonFloatPool {
         _pull(msg.sender, assets);
     }
 
-    function withdraw(uint256 assets) external returns (uint256 shares) {
+    function withdraw(uint256 assets) external nonReentrant returns (uint256 shares) {
         if (assets == 0) revert ZeroAmount();
         if (assets > idle()) revert InsufficientLiquidity();
         shares = (assets * totalShares + totalAssets - 1) / totalAssets;
@@ -177,13 +259,16 @@ contract SnowMoonFloatPool {
     // ───────────────────────────── Escrow side ─────────────────────────────
 
     /// @notice Draw an advance against task `taskId`'s escrowed `budget`, paid to `agent`. Escrow only.
-    function issueAdvance(uint256 taskId, address agent, uint256 budget) external onlyEscrow returns (uint256 principal) {
+    function issueAdvance(uint256 taskId, address agent, uint256 budget) external onlyEscrow nonReentrant returns (uint256 principal) {
+        if (paused || circuitBreakerTripped) revert AdvancesPaused();
+        if (maxAdvance == 0 || maxTotalExposure == 0) revert CapNotSet();
         if (!allowedAgent[agent]) revert AgentNotAllowed();
         if (advances[taskId].status != AdvanceStatus.None) revert DuplicateAdvance();
         uint16 rateBps = advanceRate(agent);
         principal = (budget * rateBps) / 10_000;
         if (principal == 0) revert ZeroAmount();
-        if (maxAdvance != 0 && principal > maxAdvance) revert AdvanceTooLarge();
+        if (principal > maxAdvance) revert AdvanceTooLarge();
+        if (totalOutstanding + totalWrittenOff + principal > maxTotalExposure) revert ExposureCapExceeded();
         if (principal > idle()) revert InsufficientLiquidity();
         uint256 fee = (principal * FEE_BPS) / 10_000;
 
@@ -198,7 +283,7 @@ contract SnowMoonFloatPool {
     }
 
     /// @notice Repay principal + fee in full; the pool pulls from the escrow. Escrow only.
-    function repayAdvance(uint256 taskId) external onlyEscrow returns (uint256 owed) {
+    function repayAdvance(uint256 taskId) external onlyEscrow nonReentrant returns (uint256 owed) {
         Advance storage a = advances[taskId];
         if (a.status != AdvanceStatus.Issued) revert NoOpenAdvance();
         uint256 principal = a.principal;
@@ -219,7 +304,7 @@ contract SnowMoonFloatPool {
     }
 
     /// @notice A refunded task never repays: the loss falls on the reserve first, then LP shares. Escrow only.
-    function writeOff(uint256 taskId) external onlyEscrow {
+    function writeOff(uint256 taskId) external onlyEscrow nonReentrant {
         Advance storage a = advances[taskId];
         if (a.status != AdvanceStatus.Issued) revert NoOpenAdvance();
         uint256 loss = a.principal;

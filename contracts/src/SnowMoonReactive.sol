@@ -6,6 +6,10 @@ import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
 import {AbstractReactive} from "@reactive/src/base/AbstractReactive.sol";
 import {ISnowMoonEscrowEvents} from "./SnowMoonTypes.sol";
 
+interface ISnowMoonPoolEvents {
+    event CircuitBreakerReset();
+}
+
 /// @title SnowMoonReactive
 /// @notice Lives on Reactive Lasna. Mirrors SnowMoonEscrow task timers from Base Sepolia events and requests
 ///         callbacks (`onAgentOffline`, `onReviewTimeout`, `onExecutionExpired`) when a timer is breached.
@@ -29,7 +33,9 @@ contract SnowMoonReactive is AbstractReactive {
         AGENT_OFFLINE,
         REVIEW_TIMEOUT,
         EXECUTION_EXPIRED,
-        ESCALATION
+        ESCALATION,
+        QUARANTINE,
+        CIRCUIT_BREAKER
     }
 
     struct MirroredTask {
@@ -45,6 +51,9 @@ contract SnowMoonReactive is AbstractReactive {
     uint64 public constant CALLBACK_GAS_LIMIT = 1_000_000;
     /// @notice Seconds to wait for a requested callback to confirm before requesting it again.
     uint64 public constant CALLBACK_COOLDOWN = 20;
+    uint64 public constant CB_WINDOW = 600;
+    uint256 public constant CB_THRESHOLD = 3;
+    uint256 public constant QUARANTINE_STRIKES = 2;
     /// @notice Upper bounds per `react()` so a sweep always fits the 900k reactive gas cap.
     uint256 public constant MAX_SCAN_PER_REACT = 12;
     uint256 public constant MAX_CALLBACKS_PER_REACT = 3;
@@ -64,10 +73,19 @@ contract SnowMoonReactive is AbstractReactive {
 
     address public owner;
     address public escrow;
+    address public floatPool;
     bool public paused;
     bool public wakeUpSubscribed;
+    bool public breakerDispatched;
 
     mapping(uint256 => MirroredTask) public tasks;
+    mapping(uint256 => address) public primaryAgent;
+    mapping(uint256 => bool) public strikeRecorded;
+    mapping(address => uint256) public agentStrikes;
+    mapping(address => bool) public quarantineDispatched;
+    uint64[4] public escalationTimestamps;
+    uint8 public escalationTimestampCount;
+    uint8 public escalationTimestampCursor;
     uint256[] public activeTaskIds;
     mapping(uint256 => uint256) internal _activeIndexPlusOne;
     uint256 public sweepCursor;
@@ -79,10 +97,15 @@ contract SnowMoonReactive is AbstractReactive {
         uint256 indexed taskId, CallbackKind indexed kind, uint256 originChainId, uint256 originTxHash
     );
     event EscrowSet(address escrow);
+    event Wired(address escrow, address floatPool);
+    event StrikeRecorded(address indexed agent, uint256 strikes, uint256 indexed taskId);
+    event AgentQuarantined(address indexed agent, uint256 strikes);
+    event CircuitBreakerDispatched(uint256 escalationsInWindow);
+    event EscalationSuppressed(uint256 indexed taskId);
     event WakeUpSubscription(bool subscribed);
 
     error NotOwner();
-    error EscrowAlreadySet();
+    error ContractsAlreadyWired();
     error ZeroAddress();
     error WithdrawFailed();
 
@@ -91,7 +114,7 @@ contract SnowMoonReactive is AbstractReactive {
         _;
     }
 
-    /// @param originChainId_ Chain the escrow lives on (Base Sepolia = 84532).
+    /// @param originChainId_ Chain the escrow lives on.
     /// @param wakeUpContract_ High-traffic origin contract for dead-air wake-ups (address(0) disables).
     /// @param cronTopic_ Reactive Cron topic for scheduled wake-ups (0 disables).
     constructor(uint256 originChainId_, address wakeUpContract_, uint256 cronTopic_) payable {
@@ -103,11 +126,12 @@ contract SnowMoonReactive is AbstractReactive {
 
     // ───────────────────────────── Admin ─────────────────────────────
 
-    /// @notice One-time wiring to the escrow (deployed after this contract, since it needs our address).
-    function setEscrow(address escrow_) external onlyOwner {
-        if (escrow != address(0)) revert EscrowAlreadySet();
-        if (escrow_ == address(0)) revert ZeroAddress();
+    /// @notice One-time wiring to the origin escrow and FloatPool.
+    function wire(address escrow_, address floatPool_) external onlyOwner {
+        if (escrow != address(0) || floatPool != address(0)) revert ContractsAlreadyWired();
+        if (escrow_ == address(0) || floatPool_ == address(0)) revert ZeroAddress();
         escrow = escrow_;
+        floatPool = floatPool_;
         _escrowSubscription(ISnowMoonEscrowEvents.TaskCreated.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.AgentHeartbeat.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.TaskReassigned.selector);
@@ -116,7 +140,17 @@ contract SnowMoonReactive is AbstractReactive {
         _escrowSubscription(ISnowMoonEscrowEvents.TaskRefunded.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.HeartbeatTick.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.EscalationRequested.selector);
+        _escrowSubscription(ISnowMoonEscrowEvents.AgentRevived.selector);
+        SYSTEM.subscribe(
+            ORIGIN_CHAIN_ID,
+            floatPool,
+            uint256(ISnowMoonPoolEvents.CircuitBreakerReset.selector),
+            REACTIVE_IGNORE,
+            REACTIVE_IGNORE,
+            REACTIVE_IGNORE
+        );
         emit EscrowSet(escrow_);
+        emit Wired(escrow_, floatPool_);
     }
 
     /// @notice Pausing drops the paid wake-up subscriptions and stops callback requests; mirroring continues.
@@ -145,6 +179,8 @@ contract SnowMoonReactive is AbstractReactive {
     function react(LogRecord calldata log_) external onlySystem {
         if (log_.chainId == ORIGIN_CHAIN_ID && log_.contractAddress == escrow && escrow != address(0)) {
             _mirror(log_);
+        } else if (log_.chainId == ORIGIN_CHAIN_ID && log_.contractAddress == floatPool && floatPool != address(0)) {
+            _mirrorPool(log_);
         }
         if (!paused) _sweep(log_);
         _syncWakeUp();
@@ -153,6 +189,12 @@ contract SnowMoonReactive is AbstractReactive {
     function _mirror(LogRecord calldata log_) internal {
         bytes32 topic0 = bytes32(log_.topic0);
         if (topic0 == ISnowMoonEscrowEvents.HeartbeatTick.selector) return;
+        if (topic0 == ISnowMoonEscrowEvents.AgentRevived.selector) {
+            address revived = address(uint160(log_.topic1));
+            agentStrikes[revived] = 0;
+            quarantineDispatched[revived] = false;
+            return;
+        }
 
         uint256 taskId = log_.topic1;
         MirroredTask storage t = tasks[taskId];
@@ -162,6 +204,7 @@ contract SnowMoonReactive is AbstractReactive {
             (,,, uint256 heartbeatInterval, uint256 executionDeadline,, uint256 createdAt) =
                 abi.decode(log_.data, (address, uint256, uint8, uint256, uint256, uint256, uint256));
             t.status = MirrorStatus.ACTIVE;
+            primaryAgent[taskId] = address(uint160(log_.topic3));
             t.lastHeartbeat = uint64(createdAt);
             t.heartbeatInterval = uint64(heartbeatInterval);
             t.executionDeadline = uint64(executionDeadline);
@@ -177,6 +220,26 @@ contract SnowMoonReactive is AbstractReactive {
             if (t.status == MirrorStatus.ACTIVE) t.status = MirrorStatus.REASSIGNED;
             t.lastHeartbeat = uint64(abi.decode(log_.data, (uint256)));
             t.pendingCallbackUntil = 0;
+            if (!strikeRecorded[taskId]) {
+                strikeRecorded[taskId] = true;
+                address agent = primaryAgent[taskId];
+                if (agent != address(0)) {
+                    uint256 strikes = ++agentStrikes[agent];
+                    emit StrikeRecorded(agent, strikes, taskId);
+                    if (strikes >= QUARANTINE_STRIKES && !quarantineDispatched[agent]) {
+                        quarantineDispatched[agent] = true;
+                        emit AgentQuarantined(agent, strikes);
+                        _requestCallback(
+                            escrow,
+                            CallbackKind.QUARANTINE,
+                            taskId,
+                            log_.chainId,
+                            log_.txHash,
+                            _quarantinePayload(agent, strikes)
+                        );
+                    }
+                }
+            }
         } else if (topic0 == ISnowMoonEscrowEvents.WorkSubmitted.selector) {
             // First word of the data is `reviewDeadline`; the trailing string is not needed here.
             t.status = MirrorStatus.SUBMITTED;
@@ -187,14 +250,34 @@ contract SnowMoonReactive is AbstractReactive {
             if (t.status != MirrorStatus.ACTIVE && t.status != MirrorStatus.REASSIGNED) return;
             if (paused || t.escalationDispatched) return;
             t.escalationDispatched = true;
-            emit CallbackDispatched(taskId, CallbackKind.ESCALATION, log_.chainId, log_.txHash);
-            SYSTEM.requestCallbackV_1_0(
-                ISystemContract.CallbackConfiguration_V_1_0({
-                    chainId: ORIGIN_CHAIN_ID,
-                    recipient: escrow,
-                    gasLimit: CALLBACK_GAS_LIMIT,
-                    payload: _payload(CallbackKind.ESCALATION, taskId)
-                })
+            (uint256 originTimestamp,) = abi.decode(log_.data, (uint256, string));
+            _recordEscalation(uint64(originTimestamp));
+            uint256 count = _countEscalations(uint64(originTimestamp));
+            if (breakerDispatched) {
+                emit EscalationSuppressed(taskId);
+                return;
+            }
+            if (count > CB_THRESHOLD) {
+                breakerDispatched = true;
+                emit CircuitBreakerDispatched(count);
+                _requestCallback(
+                    floatPool,
+                    CallbackKind.CIRCUIT_BREAKER,
+                    taskId,
+                    log_.chainId,
+                    log_.txHash,
+                    _breakerPayload(count)
+                );
+                emit EscalationSuppressed(taskId);
+                return;
+            }
+            _requestCallback(
+                escrow,
+                CallbackKind.ESCALATION,
+                taskId,
+                log_.chainId,
+                log_.txHash,
+                _payload(CallbackKind.ESCALATION, taskId)
             );
             return;
         } else if (
@@ -207,6 +290,55 @@ contract SnowMoonReactive is AbstractReactive {
             return;
         }
         emit TaskMirrored(taskId, t.status, log_.chainId, log_.txHash);
+    }
+
+    function _mirrorPool(LogRecord calldata log_) internal {
+        if (bytes32(log_.topic0) != ISnowMoonPoolEvents.CircuitBreakerReset.selector) return;
+        breakerDispatched = false;
+        delete escalationTimestamps;
+        escalationTimestampCount = 0;
+        escalationTimestampCursor = 0;
+    }
+
+    function _recordEscalation(uint64 timestamp) internal {
+        escalationTimestamps[escalationTimestampCursor] = timestamp;
+        escalationTimestampCursor = uint8((uint256(escalationTimestampCursor) + 1) % 4);
+        if (escalationTimestampCount < 4) escalationTimestampCount++;
+    }
+
+    function _countEscalations(uint64 originTimestamp) internal view returns (uint256 count) {
+        uint64 cutoff = originTimestamp > CB_WINDOW ? originTimestamp - CB_WINDOW : 0;
+        for (uint256 i; i < 4; ++i) {
+            uint64 timestamp = escalationTimestamps[i];
+            if (timestamp != 0 && timestamp > cutoff) count++;
+        }
+    }
+
+    function _requestCallback(
+        address recipient,
+        CallbackKind kind,
+        uint256 taskId,
+        uint256 originChainId,
+        uint256 originTxHash,
+        bytes memory payload
+    ) internal {
+        emit CallbackDispatched(taskId, kind, originChainId, originTxHash);
+        SYSTEM.requestCallbackV_1_0(
+            ISystemContract.CallbackConfiguration_V_1_0({
+                chainId: ORIGIN_CHAIN_ID,
+                recipient: recipient,
+                gasLimit: CALLBACK_GAS_LIMIT,
+                payload: payload
+            })
+        );
+    }
+
+    function _quarantinePayload(address agent, uint256 strikes) internal pure returns (bytes memory) {
+        return abi.encodeWithSignature("onAgentQuarantined(address,address,uint256)", address(0), agent, strikes);
+    }
+
+    function _breakerPayload(uint256 count) internal pure returns (bytes memory) {
+        return abi.encodeWithSignature("triggerCircuitBreaker(address,uint256)", address(0), count);
     }
 
     /// @dev Bounded round-robin scan of active tasks; requests a callback for every breached timer.
@@ -229,15 +361,7 @@ contract SnowMoonReactive is AbstractReactive {
 
             t.pendingCallbackUntil = nowTs + CALLBACK_COOLDOWN;
             ++sent;
-            emit CallbackDispatched(taskId, kind, log_.chainId, log_.txHash);
-            SYSTEM.requestCallbackV_1_0(
-                ISystemContract.CallbackConfiguration_V_1_0({
-                    chainId: ORIGIN_CHAIN_ID,
-                    recipient: escrow,
-                    gasLimit: CALLBACK_GAS_LIMIT,
-                    payload: _payload(kind, taskId)
-                })
-            );
+            _requestCallback(escrow, kind, taskId, log_.chainId, log_.txHash, _payload(kind, taskId));
         }
         sweepCursor = cursor;
     }
@@ -266,6 +390,8 @@ contract SnowMoonReactive is AbstractReactive {
         if (kind == CallbackKind.ESCALATION) {
             return abi.encodeWithSignature("onEscalationApproved(address,uint256)", address(0), taskId);
         }
+        if (kind == CallbackKind.QUARANTINE) return bytes("");
+        if (kind == CallbackKind.CIRCUIT_BREAKER) return bytes("");
         return abi.encodeWithSignature("onExecutionExpired(address,uint256)", address(0), taskId);
     }
 

@@ -12,9 +12,9 @@ enum TaskStatus {
 }
 
 enum AuditTier {
-    FAST_SCAN, // < 5 USDC
-    STANDARD_AUDIT, // 5 to 14.99 USDC
-    DEEP_REASONING // >= 15 USDC
+    FAST_SCAN,
+    STANDARD_AUDIT,
+    DEEP_REASONING
 }
 
 struct Task {
@@ -55,12 +55,13 @@ interface ISnowMoonEscrowEvents {
     event WorkSubmitted(uint256 indexed taskId, address indexed agent, uint256 reviewDeadline, string auditReportURI);
     event TaskCompleted(uint256 indexed taskId, address indexed recipient, uint256 amount, bool autoReleased);
     event TaskRefunded(uint256 indexed taskId, address indexed client, uint256 amount);
+    event AgentQuarantined(address indexed agent, uint256 strikes);
+    event AgentRevived(address indexed agent);
     event HeartbeatTick(uint256 timestamp);
     /// @notice A reactive callback arrived after the task had already moved on; nothing was changed.
     event CallbackSkipped(uint256 indexed taskId, bytes4 indexed callback, TaskStatus status);
-    /// @notice The active agent (or client) asks for working capital to hire a specialist. Reactive Network
-    ///         picks this up on Lasna and calls back `onEscalationApproved`.
-    event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason);
+    /// @notice The active agent (or client) asks for working capital to hire a specialist.
+    event EscalationRequested(uint256 indexed taskId, address indexed requester, uint256 timestamp, string reason);
     /// @notice Reactive callback landed: FloatPool advanced `principal` USDC to the active agent.
     event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal);
     /// @notice Reactive callback landed but the pool declined (liquidity, cap, allowlist); the task continues.

@@ -2,7 +2,9 @@
 
 **Autonomous, offline-resilient AI security-audit escrow, powered by Reactive Network.**
 
-A client locks test USDC on Base Sepolia to buy a smart-contract security audit. A primary AI agent does the work and proves it is alive with on-chain heartbeats. If it goes dark, a reactive contract on Reactive Lasna notices the missed heartbeat and calls back into the escrow to hand the job to a backup agent. The same mechanism auto-releases payment when the client does not review in time, and refunds the client when nobody delivers.
+AI reasons. Code enforces. Reactive monitors & reacts.
+
+Choose a network profile: Base Sepolia (`84532`) + Reactive Lasna (`5318007`) for testing, or Base (`8453`) + Reactive (`1597`) with real USDC and micro-budgets for mainnet. A primary AI agent does the work and proves it is alive with on-chain heartbeats. Reactive can fail over to a backup, quarantine repeatedly failed agents, and trip the FloatPool circuit breaker during escalation bursts.
 
 No keeper bot and no cron server: every timeout is enforced by the Origin Tx → Reactive Tx → Callback Tx loop.
 
@@ -26,7 +28,7 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
         ▲ frontend/  Next.js dashboard (RainbowKit + wagmi + viem)
 ```
 
-## Live testnet deployment
+## Testnet deployment
 
 Dashboard: https://snowmoon-omni.vercel.app
 
@@ -42,7 +44,7 @@ Worker wallets: primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4`, backup `0x
 
 The earlier sets are retired (v1: escrow `0xC37e…9B93`; v2: escrow `0xF20F…bA48`, reactive `0xDE1e…Bc89`); their settled tasks stay on-chain. The v2→v3 redeploy adds an idempotent escalation dispatch so a replayed `EscalationRequested` log cannot re-fire callbacks.
 
-The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Agent worker (Railway): https://agent-production-3465c7d9.up.railway.app (`GET /status`).
+The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Existing testnet addresses above are for the earlier deployment; deploy the current contracts using the profile scripts below.
 
 ## Five acts: one watchdog for liveness and liquidity
 
@@ -58,7 +60,7 @@ SnowMoon Omni now combines Reactive Network's watchdog with a Snapfall-style wor
 
 **Credit curve:** `rate = clamp(50% + 5% × accepted − 15% × written off, 30%, 85%)`. Fee 2%, of which 20% funds a first-loss reserve. A refunded task writes its advance off against the reserve first, then LP capital. Advances only go to allowlisted worker wallets, one per task, capped at 25% of pool assets per agent and 80% utilization.
 
-**Testnet only, Circle-ready:** x402 settles through a self-facilitator (the specialist's relayer broadcasts the signed EIP-3009 authorization), so judges need nothing beyond Base Sepolia and Lasna. `agent/src/x402.ts` keeps the wire format (v1 body + v2 `payment-required` header, CAIP-2 `eip155:84532`) separate from settlement, which is the slot for a Circle Gateway facilitator / Developer Wallet on mainnet.
+**Profile-aware x402:** the agent reads the configured USDC EIP-712 name/version, supports v1 and v2 headers, and defaults to a self-facilitator. `X402_FACILITATOR=http` (or `circle`) enables an HTTP facilitator adapter.
 
 **Demo:** open the terminal drawer, press **Trigger Escalation / Force Specialist** (beside **Kill Primary AI Agent**), lock a task, and watch: escalation → Reactive callback → FloatPool advance → x402 payment → merged report → Approve & Pay → pool repaid first. The **Float Pool** page shows TVL, idle liquidity, outstanding advances, reserve, per-agent rates and rate history.
 
@@ -111,29 +113,30 @@ forge build
 forge test -vvv
 ```
 
-The 29 tests cover the happy path, primary crash and reassignment, the zombie-primary race in both directions, review-timeout auto-release, execution-expiry refund, duplicate and stale callbacks, callback authentication, gas reserves and `coverDebt()`, and the full Origin → Reactive → Callback loop against a mock system contract.
+The Foundry suite covers task lifecycle, pool-first waterfall, callback authorization, quarantine/strike memory, escalation dedupe and circuit-breaker windows, exposure and depositor controls, and both tier profiles.
 
 ### Deploy
 
-You need a key with Base Sepolia ETH and Lasna lREACT (see the [Reactive docs](https://dev.reactive.network/) for how to get lREACT).
+Select the RPC profile matching the chain you are deploying to. The Base mainnet script requires the real Base USDC address plus explicit `POOL_MAX_ADVANCE` and `MAX_TOTAL_EXPOSURE`; it never deploys or mints MockUSDC and defaults to a zero pool seed.
 
 ```bash
 cp .env.example .env    # set PRIVATE_KEY, optionally WAKE_UP_CONTRACT and CRON_TOPIC
 source .env
 
-# 1. Reactive contract on Lasna (funded with REACTIVE_GAS_RESERVE)
-forge script script/DeployReactiveLasna.s.sol --rpc-url reactive_lasna --broadcast
+# 1. Deploy Reactive contract on Lasna or Reactive mainnet
+forge script script/DeployReactive.s.sol --rpc-url "$REACTIVE_RPC_URL" --broadcast
 export REACTIVE_ADDRESS=0x...
 
-# 2. MockUSDC + escrow on Base Sepolia (escrow funded with CALLBACK_GAS_RESERVE)
-forge script script/DeployBaseSepolia.s.sol --rpc-url base_sepolia --broadcast
+# 2. Deploy the matching Base profile
+forge script script/DeployBase.s.sol --rpc-url "$BASE_RPC_URL" --broadcast
 export ESCROW_ADDRESS=0x...
+export FLOAT_POOL_ADDRESS=0x...
 
-# 3. Point the reactive contract at the escrow (creates the event subscriptions)
-forge script script/DeployReactiveLasna.s.sol:WireReactiveLasna --rpc-url reactive_lasna --broadcast
+# 3. Wire the one-time escrow + FloatPool subscriptions
+forge script script/DeployReactive.s.sol:WireReactive --rpc-url "$REACTIVE_RPC_URL" --broadcast
 ```
 
-The reactive contract is deployed first because the escrow stores its address as the only authorised callback sender.
+Use `NETWORK=base-sepolia` for testnet or `NETWORK=base` for mainnet in the agent. Testnet tiers/cap remain 5/15/1,000 USDC; Base mainnet uses 0.50/1.00/1.00 USDC. Mainnet presets are 0.10, 0.50 and 1.00 USDC.
 
 Maintenance:
 

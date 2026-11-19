@@ -9,6 +9,7 @@ import {AbstractCallback} from "@reactive/src/base/AbstractCallback.sol";
 import {MockUSDC} from "../src/MockUSDC.sol";
 import {SnowMoonEscrow} from "../src/SnowMoonEscrow.sol";
 import {SnowMoonReactive} from "../src/SnowMoonReactive.sol";
+import {SnowMoonFloatPool} from "../src/SnowMoonFloatPool.sol";
 import {TaskStatus, AuditTier, Task, ISnowMoonEscrowEvents} from "../src/SnowMoonTypes.sol";
 
 /// @dev Stand-in for both the Reactive system contract (0x8888…) and a destination callback proxy.
@@ -71,6 +72,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     MockUSDC usdc;
     SnowMoonEscrow escrow;
     SnowMoonReactive reactive;
+    SnowMoonFloatPool pool;
     MockSystem system;
     MockSystem proxy;
 
@@ -89,8 +91,13 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
 
         usdc = new MockUSDC();
         reactive = new SnowMoonReactive{value: 1 ether}(BASE_SEPOLIA, wakePool, CRON10);
-        escrow = new SnowMoonEscrow{value: 0.01 ether}(address(proxy), address(reactive), address(usdc));
-        reactive.setEscrow(address(escrow));
+        escrow = new SnowMoonEscrow{value: 0.01 ether}(
+            address(proxy), address(reactive), address(usdc), 5e6, 15e6, 1_000e6
+        );
+        pool = new SnowMoonFloatPool(address(usdc), 500e6, 2_000e6, address(proxy), address(reactive));
+        pool.wireEscrow(address(escrow));
+        escrow.wireFloatPool(address(pool));
+        reactive.wire(address(escrow), address(pool));
 
         usdc.mint(client, 1_000e6);
         vm.prank(client);
@@ -122,11 +129,11 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     function _relayLogs() internal {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; ++i) {
-            if (logs[i].emitter != address(escrow)) continue;
+            if (logs[i].emitter != address(escrow) && logs[i].emitter != address(pool)) continue;
             bytes32[] memory tp = logs[i].topics;
             IReactive.LogRecord memory rec = IReactive.LogRecord({
                 chainId: BASE_SEPOLIA,
-                contractAddress: address(escrow),
+                contractAddress: logs[i].emitter,
                 topic0: uint256(tp[0]),
                 topic1: tp.length > 1 ? uint256(tp[1]) : 0,
                 topic2: tp.length > 2 ? uint256(tp[2]) : 0,
@@ -149,13 +156,15 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         for (; deliveredCallbacks < n; ++deliveredCallbacks) {
             ISystemContract.CallbackConfiguration_V_1_0 memory c = system.callbackAt(deliveredCallbacks);
             assertEq(c.chainId, BASE_SEPOLIA);
-            assertEq(c.recipient, address(escrow));
+            assertTrue(c.recipient == address(escrow) || c.recipient == address(pool));
             bytes memory payload = c.payload;
             address injected = address(reactive);
             assembly {
                 mstore(add(payload, 36), injected)
             }
-            _callback(payload);
+            vm.prank(address(proxy));
+            (bool ok,) = c.recipient.call(payload);
+            assertTrue(ok, "callback reverted");
         }
     }
 
@@ -201,6 +210,139 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         assertEq(uint8(escrow.tierForBudget(5e6)), uint8(AuditTier.STANDARD_AUDIT));
         assertEq(uint8(escrow.tierForBudget(14_990_000)), uint8(AuditTier.STANDARD_AUDIT));
         assertEq(uint8(escrow.tierForBudget(15e6)), uint8(AuditTier.DEEP_REASONING));
+    }
+
+    function test_MicroBudgetProfileAndTaskCap() public {
+        SnowMoonEscrow mainnetProfile =
+            new SnowMoonEscrow(address(proxy), address(reactive), address(usdc), 0.50e6, 1e6, 1e6);
+        assertEq(uint8(mainnetProfile.tierForBudget(0.10e6)), uint8(AuditTier.FAST_SCAN));
+        assertEq(uint8(mainnetProfile.tierForBudget(0.50e6)), uint8(AuditTier.STANDARD_AUDIT));
+        assertEq(uint8(mainnetProfile.tierForBudget(1e6)), uint8(AuditTier.DEEP_REASONING));
+        vm.expectRevert(SnowMoonEscrow.TaskTooLarge.selector);
+        vm.prank(client);
+        escrow.createTask(primary, backup, 1_000e6 + 1, HEARTBEAT, EXECUTION, REVIEW, "large");
+        vm.expectRevert(SnowMoonEscrow.InvalidParams.selector);
+        new SnowMoonEscrow(address(proxy), address(reactive), address(usdc), 0, 1, 1);
+    }
+
+    function test_Escrow_QuarantineBlocksBothAssignments_AndReviveClears() public {
+        vm.prank(address(proxy));
+        escrow.onAgentQuarantined(address(reactive), primary, 2);
+        assertTrue(escrow.quarantined(primary));
+        vm.expectRevert(abi.encodeWithSelector(SnowMoonEscrow.AgentIsQuarantined.selector, primary));
+        vm.prank(client);
+        escrow.createTask(primary, backup, BUDGET, HEARTBEAT, EXECUTION, REVIEW, "primary");
+        address other = makeAddr("other");
+        vm.expectRevert(abi.encodeWithSelector(SnowMoonEscrow.AgentIsQuarantined.selector, primary));
+        vm.prank(client);
+        escrow.createTask(other, primary, BUDGET, HEARTBEAT, EXECUTION, REVIEW, "backup");
+
+        vm.recordLogs();
+        vm.prank(address(proxy));
+        escrow.onAgentQuarantined(address(reactive), primary, 3);
+        assertEq(vm.getRecordedLogs().length, 0);
+
+        escrow.reviveAgent(primary);
+        assertFalse(escrow.quarantined(primary));
+        vm.prank(client);
+        assertEq(escrow.createTask(primary, backup, BUDGET, HEARTBEAT, EXECUTION, REVIEW, "revived"), 1);
+    }
+
+    function test_Reactive_StrikeMemoryAndQuarantineDispatchOnReassignment() public {
+        vm.recordLogs();
+        uint256 first = _create(backup);
+        _relayLogs();
+        vm.warp(block.timestamp + HEARTBEAT + 1);
+        vm.recordLogs();
+        _offline(first);
+        _relayLogs();
+        assertEq(reactive.agentStrikes(primary), 1);
+        assertEq(system.callbackCount(), 0);
+
+        vm.recordLogs();
+        uint256 second = _create(backup);
+        _relayLogs();
+        vm.warp(block.timestamp + HEARTBEAT + 1);
+        vm.recordLogs();
+        _offline(second);
+        _relayLogs();
+        assertEq(reactive.agentStrikes(primary), 2);
+        assertTrue(reactive.quarantineDispatched(primary));
+        assertEq(system.callbackCount(), 1);
+        ISystemContract.CallbackConfiguration_V_1_0 memory cb = system.callbackAt(0);
+        assertEq(cb.recipient, address(escrow));
+        assertEq(bytes4(cb.payload), SnowMoonEscrow.onAgentQuarantined.selector);
+        _deliverCallbacks();
+        assertTrue(escrow.quarantined(primary));
+
+        vm.recordLogs();
+        escrow.reviveAgent(primary);
+        _relayLogs();
+        assertEq(reactive.agentStrikes(primary), 0);
+        assertFalse(reactive.quarantineDispatched(primary));
+        assertFalse(escrow.quarantined(primary));
+    }
+
+    function test_Reactive_CircuitBreakerTripsOnFourthEscalationAndResets() public {
+        for (uint256 i; i < 4; ++i) {
+            vm.recordLogs();
+            uint256 id = _create(backup);
+            vm.prank(primary);
+            escrow.requestEscalation(id, "operator");
+            _relayLogs();
+        }
+        assertTrue(reactive.breakerDispatched());
+        assertEq(reactive.escalationTimestampCount(), 4);
+        assertEq(system.callbackCount(), 4);
+        ISystemContract.CallbackConfiguration_V_1_0 memory cb = system.callbackAt(3);
+        assertEq(cb.recipient, address(pool));
+        assertEq(bytes4(cb.payload), SnowMoonFloatPool.triggerCircuitBreaker.selector);
+        _deliverCallbacks();
+        assertTrue(pool.circuitBreakerTripped());
+
+        vm.recordLogs();
+        pool.resetCircuitBreaker();
+        _relayLogs();
+        assertFalse(reactive.breakerDispatched());
+        assertEq(reactive.escalationTimestampCount(), 0);
+        assertFalse(pool.circuitBreakerTripped());
+    }
+
+    function test_Reactive_FourEscalationsOutsideWindowDoNotTrip() public {
+        for (uint256 i; i < 4; ++i) {
+            vm.recordLogs();
+            uint256 id = _create(backup);
+            vm.prank(primary);
+            escrow.requestEscalation(id, "operator");
+            _relayLogs();
+            if (i < 3) vm.warp(block.timestamp + 601);
+        }
+        assertFalse(reactive.breakerDispatched());
+    }
+
+    function test_Escrow_RejectsReentrantApproveWorkFromTokenCallback() public {
+        ReentrantERC20 token = new ReentrantERC20();
+        SnowMoonEscrow protectedEscrow = new SnowMoonEscrow(
+            address(proxy), address(reactive), address(token), 5e6, 15e6, 1_000e6
+        );
+        protectedEscrow.wireFloatPool(address(new NoAdvancePool()));
+        token.mint(address(token), 2e6);
+        vm.prank(address(token));
+        token.approve(address(protectedEscrow), type(uint256).max);
+        vm.prank(address(token));
+        uint256 first = protectedEscrow.createTask(primary, backup, 1e6, HEARTBEAT, EXECUTION, REVIEW, "first");
+        vm.prank(address(token));
+        uint256 second = protectedEscrow.createTask(primary, backup, 1e6, HEARTBEAT, EXECUTION, REVIEW, "second");
+        vm.prank(primary);
+        protectedEscrow.submitWork(first, "first");
+        vm.prank(primary);
+        protectedEscrow.submitWork(second, "second");
+
+        token.setCallback(address(protectedEscrow), abi.encodeCall(protectedEscrow.approveWork, (second)));
+        vm.expectRevert(SnowMoonEscrow.TokenTransferFailed.selector);
+        vm.prank(address(token));
+        protectedEscrow.approveWork(first);
+        assertEq(uint8(protectedEscrow.getTask(second).status), uint8(TaskStatus.SUBMITTED));
     }
 
     function test_CreateTaskValidation() public {
@@ -491,7 +633,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     // ─────────────────── reactive contract ───────────────────
 
     function test_Reactive_SubscribesToEscrowEvents() public view {
-        assertEq(system.subCount(), 8);
+        assertEq(system.subCount(), 10);
         (uint256 chainId, address target, uint256 topic0) = system.subs(0);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, address(escrow));
@@ -505,11 +647,11 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     }
 
     function test_Reactive_SetEscrowOnce_OnlyOwner() public {
-        vm.expectRevert(SnowMoonReactive.EscrowAlreadySet.selector);
-        reactive.setEscrow(address(1));
+        vm.expectRevert(SnowMoonReactive.ContractsAlreadyWired.selector);
+        reactive.wire(address(1), address(1));
         vm.prank(client);
         vm.expectRevert(SnowMoonReactive.NotOwner.selector);
-        reactive.setEscrow(address(1));
+        reactive.wire(address(1), address(1));
     }
 
     function test_Reactive_DeadAirSubscriptionsFollowActiveTasks() public {
@@ -517,13 +659,13 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         uint256 id = _create(backup);
         _relayLogs();
         // Sync + Swap V2 + Swap V3 on the wake-up pool, plus Cron
-        assertEq(system.subCount(), 12);
+        assertEq(system.subCount(), 14);
         assertTrue(reactive.wakeUpSubscribed());
-        (uint256 chainId, address target, uint256 topic0) = system.subs(8);
+        (uint256 chainId, address target, uint256 topic0) = system.subs(10);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, wakePool);
         assertEq(bytes32(topic0), keccak256("Sync(uint112,uint112)"));
-        (chainId, target, topic0) = system.subs(11);
+        (chainId, target, topic0) = system.subs(13);
         assertEq(chainId, block.chainid);
         assertEq(topic0, CRON10);
 
@@ -672,5 +814,44 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         vm.warp(block.timestamp + g);
         _offline(id);
         assertEq(uint8(_status(id)), uint8(TaskStatus.OPEN));
+    }
+}
+
+contract NoAdvancePool {
+    function openAdvanceOf(uint256) external pure returns (uint256, uint256, bool) { return (0, 0, false); }
+}
+
+contract ReentrantERC20 {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    address private callbackTarget;
+    bytes private callbackData;
+    bool private callbackEnabled;
+
+    function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        if (callbackEnabled) {
+            callbackEnabled = false;
+            (bool ok, bytes memory result) = callbackTarget.call(callbackData);
+            if (!ok) assembly { revert(add(result, 32), mload(result)) }
+        }
+        return true;
+    }
+    function setCallback(address target, bytes calldata data) external {
+        callbackTarget = target;
+        callbackData = data;
+        callbackEnabled = true;
     }
 }

@@ -19,17 +19,18 @@ interface IFloatPool {
 }
 
 /// @title SnowMoonEscrow
-/// @notice USDC escrow for AI security audits on Base Sepolia. Failover, auto-release and auto-refund are
+/// @notice USDC escrow for AI security audits on Base. Failover, auto-release and auto-refund are
 ///         driven by Reactive Network callbacks, so no keeper is required.
 /// @dev All timers use `block.timestamp`. Every mutating function re-checks the task state machine, so a
 ///      late ("zombie") agent transaction or a late reactive callback can never double-pay or corrupt state.
 contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
-    uint256 public constant STANDARD_TIER_MIN = 5e6;
-    uint256 public constant DEEP_TIER_MIN = 15e6;
-
     IERC20Minimal public immutable usdc;
+    uint256 public immutable standardTierMin;
+    uint256 public immutable deepTierMin;
+    uint256 public immutable maxTaskBudget;
 
     uint256 public taskCount;
+    uint256 private _lockStatus = 1;
     mapping(uint256 => Task) internal _tasks;
     /// @notice Review window (seconds) applied when work is submitted.
     mapping(uint256 => uint256) public reviewDurationOf;
@@ -38,9 +39,17 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
     mapping(uint256 => bool) public reassigned;
     /// @notice One escalation (and therefore at most one advance) per task.
     mapping(uint256 => bool) public escalated;
+    mapping(address => bool) public quarantined;
 
     address public admin;
     IFloatPool public floatPool;
+
+    modifier nonReentrant() {
+        if (_lockStatus == 2) revert Reentrancy();
+        _lockStatus = 2;
+        _;
+        _lockStatus = 1;
+    }
 
     error NotActiveAgent();
     error NotAdmin();
@@ -51,16 +60,32 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
     error InvalidParams();
     error UnknownTask();
     error TokenTransferFailed();
+    error TaskTooLarge();
+    error AgentIsQuarantined(address agent);
+    error Reentrancy();
 
     /// @param callbackProxy_ Reactive callback proxy on this chain (the only address allowed to deliver callbacks).
-    /// @param reactiveContract_ SnowMoonReactive address on Reactive Lasna (the only authorized callback origin).
+    /// @param reactiveContract_ SnowMoonReactive address on Reactive Network (the only authorized callback origin).
     /// @param usdc_ ERC-20 used for escrowed budgets.
-    constructor(address callbackProxy_, address reactiveContract_, address usdc_)
+    constructor(
+        address callbackProxy_,
+        address reactiveContract_,
+        address usdc_,
+        uint256 standardTierMin_,
+        uint256 deepTierMin_,
+        uint256 maxTaskBudget_
+    )
         payable
         AbstractCallback(IPayable(payable(callbackProxy_)), reactiveContract_)
     {
-        if (callbackProxy_ == address(0) || usdc_ == address(0)) revert InvalidParams();
+        if (
+            callbackProxy_ == address(0) || reactiveContract_ == address(0) || usdc_ == address(0)
+                || standardTierMin_ == 0 || deepTierMin_ <= standardTierMin_ || maxTaskBudget_ == 0
+        ) revert InvalidParams();
         usdc = IERC20Minimal(usdc_);
+        standardTierMin = standardTierMin_;
+        deepTierMin = deepTierMin_;
+        maxTaskBudget = maxTaskBudget_;
         admin = msg.sender;
     }
 
@@ -84,9 +109,9 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         return (t.status == TaskStatus.REASSIGNED || reassigned[taskId]) ? t.backupAgent : t.primaryAgent;
     }
 
-    function tierForBudget(uint256 budget) public pure returns (AuditTier) {
-        if (budget >= DEEP_TIER_MIN) return AuditTier.DEEP_REASONING;
-        if (budget >= STANDARD_TIER_MIN) return AuditTier.STANDARD_AUDIT;
+    function tierForBudget(uint256 budget) public view returns (AuditTier) {
+        if (budget >= deepTierMin) return AuditTier.DEEP_REASONING;
+        if (budget >= standardTierMin) return AuditTier.STANDARD_AUDIT;
         return AuditTier.FAST_SCAN;
     }
 
@@ -105,6 +130,9 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
             primaryAgent == address(0) || primaryAgent == backupAgent || budget == 0 || heartbeatInterval == 0
                 || executionDuration == 0 || reviewDuration == 0
         ) revert InvalidParams();
+        if (budget > maxTaskBudget) revert TaskTooLarge();
+        if (quarantined[primaryAgent]) revert AgentIsQuarantined(primaryAgent);
+        if (backupAgent != address(0) && quarantined[backupAgent]) revert AgentIsQuarantined(backupAgent);
 
         taskId = ++taskCount;
         Task storage t = _tasks[taskId];
@@ -153,7 +181,7 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         emit WorkSubmitted(taskId, msg.sender, t.reviewDeadline, auditReportURI);
     }
 
-    function approveWork(uint256 taskId) external {
+    function approveWork(uint256 taskId) external nonReentrant {
         Task storage t = _existingTask(taskId);
         if (msg.sender != t.client) revert NotClient();
         if (t.status != TaskStatus.SUBMITTED) revert InvalidStatus(t.status);
@@ -171,7 +199,7 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         if (msg.sender != getActiveAgent(taskId) && msg.sender != t.client) revert NotActiveAgent();
         if (escalated[taskId]) revert AlreadyEscalated();
         escalated[taskId] = true;
-        emit EscalationRequested(taskId, msg.sender, reason);
+        emit EscalationRequested(taskId, msg.sender, block.timestamp, reason);
     }
 
     /// @notice Emits a log so demos/keepers can deterministically wake the reactive contract when
@@ -185,11 +213,28 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         _coverDebt();
     }
 
+    function onAgentQuarantined(address sender, address agent, uint256 strikes)
+        external
+        onlyServiceProvider
+        onlyCallbackSender(sender)
+    {
+        if (agent == address(0) || quarantined[agent]) return;
+        quarantined[agent] = true;
+        emit AgentQuarantined(agent, strikes);
+    }
+
+    function reviveAgent(address agent) external {
+        if (msg.sender != admin) revert NotAdmin();
+        if (agent == address(0)) revert InvalidParams();
+        quarantined[agent] = false;
+        emit AgentRevived(agent);
+    }
+
     // ─────────────────────── Reactive callbacks ───────────────────────
     // Callbacks never revert on a stale condition: they emit `CallbackSkipped` and return, so a callback
     // that lost a race with an agent/client transaction is a clean no-op.
 
-    function onAgentOffline(address sender, uint256 taskId) external onlyServiceProvider onlyCallbackSender(sender) {
+    function onAgentOffline(address sender, uint256 taskId) external onlyServiceProvider onlyCallbackSender(sender) nonReentrant {
         Task storage t = _tasks[taskId];
         if (
             t.client == address(0) || (t.status != TaskStatus.OPEN && t.status != TaskStatus.IN_PROGRESS)
@@ -208,7 +253,7 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         }
     }
 
-    function onReviewTimeout(address sender, uint256 taskId) external onlyServiceProvider onlyCallbackSender(sender) {
+    function onReviewTimeout(address sender, uint256 taskId) external onlyServiceProvider onlyCallbackSender(sender) nonReentrant {
         Task storage t = _tasks[taskId];
         if (t.client == address(0) || t.status != TaskStatus.SUBMITTED || block.timestamp <= t.reviewDeadline) {
             emit CallbackSkipped(taskId, this.onReviewTimeout.selector, t.status);
@@ -224,6 +269,7 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         external
         onlyServiceProvider
         onlyCallbackSender(sender)
+        nonReentrant
     {
         Task storage t = _tasks[taskId];
         if (
@@ -250,6 +296,7 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         external
         onlyServiceProvider
         onlyCallbackSender(sender)
+        nonReentrant
     {
         Task storage t = _tasks[taskId];
         if (

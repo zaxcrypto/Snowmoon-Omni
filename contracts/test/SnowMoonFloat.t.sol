@@ -36,15 +36,18 @@ contract SnowMoonFloatTest is Test, ISnowMoonEscrowEvents {
         proxy = new MockSystem();
         usdc = new MockUSDC();
         reactive = new SnowMoonReactive{value: 1 ether}(BASE_SEPOLIA, address(0), 0);
-        escrow = new SnowMoonEscrow{value: 0.01 ether}(address(proxy), address(reactive), address(usdc));
-        pool = new SnowMoonFloatPool(address(usdc), 0);
+        escrow = new SnowMoonEscrow{value: 0.01 ether}(
+            address(proxy), address(reactive), address(usdc), 5e6, 15e6, 1_000e6
+        );
+        pool = new SnowMoonFloatPool(address(usdc), 500e6, 2_000e6, address(proxy), address(reactive));
         pool.wireEscrow(address(escrow));
         escrow.wireFloatPool(address(pool));
         pool.setAgentAllowed(primary, true);
         pool.setAgentAllowed(backup, true);
-        reactive.setEscrow(address(escrow));
+        reactive.wire(address(escrow), address(pool));
 
         usdc.mint(lp, 5_000e6);
+        pool.setDepositorAllowed(lp, true);
         vm.startPrank(lp);
         usdc.approve(address(pool), type(uint256).max);
         pool.deposit(5_000e6);
@@ -187,6 +190,83 @@ contract SnowMoonFloatTest is Test, ISnowMoonEscrowEvents {
         pool.withdraw(1_000e6);
         assertEq(usdc.balanceOf(lp), 1_000e6);
         assertEq(pool.totalAssets(), 4_000e6);
+    }
+
+    function test_Pool_DepositAllowlistAndWithdrawWhilePaused() public {
+        vm.prank(client);
+        usdc.approve(address(pool), type(uint256).max);
+        vm.expectRevert(SnowMoonFloatPool.DepositorNotAllowed.selector);
+        vm.prank(client);
+        pool.deposit(1e6);
+        pool.setDepositorAllowed(client, true);
+        vm.prank(client);
+        pool.deposit(1e6);
+
+        pool.pauseAdvances();
+        vm.prank(lp);
+        pool.withdraw(1e6);
+        assertEq(usdc.balanceOf(lp), 1e6);
+    }
+
+    function test_Pool_CapsAndExposureFailClosed() public {
+        vm.expectRevert(SnowMoonFloatPool.InvalidCaps.selector);
+        pool.setCaps(1e6, 2e6);
+        pool.setCaps(6e6, 5e6);
+
+        uint256 first = _create();
+        vm.prank(primary);
+        escrow.requestEscalation(first, "first");
+        _approveEscalation(first);
+        vm.prank(address(escrow));
+        pool.writeOff(first);
+
+        uint256 second = _create();
+        vm.prank(primary);
+        escrow.requestEscalation(second, "second");
+        vm.expectEmit(true, false, false, false, address(escrow));
+        emit EscalationDeclined(second, "");
+        _approveEscalation(second);
+        (,, bool open) = pool.openAdvanceOf(second);
+        assertFalse(open);
+
+        SnowMoonFloatPool unset = new SnowMoonFloatPool(address(usdc), 0, 0, address(proxy), address(reactive));
+        unset.wireEscrow(address(escrow));
+        vm.expectRevert(SnowMoonFloatPool.CapNotSet.selector);
+        vm.prank(address(escrow));
+        unset.issueAdvance(999, primary, 1e6);
+    }
+
+    function test_Pool_PausedOrTrippedEscalationDeclinesWithoutAdvance() public {
+        uint256 pausedTask = _create();
+        vm.prank(primary);
+        escrow.requestEscalation(pausedTask, "paused");
+        pool.pauseAdvances();
+        vm.expectEmit(true, false, false, false, address(escrow));
+        emit EscalationDeclined(pausedTask, "");
+        _approveEscalation(pausedTask);
+        (,, bool pausedOpen) = pool.openAdvanceOf(pausedTask);
+        assertFalse(pausedOpen);
+
+        pool.unpauseAdvances();
+        vm.prank(address(proxy));
+        pool.triggerCircuitBreaker(address(reactive), 4);
+        assertTrue(pool.circuitBreakerTripped());
+        uint256 trippedTask = _create();
+        vm.prank(primary);
+        escrow.requestEscalation(trippedTask, "tripped");
+        _approveEscalation(trippedTask);
+        (,, bool trippedOpen) = pool.openAdvanceOf(trippedTask);
+        assertFalse(trippedOpen);
+        pool.resetCircuitBreaker();
+        assertFalse(pool.circuitBreakerTripped());
+    }
+
+    function test_Pool_CircuitBreakerCallbackAuthentication() public {
+        vm.expectRevert();
+        pool.triggerCircuitBreaker(address(reactive), 4);
+        vm.prank(address(proxy));
+        vm.expectRevert();
+        pool.triggerCircuitBreaker(address(1), 4);
     }
 
     function testFuzz_RateClamped(uint8 ok, uint8 bad) public pure {
