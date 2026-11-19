@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import cors from "cors";
-import { createWalletClient, formatUnits, http, type Address, type Hex } from "viem";
+import { createWalletClient, formatUnits, http, parseUnits, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import express from "express";
 import {
@@ -17,8 +17,13 @@ import {
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
 import { NearAiRouter, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
 import { Treasury, type SpecialistResult } from "./treasury.js";
-import { buildChallenge, decodeB64, encodeB64, settlePayment, verifyPayment, type PaymentPayload } from "./x402.js";
+import {
+  buildChallenge, decodeB64, encodeB64, settleWithFacilitator, setTokenDomain, tokenMetadataAbi,
+  verifyWithFacilitator, type PaymentPayload,
+} from "./x402.js";
 import { floatPoolAbi } from "./chainClient.js";
+import { NETWORK_PROFILE } from "./network.js";
+import { discoverExternalSpecialist } from "./erc8004.js";
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_URL = (process.env.AGENT_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
@@ -56,12 +61,13 @@ const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"
   Number(process.env.ESCALATION_TIMEOUT_MS) || 300_000);
 let forceSpecialist = process.env.FORCE_SPECIALIST === "true";
 const forcedTasks = new Set<string>();
-const USDC_ADDRESS = (process.env.USDC_ADDRESS || "") as Address;
-const SPECIALIST_PRICE_BPS = BigInt(process.env.SPECIALIST_PRICE_BPS || 3000);
+const USDC_ADDRESS = (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc) as Address;
+const SPECIALIST_PRICE_USDC = process.env.SPECIALIST_PRICE_USDC || (chain.network === "base" ? "0.03" : "0.6");
+const SPECIALIST_PRICE = parseUnits(SPECIALIST_PRICE_USDC, 6);
 const specialistKey = process.env.SPECIALIST_PRIVATE_KEY;
 const specialistAccount = specialistKey ? privateKeyToAccount((specialistKey.startsWith("0x") ? specialistKey : `0x${specialistKey}`) as Hex) : null;
 const specialistWallet = specialistAccount
-  ? createWalletClient({ account: specialistAccount, chain: chain.chain, transport: http(process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org") })
+  ? createWalletClient({ account: specialistAccount, chain: chain.chain, transport: http(NETWORK_PROFILE.baseRpcUrl) })
   : null;
 const fmt = (v: bigint | string | null) => (v == null ? "?" : formatUnits(BigInt(v), 6));
 const agentName = (role: Role) => `${role === "primary" ? "Primary" : "Backup"} Agent ${chain.addresses[role].slice(0, 6)}…${chain.addresses[role].slice(-4)}`;
@@ -188,7 +194,19 @@ function escalationReason(id: bigint, result: AuditResult): string | null {
 async function escalateAndHire(role: Role, task: OnchainTask, job: Job, reason: string, base: string): Promise<string | null> {
   const rec = await treasury.escalate(role, task.id, reason, job.abort.signal);
   if (rec.state !== "executed" && rec.state !== "specialist_paid") return null;
-  const spec = await treasury.hireSpecialist(role, task.id, {}, job.abort.signal);
+  let spec: SpecialistResult | null = null;
+  const external = await discoverExternalSpecialist(chain.publicClient).catch(() => null);
+  if (external) {
+    indexer.push("info", `ERC-8004: agent #${external.agentId} "${external.name}" discovered at ${external.endpoint}`);
+    try {
+      spec = await treasury.hireSpecialist(role, task.id, {}, AbortSignal.timeout(20_000), external.endpoint);
+    } catch {
+      indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
+    }
+  } else {
+    indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
+  }
+  if (!spec) spec = await treasury.hireSpecialist(role, task.id, {}, job.abort.signal);
   if (!spec) return null;
   indexer.noteSpecialist(task.id, spec.settleTx, spec.amount);
   indexer.push("info", `#${task.id} merging specialist review into the deliverable...`);
@@ -261,8 +279,22 @@ function statusBody() {
       .map(serializeJob),
     recentTasks: [...jobs.values()].slice(-20).map(serializeJob),
     agents: chain.addresses,
+    agentDetails: Object.fromEntries((["primary", "backup"] as const).map((role) => {
+      const address = chain.addresses[role].toLowerCase();
+      return [role, {
+        address: chain.addresses[role],
+        strikes: indexer.agentStrikes()[address] ?? 0,
+        quarantined: Boolean(indexer.agentQuarantined()[address]),
+      }];
+    })),
     escrow: chain.escrow,
     chainId: chain.chain.id,
+    network: chain.network,
+    networkId: chain.networkId,
+    baseExplorer: NETWORK_PROFILE.baseExplorer,
+    reactiveExplorer: NETWORK_PROFILE.reactiveExplorer,
+    agentStrikes: indexer.agentStrikes(),
+    circuitBreaker: indexer.circuitBreaker(),
     ai: router.describe(),
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     forceSpecialist,
@@ -301,6 +333,21 @@ function preflightAllowed(ip: string): boolean {
 
 app.get("/", (_req, res) => { res.json({ service: "snowmoon-omni-agent", ...statusBody() }); });
 app.get("/status", (_req, res) => { res.json(statusBody()); });
+app.get("/.well-known/agent-registration.json", (_req, res) => {
+  const registry = NETWORK_PROFILE.identityRegistry;
+  res.json({
+    type: "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+    name: "SnowMoon Omni",
+    description: "Autonomous AI Prime Contractor with escrow-enforced payments and Reactive monitoring.",
+    image: `${PUBLIC_URL}/agent.png`,
+    services: [{ name: "x402-audit", endpoint: `${PUBLIC_URL}/specialist/audit`, version: "2" }],
+    x402Support: true,
+    active: true,
+    registrations: process.env.ERC8004_AGENT_ID
+      ? [{ agentId: process.env.ERC8004_AGENT_ID, agentRegistry: `eip155:${chain.chain.id}:${registry}` }]
+      : [],
+  });
+});
 app.post("/kill-primary", (_req, res) => { killPrimary(); res.json(statusBody()); });
 app.post("/revive-primary", async (_req, res) => { await revivePrimary(); res.json(statusBody()); });
 app.post("/preflight", async (req, res) => {
@@ -323,17 +370,43 @@ app.post("/preflight", async (req, res) => {
     res.status(500).json({ error: errMsg(e) });
   }
 });
-app.post("/force-specialist", (req, res) => {
+function setForceMode(req: express.Request, res: express.Response) {
   const body = (req.body ?? {}) as { enabled?: unknown; taskId?: unknown };
   if (typeof body.enabled === "boolean") forceSpecialist = body.enabled;
   if (body.taskId != null && /^\d+$/.test(String(body.taskId))) forcedTasks.add(String(body.taskId));
   indexer.push("warn", `Operator: Force Specialist ${forceSpecialist || body.taskId != null ? "ARMED" : "disarmed"}${body.taskId != null ? ` for #${body.taskId}` : ""} -> deliverables escalate via Reactive -> FloatPool -> x402 specialist`);
   res.json(statusBody());
+}
+app.post("/force-specialist", setForceMode);
+app.post("/demo/escalate", async (req, res) => {
+  const body = (req.body ?? {}) as { taskId?: unknown };
+  if (body.taskId == null) {
+    forceSpecialist = !forceSpecialist;
+    indexer.push("warn", `Operator: Force Specialist ${forceSpecialist ? "ARMED" : "disarmed"}`);
+    res.json(statusBody());
+    return;
+  }
+  if (!/^\d+$/.test(String(body.taskId))) { res.status(400).json({ error: "invalid taskId" }); return; }
+  const taskId = BigInt(String(body.taskId));
+  if (forcedTasks.has(taskId.toString())) { res.json({ ...statusBody(), escalated: true }); return; }
+  const task = await chain.getTask(taskId).catch(() => null);
+  if (!task || task.status > TaskStatus.REASSIGNED) { res.status(409).json({ error: "task is not active" }); return; }
+  const role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
+  if (await chain.isEscalated(taskId)) { forcedTasks.add(taskId.toString()); res.json({ ...statusBody(), escalated: true }); return; }
+  forcedTasks.add(taskId.toString());
+  void treasury.escalate(role, taskId, "forced by operator").then((record) => {
+    indexer.push(record.state === "executed" ? "ok" : "warn", `Operator escalation #${taskId}: ${record.state}`);
+  }).catch((e) => {
+    forcedTasks.delete(taskId.toString());
+    indexer.push("warn", `Operator escalation #${taskId} failed: ${errMsg(e)}`);
+  });
+  indexer.push("warn", `Operator triggered escalation for #${taskId} via treasury`);
+  res.json({ ...statusBody(), escalated: true });
 });
 
 const settledNonces = new Map<string, SpecialistResult>();
 const pendingNonces = new Set<string>();
-/** x402 seller: deep-reasoning specialist, priced at SPECIALIST_PRICE_BPS of the task budget, paid in USDC via EIP-3009. */
+/** x402 seller: fixed micro-price, paid in USDC via EIP-3009. */
 app.post("/specialist/audit", async (req, res) => {
   if (!specialistAccount || !specialistWallet || !/^0x[0-9a-fA-F]{40}$/.test(USDC_ADDRESS)) {
     res.status(503).json({ error: "specialist not configured" });
@@ -343,15 +416,16 @@ app.post("/specialist/audit", async (req, res) => {
   try { taskId = BigInt(String((req.body as { taskId?: unknown })?.taskId)); } catch { res.status(400).json({ error: "taskId required" }); return; }
   const task = await chain.getTask(taskId).catch(() => null);
   if (!task || task.client === "0x0000000000000000000000000000000000000000") { res.status(404).json({ error: "unknown task" }); return; }
-  const price = (task.budget * SPECIALIST_PRICE_BPS) / 10_000n;
+  const price = SPECIALIST_PRICE;
   const challenge = buildChallenge({ payTo: specialistAccount.address, amount: price, asset: USDC_ADDRESS, description: `SnowMoon deep-reasoning specialist review · task #${taskId}` });
   const accept = challenge.accepts[0]!;
-  const header = req.header("x-payment");
+  const header = req.header("payment-signature") || req.header("x-payment");
   const payment = header ? decodeB64<PaymentPayload>(header) : null;
-  const bad = !header ? "X-PAYMENT header is required" : !payment ? "malformed X-PAYMENT" : await verifyPayment(payment, accept);
+  const bad = !header ? "PAYMENT-SIGNATURE or X-PAYMENT header is required"
+    : !payment ? "malformed payment payload" : await verifyWithFacilitator(payment, accept);
   if (bad || !payment) {
     res.setHeader("payment-required", encodeB64(challenge));
-    res.status(402).json({ ...challenge, error: bad });
+    res.status(402).json({ ...challenge, x402Version: 1, error: bad });
     return;
   }
   const nonce = payment.payload.authorization.nonce;
@@ -362,13 +436,16 @@ app.post("/specialist/audit", async (req, res) => {
   try {
     const from = payment.payload.authorization.from;
     indexer.push("info", `x402 specialist ${specialistAccount.address.slice(0, 6)}…${specialistAccount.address.slice(-4)}: authorization from ${from.slice(0, 6)}…${from.slice(-4)} verified -> settling ${fmt(price)} USDC via self-facilitator...`);
-    const settleTx = await settlePayment(specialistWallet, chain.publicClient as never, USDC_ADDRESS, payment);
+    const settleTx = await settleWithFacilitator(specialistWallet, chain.publicClient as never, USDC_ADDRESS, payment, accept);
     const result = await router.audit({
       taskId, tier: 2, budget: task.budget, target: task.targetCodeOrSpec, agentLabel: `x402 Specialist ${specialistAccount.address}`,
       onStep: (level, text) => indexer.push(level, `[specialist] ${text}`),
     });
     const out: SpecialistResult = { markdown: result.markdown, model: result.model, settleTx, payTo: specialistAccount.address, amount: price.toString() };
     settledNonces.set(nonce, out);
+    const paymentResponse = encodeB64({ x402Version: payment.x402Version, success: true, transaction: settleTx });
+    res.setHeader("payment-response", paymentResponse);
+    res.setHeader("x-payment-response", paymentResponse);
     res.json(out);
   } catch (e) {
     res.status(502).json({ error: errMsg(e).slice(0, 300) });
@@ -383,8 +460,8 @@ app.get("/float", async (_req, res) => {
   try {
     const read = (functionName: string, args: unknown[] = []) =>
       chain.publicClient.readContract({ address: pool, abi: floatPoolAbi, functionName, args } as never) as Promise<unknown>;
-    const [totalAssets, totalOutstanding, idle, reserve, totalWrittenOff, maxAdvance] = await Promise.all(
-      ["totalAssets", "totalOutstanding", "idle", "reserve", "totalWrittenOff", "maxAdvance"].map((f) => read(f)));
+    const [totalAssets, totalOutstanding, idle, reserve, totalWrittenOff, maxAdvance, maxTotalExposure, paused, tripped] = await Promise.all(
+      ["totalAssets", "totalOutstanding", "idle", "reserve", "totalWrittenOff", "maxAdvance", "maxTotalExposure", "paused", "circuitBreakerTripped"].map((f) => read(f)));
     const agents = await Promise.all((["primary", "backup"] as const).map(async (role) => {
       const a = chain.addresses[role];
       const [rate, accepted, writtenOff] = await Promise.all([read("advanceRate", [a]), read("acceptedTasks", [a]), read("writtenOffTasks", [a])]);
@@ -394,7 +471,8 @@ app.get("/float", async (_req, res) => {
     res.json({
       pool, usdc: USDC_ADDRESS, escrow: chain.escrow,
       totalAssets: str(totalAssets), totalOutstanding: str(totalOutstanding), idle: str(idle), reserve: str(reserve),
-      totalWrittenOff: str(totalWrittenOff), maxAdvance: str(maxAdvance), agents, specialist: specialistAccount?.address ?? null,
+      totalWrittenOff: str(totalWrittenOff), maxAdvance: str(maxAdvance), maxTotalExposure: str(maxTotalExposure),
+      paused: Boolean(paused), circuitBreakerTripped: Boolean(tripped), agents, specialist: specialistAccount?.address ?? null,
       forceSpecialist, ...indexer.floatData(), treasury: treasury.all(),
     });
   } catch (e) {
@@ -420,6 +498,15 @@ app.get("/reports/:taskId", async (req, res) => {
 
 async function main() {
   await chain.assertChain();
+  if (NETWORK_PROFILE.name === "base" && USDC_ADDRESS.toLowerCase() !== NETWORK_PROFILE.defaultUsdc.toLowerCase()) {
+    throw new Error("USDC_ADDRESS must match Base mainnet USDC");
+  }
+  if (USDC_ADDRESS) {
+    const name = await chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "name" }).catch(() => null);
+    const version = await chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "version" }).catch(() => null);
+    if (name && version) setTokenDomain(name, version);
+    else if (NETWORK_PROFILE.name === "base") throw new Error("Could not read Base USDC EIP-712 name/version");
+  }
   await treasury.load();
   for (const r of treasury.all()) if (r.specialistTx && r.specialistPrice) indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice);
   app.listen(PORT, () => {
@@ -434,4 +521,3 @@ main().catch((e) => {
   console.error(`fatal: ${errMsg(e)}`);
   process.exit(1);
 });
-

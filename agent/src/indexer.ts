@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { createPublicClient, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
-import { baseSepolia } from "viem/chains";
+import { NETWORK_PROFILE } from "./network.js";
 
 /** Every SnowMoonEscrow event, so one poller can drive the workers, the proof ledger and the live terminal. */
 const escrowEvents = parseAbi([
@@ -14,7 +14,9 @@ const escrowEvents = parseAbi([
   "event TaskRefunded(uint256 indexed taskId, address indexed client, uint256 amount)",
   "event HeartbeatTick(uint256 timestamp)",
   "event CallbackSkipped(uint256 indexed taskId, bytes4 indexed callback, uint8 status)",
-  "event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason)",
+  "event EscalationRequested(uint256 indexed taskId, address indexed requester, uint256 timestamp, string reason)",
+  "event AgentQuarantined(address indexed agent, uint256 strikes)",
+  "event AgentRevived(address indexed agent)",
   "event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal)",
   "event EscalationDeclined(uint256 indexed taskId, bytes reason)",
   "event AdvanceSettled(uint256 indexed taskId, uint256 advanceRepaid, uint256 agentNet)",
@@ -25,10 +27,17 @@ const poolEvents = parseAbi([
   "event AdvanceWrittenOff(uint256 indexed taskId, uint256 reserveUsed, uint256 socialized)",
   "event RateChanged(address indexed agent, uint16 newRateBps)",
   "event Deposited(address indexed lp, uint256 assets, uint256 shares)",
+  "event CircuitBreakerTripped(uint256 escalationsInWindow)",
+  "event CircuitBreakerReset()",
+  "event AdvancePauseChanged(bool paused)",
 ]);
 const allEvents = [...escrowEvents, ...poolEvents];
 const reactiveEvents = parseAbi([
   "event CallbackDispatched(uint256 indexed taskId, uint8 indexed kind, uint256 originChainId, uint256 originTxHash)",
+  "event StrikeRecorded(address indexed agent, uint256 strikes, uint256 indexed taskId)",
+  "event AgentQuarantined(address indexed agent, uint256 strikes)",
+  "event CircuitBreakerDispatched(uint256 escalationsInWindow)",
+  "event EscalationSuppressed(uint256 indexed taskId)",
 ]);
 
 export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
@@ -65,11 +74,10 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv, escrow: Address, agent
   return {
     escrow, agents, reportDir, reactive,
     floatPool: env.FLOAT_POOL_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(env.FLOAT_POOL_ADDRESS) ? (env.FLOAT_POOL_ADDRESS as Address) : undefined,
-    // Public Base Sepolia allows 200-block eth_getLogs; Alchemy's free tier only 10, so logs default to the public node.
-    logRpcUrl: env.LOG_RPC_URL || "https://sepolia.base.org",
+    logRpcUrl: env.LOG_RPC_URL || NETWORK_PROFILE.baseRpcUrl,
     blockRange: BigInt(env.LOG_BLOCK_RANGE || 200),
     deployBlock: BigInt(env.ESCROW_DEPLOY_BLOCK || 0),
-    reactiveRpcUrl: env.REACTIVE_LASNA_RPC_URL || "https://lasna-rpc.rnk.dev/",
+    reactiveRpcUrl: NETWORK_PROFILE.reactiveRpcUrl,
     reactiveDeployBlock: BigInt(env.REACTIVE_DEPLOY_BLOCK || 0),
   };
 }
@@ -90,16 +98,26 @@ export class EscrowIndexer {
   readonly rateHistory: { agent: string; bps: number; tx: Hex; block: string }[] = [];
   readonly advances = new Map<string, FloatAdvance>();
   readonly deposits: { lp: string; assets: string; tx: Hex }[] = [];
+  private readonly strikes = new Map<string, number>();
+  private readonly quarantined = new Set<string>();
+  private breakerTripped = false;
+  private advancesPaused = false;
   onWork: (taskId: bigint) => void = () => {};
 
   constructor(private readonly cfg: IndexerConfig) {
-    this.base = createPublicClient({ chain: baseSepolia, transport: http(cfg.logRpcUrl, { retryCount: 3, timeout: 20_000 }) });
+    this.base = createPublicClient({ chain: NETWORK_PROFILE.chain, transport: http(cfg.logRpcUrl, { retryCount: 3, timeout: 20_000 }) });
     const lasna = defineChain({
-      id: 5318007, name: "Reactive Lasna", nativeCurrency: { name: "lREACT", symbol: "lREACT", decimals: 18 },
+      id: NETWORK_PROFILE.reactiveChainId,
+      name: NETWORK_PROFILE.name === "base" ? "Reactive Mainnet" : "Reactive Lasna",
+      nativeCurrency: { name: "REACT", symbol: "REACT", decimals: 18 },
       rpcUrls: { default: { http: [cfg.reactiveRpcUrl] } },
     });
     this.lasna = createPublicClient({ chain: lasna, transport: http(cfg.reactiveRpcUrl, { retryCount: 3, timeout: 20_000 }) });
   }
+
+  agentStrikes() { return Object.fromEntries(this.strikes); }
+  agentQuarantined() { return Object.fromEntries([...this.quarantined].map((a) => [a, true])); }
+  circuitBreaker() { return { tripped: this.breakerTripped, paused: this.advancesPaused }; }
 
   push(level: LineLevel, text: string) {
     this.lines.push({ seq: ++this.seq, ts: Date.now(), level, text });
@@ -169,7 +187,7 @@ export class EscrowIndexer {
       switch (log.eventName) {
         case "TaskCreated":
           r!.createdTx = tx;
-          if (live) this.push("info", `Audit #${id} locked on Base Sepolia (${usdc(a.budget as bigint)} USDC, tx: ${short(tx)}) -> assigned to Primary Agent ${short(a.primaryAgent as string)}`);
+          if (live) this.push("info", `Audit #${id} locked on Base (${usdc(a.budget as bigint)} USDC, tx: ${short(tx)}) -> assigned to Primary Agent ${short(a.primaryAgent as string)}`);
           if (live) this.onWork(id!);
           break;
         case "AgentHeartbeat":
@@ -178,7 +196,7 @@ export class EscrowIndexer {
           break;
         case "TaskReassigned":
           r!.callbacks.failover = tx;
-          if (live) this.push("reactive", `Callback landed on Base Sepolia: audit #${id} reassigned -> Backup Agent ${short(a.backupAgent as string)} takes over (tx: ${short(tx)})`);
+          if (live) this.push("reactive", `Callback landed on Base: audit #${id} reassigned -> Backup Agent ${short(a.backupAgent as string)} takes over (tx: ${short(tx)})`);
           if (live) this.onWork(id!);
           break;
         case "WorkSubmitted": {
@@ -201,15 +219,34 @@ export class EscrowIndexer {
           if (live) this.push("warn", `Audit #${id} execution expired: ${usdc(a.amount as bigint)} USDC refunded to client (tx: ${short(tx)})`);
           break;
         case "HeartbeatTick":
-          if (live) this.push("info", `Wake-up tick emitted on Base Sepolia (tx: ${short(tx)}) -> Reactive Network re-checks every timer`);
+          if (live) this.push("info", `Wake-up tick emitted on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${short(tx)}) -> Reactive Network re-checks every timer`);
           break;
         case "EscalationRequested":
           r!.escalation = { ...r!.escalation, reason: a.reason as string, requestTx: tx };
           break;
+        case "AgentQuarantined":
+          this.quarantined.add(String(a.agent).toLowerCase());
+          if (live) this.push("alert", `Agent ${short(String(a.agent))} quarantined at ${Number(a.strikes)} strikes`);
+          break;
+        case "AgentRevived":
+          this.quarantined.delete(String(a.agent).toLowerCase());
+          this.strikes.set(String(a.agent).toLowerCase(), 0);
+          break;
+        case "CircuitBreakerTripped":
+          this.breakerTripped = true;
+          if (live) this.push("alert", `FloatPool circuit breaker tripped at ${Number(a.escalationsInWindow)} escalations`);
+          break;
+        case "CircuitBreakerReset":
+          this.breakerTripped = false;
+          if (live) this.push("ok", "FloatPool circuit breaker reset");
+          break;
+        case "AdvancePauseChanged":
+          this.advancesPaused = Boolean(a.paused);
+          break;
         case "EscalationApproved":
           r!.callbacks.escalation = tx;
           r!.escalation = { ...r!.escalation, advanceTx: tx, agent: a.agent as string, principal: (a.principal as bigint).toString() };
-          if (live) this.push("reactive", `Callback landed on Base Sepolia: escalation approved for #${id} -> FloatPool advanced ${usdc(a.principal as bigint)} USDC to ${this.role(a.agent as string)} (tx: ${short(tx)})`);
+          if (live) this.push("reactive", `Callback landed on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"}: escalation approved for #${id} -> FloatPool advanced ${usdc(a.principal as bigint)} USDC to ${this.role(a.agent as string)} (tx: ${short(tx)})`);
           break;
         case "EscalationDeclined":
           r!.callbacks.escalation = tx;
@@ -254,9 +291,30 @@ export class EscrowIndexer {
       while (this.reactiveCursor < head) {
         const to = head - this.reactiveCursor > 9000n ? this.reactiveCursor + 9000n : head;
         const logs = await this.lasna.getContractEvents({
-          address: this.cfg.reactive, abi: reactiveEvents, eventName: "CallbackDispatched", fromBlock: this.reactiveCursor + 1n, toBlock: to,
+          address: this.cfg.reactive, abi: reactiveEvents, fromBlock: this.reactiveCursor + 1n, toBlock: to,
         });
         for (const log of logs) {
+          if (log.eventName === "StrikeRecorded") {
+            const agent = String(log.args.agent).toLowerCase();
+            this.strikes.set(agent, Number(log.args.strikes));
+            if (live) this.push("reactive", `Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
+            continue;
+          }
+          if (log.eventName === "AgentQuarantined") {
+            const agent = String(log.args.agent).toLowerCase();
+            this.quarantined.add(agent);
+            if (live) this.push("alert", `Reactive quarantined ${short(agent)} at ${Number(log.args.strikes)} strikes`);
+            continue;
+          }
+          if (log.eventName === "CircuitBreakerDispatched") {
+            this.breakerTripped = true;
+            if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
+            continue;
+          }
+          if (log.eventName === "EscalationSuppressed") {
+            if (live) this.push("warn", `Escalation #${log.args.taskId} suppressed by the FloatPool circuit breaker`);
+            continue;
+          }
           const kind = KINDS[Number(log.args.kind)];
           if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) continue;
           const reactiveTx = log.transactionHash as Hex;
@@ -264,7 +322,7 @@ export class EscrowIndexer {
           if (live) {
             const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
             const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
-            this.push("alert", `REACTIVE LASNA: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
+            this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
           }
         }
         this.reactiveCursor = to;
@@ -288,7 +346,7 @@ export class EscrowIndexer {
     await this.scanReactive(false);
     this.ready = true;
     log(`indexed ${this.tasks.size} audits from block ${start} to ${head}`);
-    this.push("info", `Indexer synced: ${this.tasks.size} audit(s) from Base Sepolia block ${start}${this.cfg.reactive ? " + Reactive Lasna" : ""}. Streaming live events...`);
+    this.push("info", `Indexer synced: ${this.tasks.size} audit(s) from Base block ${start}${this.cfg.reactive ? " + Reactive" : ""}. Streaming live events...`);
     let tick = 0;
     for (;;) {
       await new Promise((r) => setTimeout(r, pollMs));

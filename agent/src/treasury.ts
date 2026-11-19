@@ -3,6 +3,7 @@ import path from "node:path";
 import { formatUnits, type Hex } from "viem";
 import type { ChainClient, Role } from "./chainClient.js";
 import { readChallenge, signPayment, encodeB64 } from "./x402.js";
+import { NETWORK_PROFILE } from "./network.js";
 
 /**
  * Treasury: the single path that moves money for a worker, modelled on Snapfall's durable advance lifecycle.
@@ -93,10 +94,10 @@ export class Treasury {
       await this.save(r, {});
     }
     if (!(await this.chain.isEscalated(taskId))) {
-      this.push("warn", `ESCALATION: #${taskId} ${reason} -> emitting EscalationRequested on Base Sepolia...`);
+      this.push("warn", `ESCALATION: #${taskId} ${reason} -> emitting EscalationRequested on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"}...`);
       const tx = await this.chain.requestEscalation(role, taskId, reason.slice(0, 120));
       await this.save(r, { escalationTx: tx, state: "pending_chain" });
-      this.push("info", `#${taskId} EscalationRequested mined (tx: ${tx}) -> waiting for REACTIVE LASNA escalation callback...`);
+      this.push("info", `#${taskId} EscalationRequested mined (tx: ${tx}) -> waiting for REACTIVE ${NETWORK_PROFILE.name === "base" ? "MAINNET" : "LASNA"} escalation callback...`);
     } else if (r.state === "requested") {
       await this.save(r, { state: "pending_chain" });
     }
@@ -135,25 +136,35 @@ export class Treasury {
   }
 
   /** x402 buyer: hire the specialist, paying from the advance with an EIP-3009 authorization. */
-  async hireSpecialist(role: Role, taskId: bigint, body: Record<string, unknown>, signal?: AbortSignal): Promise<SpecialistResult | null> {
+  async hireSpecialist(
+    role: Role,
+    taskId: bigint,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    endpoint?: string,
+  ): Promise<SpecialistResult | null> {
     const r = this.records.get(taskId.toString());
     if (!r || r.state !== "executed" || !r.principal) return null;
-    const url = `${this.specialistUrl}/specialist/audit`;
+    const url = endpoint || `${this.specialistUrl}/specialist/audit`;
     const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, taskId: taskId.toString() }), signal };
     const first = await fetch(url, init);
     if (first.status !== 402) throw new Error(`specialist did not challenge (HTTP ${first.status})`);
     const challenge = await readChallenge(first);
-    const accept = challenge?.accepts.find((a) => a.scheme === "exact" && a.network === "eip155:84532");
-    if (!accept) throw new Error("specialist sent no payable exact/eip155:84532 option");
-    // Policy gate: never pay more than the advance that funds this hire.
-    if (BigInt(accept.amount) > BigInt(r.principal)) throw new Error(`specialist price ${usdc(accept.amount)} exceeds advance ${usdc(r.principal)}`);
+    const usdcAddress = (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc).toLowerCase();
+    const accept = challenge?.accepts.find((a) =>
+      a.scheme === "exact" && a.network === NETWORK_PROFILE.caip2 && a.asset.toLowerCase() === usdcAddress);
+    if (!accept) throw new Error(`specialist sent no payable exact/${NETWORK_PROFILE.caip2} option for configured USDC`);
+    const maxPrice = BigInt(Math.round(Number(process.env.SPECIALIST_MAX_PRICE_USDC || (NETWORK_PROFILE.name === "base" ? "0.03" : "0.6")) * 1_000_000));
+    const allowedAmount = maxPrice < BigInt(r.principal) ? maxPrice : BigInt(r.principal);
+    if (BigInt(accept.amount) > allowedAmount) throw new Error(`specialist price ${usdc(accept.amount)} exceeds policy cap ${usdc(allowedAmount)}`);
     this.push("info", `x402: specialist ${accept.payTo.slice(0, 6)}…${accept.payTo.slice(-4)} replied 402 Payment Required (${usdc(accept.amount)} USDC) -> signing EIP-3009 authorization`);
-    const payment = await signPayment(this.chain.account(role) as never, accept);
-    const paid = await fetch(url, { ...init, headers: { ...init.headers, "x-payment": encodeB64(payment) } });
+    const payment = await signPayment(this.chain.account(role) as never, accept, challenge!.x402Version);
+    const paymentHeader = challenge!.x402Version === 2 ? "payment-signature" : "x-payment";
+    const paid = await fetch(url, { ...init, headers: { ...init.headers, [paymentHeader]: encodeB64(payment) } });
     if (!paid.ok) throw new Error(`specialist rejected payment (HTTP ${paid.status}: ${(await paid.text()).slice(0, 160)})`);
     const out = (await paid.json()) as SpecialistResult;
     await this.save(r, { state: "specialist_paid", specialistTx: out.settleTx, specialistPrice: accept.amount, specialist: accept.payTo });
-    this.push("ok", `x402: payment settled on Base Sepolia (tx: ${out.settleTx}) -> specialist delivered ${out.model} review`);
+    this.push("ok", `x402: payment settled on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${out.settleTx}) -> specialist delivered ${out.model} review`);
     return out;
   }
 }

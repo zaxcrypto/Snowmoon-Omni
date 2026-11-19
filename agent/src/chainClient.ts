@@ -4,11 +4,12 @@ import {
   defineChain,
   http,
   parseAbi,
+  type Chain,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
+import { NETWORK_PROFILE, type NetworkName } from "./network.js";
 
 export const escrowAbi = parseAbi([
   "struct Task { uint256 id; address client; address primaryAgent; address backupAgent; uint256 budget; uint8 tier; uint256 createdAt; uint256 heartbeatInterval; uint256 lastHeartbeat; uint256 executionDeadline; uint256 reviewDeadline; string targetCodeOrSpec; string auditReportURI; uint8 status; }",
@@ -20,7 +21,9 @@ export const escrowAbi = parseAbi([
   "function requestEscalation(uint256 taskId, string reason)",
   "function escalated(uint256 taskId) view returns (bool)",
   "function floatPool() view returns (address)",
-  "event EscalationRequested(uint256 indexed taskId, address indexed requester, string reason)",
+  "event EscalationRequested(uint256 indexed taskId, address indexed requester, uint256 timestamp, string reason)",
+  "event AgentQuarantined(address indexed agent, uint256 strikes)",
+  "event AgentRevived(address indexed agent)",
   "event EscalationApproved(uint256 indexed taskId, address indexed agent, uint256 principal)",
   "event EscalationDeclined(uint256 indexed taskId, bytes reason)",
   "event AdvanceSettled(uint256 indexed taskId, uint256 advanceRepaid, uint256 agentNet)",
@@ -43,6 +46,11 @@ export const floatPoolAbi = parseAbi([
   "function totalShares() view returns (uint256)",
   "function totalWrittenOff() view returns (uint256)",
   "function maxAdvance() view returns (uint256)",
+  "function maxTotalExposure() view returns (uint256)",
+  "function paused() view returns (bool)",
+  "function circuitBreakerTripped() view returns (bool)",
+  "function resetCircuitBreaker()",
+  "function issueAdvance(uint256 taskId, address agent, uint256 budget) returns (uint256)",
   "function acceptedTasks(address agent) view returns (uint32)",
   "function writtenOffTasks(address agent) view returns (uint32)",
   "event AdvanceIssued(uint256 indexed taskId, address indexed agent, uint256 principal, uint256 fee, uint16 rateBps)",
@@ -97,6 +105,8 @@ export type Role = "primary" | "backup";
 export interface ChainConfig {
   rpcUrl: string;
   escrow: Address;
+  network: NetworkName;
+  profile: typeof NETWORK_PROFILE;
   primaryKey: Hex;
   backupKey: Hex;
 }
@@ -113,16 +123,21 @@ export function loadChainConfig(env: NodeJS.ProcessEnv): ChainConfig {
   if (!env.PRIMARY_AGENT_PRIVATE_KEY) throw new Error("PRIMARY_AGENT_PRIVATE_KEY is missing");
   if (!env.BACKUP_AGENT_PRIVATE_KEY) throw new Error("BACKUP_AGENT_PRIVATE_KEY is missing");
   return {
-    rpcUrl: env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
+    rpcUrl: NETWORK_PROFILE.baseRpcUrl,
     escrow: escrow as Address,
+    network: NETWORK_PROFILE.name,
+    profile: NETWORK_PROFILE,
     primaryKey: normalizeKey(env.PRIMARY_AGENT_PRIVATE_KEY, "PRIMARY_AGENT_PRIVATE_KEY"),
     backupKey: normalizeKey(env.BACKUP_AGENT_PRIVATE_KEY, "BACKUP_AGENT_PRIVATE_KEY"),
   };
 }
 
-/** Thin viem wrapper around SnowMoonEscrow on Base Sepolia (84532) for both worker wallets. */
+/** Thin viem wrapper around SnowMoonEscrow for the selected Base profile. */
 export class ChainClient {
-  readonly chain = defineChain({ ...baseSepolia });
+  readonly chain: Chain = defineChain({ ...NETWORK_PROFILE.chain });
+  readonly profile = NETWORK_PROFILE;
+  readonly network = NETWORK_PROFILE.name;
+  readonly networkId = NETWORK_PROFILE.caip2;
   readonly escrow: Address;
   readonly publicClient;
   private readonly wallets;
@@ -144,7 +159,7 @@ export class ChainClient {
 
   async assertChain(): Promise<void> {
     const id = await this.publicClient.getChainId();
-    if (id !== this.chain.id) throw new Error(`RPC is chain ${id}, expected Base Sepolia (${this.chain.id})`);
+    if (id !== this.chain.id) throw new Error(`RPC is chain ${id}, expected ${this.profile.name} (${this.chain.id})`);
   }
 
   blockNumber(): Promise<bigint> {

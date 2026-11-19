@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
+    "register:erc8004": "tsx scripts/register-erc8004.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {
