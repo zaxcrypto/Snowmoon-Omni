@@ -27,15 +27,15 @@ export interface AuditResult {
 }
 
 const DEFAULT_MODELS: Record<TierName, string> = {
-  FAST_SCAN: "fireworks::accounts/fireworks/models/llama-v3p1-8b-instruct",
-  STANDARD_AUDIT: "fireworks::accounts/fireworks/models/llama-v3p1-70b-instruct",
-  DEEP_REASONING: "fireworks::accounts/fireworks/models/deepseek-r1",
+  FAST_SCAN: "google/gemini-2.5-flash",
+  STANDARD_AUDIT: "deepseek/deepseek-v3.2",
+  DEEP_REASONING: "anthropic/claude-sonnet-4-5",
 };
 
 export function loadRouterConfig(env: NodeJS.ProcessEnv): RouterConfig {
   return {
     apiKey: (env.NEAR_AI_API_KEY ?? "").trim(),
-    baseUrl: (env.NEAR_AI_BASE_URL || "https://api.near.ai/v1").replace(/\/+$/, ""),
+    baseUrl: (env.NEAR_AI_BASE_URL || "https://cloud-api.near.ai/v1").replace(/\/+$/, ""),
     models: {
       FAST_SCAN: env.NEAR_AI_FAST_MODEL || DEFAULT_MODELS.FAST_SCAN,
       STANDARD_AUDIT: env.NEAR_AI_STANDARD_MODEL || DEFAULT_MODELS.STANDARD_AUDIT,
@@ -116,7 +116,7 @@ export class NearAiRouter {
       `|---|---|`,
       `| **Tier** | \`${tier}\` (${formatUsdc(req.budget)} USDC budget) |`,
       `| **Model** | \`${model}\` |`,
-      `| **Engine** | ${engine === "near-ai" ? "NEAR AI (api.near.ai)" : `Deterministic local analyzer (${fallbackReason})`} |`,
+      `| **Engine** | ${engine === "near-ai" ? "NEAR AI Cloud" : `Deterministic local analyzer (${fallbackReason})`} |`,
       `| **Auditor** | ${req.agentLabel} |`,
       `| **Target hash** | \`sha256:${sha256(req.target)}\` |`,
       "",

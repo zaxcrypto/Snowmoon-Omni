@@ -57,9 +57,9 @@ OPEN / IN_PROGRESS / REASSIGNED ──onExecutionExpired──► REFUNDED
 
 | Budget | Tier | Default NEAR AI model |
 |---|---|---|
-| < 5 USDC | `FAST_SCAN` | `llama-v3p1-8b-instruct` |
-| 5–14.99 USDC | `STANDARD_AUDIT` | `llama-v3p1-70b-instruct` |
-| ≥ 15 USDC | `DEEP_REASONING` | `deepseek-r1` |
+| < 5 USDC | `FAST_SCAN` | `google/gemini-2.5-flash` |
+| 5–14.99 USDC | `STANDARD_AUDIT` | `deepseek/deepseek-v3.2` |
+| ≥ 15 USDC | `DEEP_REASONING` | `anthropic/claude-sonnet-4-5` |
 
 ## The four edge cases
 
@@ -132,7 +132,7 @@ npm start
 
 One process runs both workers. The primary handles `TaskCreated`; the backup handles `TaskReassigned`. While auditing, a worker calls `sendHeartbeat()` every `max(10, heartbeatInterval / 2)` seconds. If the escrow rejects it with `NotActiveAgent` or `InvalidStatus`, the worker stands down instead of retrying.
 
-Audits go to `https://api.near.ai/v1/chat/completions` with the model chosen by tier. With `NEAR_AI_API_KEY` blank, or if the request fails, a deterministic rule-based analyzer produces the report (reentrancy, access control, timestamp and block pitfalls, gas). The report is stored by the worker and its URL plus SHA-256 is written on-chain; the dashboard re-hashes what it downloads.
+Audits go to NEAR AI Cloud, `https://cloud-api.near.ai/v1/chat/completions` (the older `api.near.ai` endpoint now returns HTTP 410), with the model chosen by tier. With `NEAR_AI_API_KEY` blank, or if the request fails, a deterministic rule-based analyzer produces the report (reentrancy, access control, timestamp and block pitfalls, gas). The report is stored by the worker and its URL plus SHA-256 is written on-chain; the dashboard re-hashes what it downloads.
 
 | Endpoint | Purpose |
 |---|---|

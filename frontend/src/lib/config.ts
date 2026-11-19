@@ -23,9 +23,9 @@ export const USDC_DECIMALS = 6;
 export const MINT_AMOUNT = 1_000_000_000n; // 1,000 USDC
 
 export const TIERS = [
-  { name: "FAST_SCAN", label: "Fast Scan", model: "llama-v3p1-8b-instruct", range: "< 5 USDC" },
-  { name: "STANDARD_AUDIT", label: "Standard Audit", model: "llama-v3p1-70b-instruct", range: "5–14 USDC" },
-  { name: "DEEP_REASONING", label: "Deep Reasoning", model: "deepseek-r1", range: "≥ 15 USDC" },
+  { name: "FAST_SCAN", label: "Fast Scan", model: "gemini-2.5-flash", range: "< 5 USDC" },
+  { name: "STANDARD_AUDIT", label: "Standard Audit", model: "deepseek-v3.2", range: "5–14 USDC" },
+  { name: "DEEP_REASONING", label: "Deep Reasoning", model: "claude-sonnet-4-5", range: "≥ 15 USDC" },
 ] as const;
 
 export function tierIndexForBudget(usdc: number): 0 | 1 | 2 {
