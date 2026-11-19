@@ -3,17 +3,88 @@
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, TIERS } from "@/lib/config";
+import { AGENT_URL, BACKUP_AGENT, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
-import { useAgentStatus, useChainNow, useProof, useTasks, useTx } from "@/lib/hooks";
+import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx } from "@/lib/hooks";
 import { Drawer, ReportBody, STATE, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import { Terminal } from "./Terminal";
-import { WorkforceStrip } from "./WorkforceStrip";
 import type { Task } from "@/lib/abi";
 
-const STATE_BADGE = ["badge-accent", "badge-accent", "badge-amber", "badge-amber", "badge-pos", "badge-pos", "badge-neg"];
+function Dot({ tone }: { tone: "pos" | "neg" | "amber" | "muted" }) {
+  return <span className={`ops-dot is-${tone}`} aria-hidden />;
+}
+
+function Kv({ k, children }: { k: string; children: React.ReactNode }) {
+  return (
+    <div className="ops-row">
+      <span className="ops-k">{k}</span>
+      <div className="ops-v">{children}</div>
+    </div>
+  );
+}
+
+function WorkforceOps() {
+  const { data, isError } = useAgentStatus();
+  const control = useAgentControl();
+  const { isConnected, chainId } = useAccount();
+  const tick = useTx();
+  const reachable = !!data && !isError;
+  const working = (role: string) => (data?.activeTasks ?? []).filter((j) => j.role === role).map((j) => j.taskId);
+  const row = (name: string, addr: string | undefined, alive: boolean | null) => (
+    <Kv k={name}>
+      <span className="ops-stack">
+        <span className="mono text-ink-2">{shortAddr(addr)}</span>
+        <span className="ops-status">
+          <Dot tone={alive === null ? "muted" : alive ? "pos" : "neg"} />
+          <span className={alive === false ? "text-neg" : "text-ink-2"}>{alive === null ? "Unknown" : alive ? "Online" : "Offline"}</span>
+          <span className="text-muted-2">· {working(name.startsWith("Primary") ? "primary" : "backup").length ? `auditing #${working(name.startsWith("Primary") ? "primary" : "backup").join(", #")}` : "idle"}</span>
+        </span>
+      </span>
+    </Kv>
+  );
+  return (
+    <section className="ops-card">
+      <div className="ops-head">
+        <span className="ops-title">Workforce</span>
+        <span className="text-[11px] text-muted-2">{reachable ? (data.ai?.engine === "near-ai" ? "NEAR AI" : "Local engine") : `unreachable · ${AGENT_URL.replace(/^https?:\/\//, "")}`}</span>
+      </div>
+      {row("Primary agent", data?.agents?.primary ?? PRIMARY_AGENT, reachable ? data.primaryAlive : null)}
+      {row("Backup agent", data?.agents?.backup ?? BACKUP_AGENT, reachable ? data.backupAlive : null)}
+      <div className="ops-actions">
+        {reachable && !data.primaryAlive ? (
+          <button className="ops-btn" disabled={control.pending} onClick={() => control.call("revive-primary")}>
+            {control.pending ? "Reviving…" : "Revive Primary AI"}
+          </button>
+        ) : (
+          <button className="ops-btn danger" disabled={!reachable || control.pending} onClick={() => control.call("kill-primary")}>
+            {control.pending ? "Killing…" : "Kill Primary AI Agent"}
+          </button>
+        )}
+        <button
+          className="ops-btn"
+          disabled={!ESCROW_ADDRESS || !isConnected || chainId !== BASE_SEPOLIA_ID || !!tick.pending}
+          title="Emits HeartbeatTick so Reactive Network re-checks every timer immediately"
+          onClick={() => tick.send("tick", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "triggerTick" })}
+        >
+          {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
+        </button>
+        {(control.error || tick.error) && <span className="text-[11px] text-neg">{control.error || tick.error}</span>}
+      </div>
+    </section>
+  );
+}
+
+function TaskStatus({ task, failedOver }: { task: Task; failedOver: boolean }) {
+  const live = task.status <= 2;
+  return (
+    <span className="ops-status">
+      <Dot tone={live ? "pos" : task.status === 3 ? "amber" : task.status === 6 ? "neg" : "muted"} />
+      {failedOver && task.status <= 1 ? "Failed Over" : STATE[task.status]}
+    </span>
+  );
+}
 
 function Deliverable({ task }: { task: Task }) {
   const { address, chainId } = useAccount();
@@ -30,58 +101,60 @@ function Deliverable({ task }: { task: Task }) {
   const tier = TIERS[task.tier] ?? TIERS[0];
 
   return (
-    <section className="card !px-5 !py-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="truncate text-[13.5px] font-semibold text-ink" title={spec.title}>{spec.title}</div>
-          <div className="mono text-[11px] text-muted-2">#{task.id.toString()} · {cap.label} · {formatUsdc(task.budget)} USDC · {tier.label}</div>
-        </div>
-        <span className={`badge ${STATE_BADGE[task.status]}`}>
-          {task.status <= 2 && <span className="dot dot-live" />}
-          {failedOver && task.status <= 1 ? "Failed Over" : STATE[task.status]}
+    <section className="ops-card">
+      <div className="ops-head">
+        <span className="ops-title max-w-[260px] truncate" title={spec.title}>{spec.title}</span>
+        <TaskStatus task={task} failedOver={failedOver} />
+      </div>
+      <Kv k="Task">
+        <span className="mono text-ink-2">#{task.id.toString()}</span>
+        <span className="text-muted-2"> · {cap.label} · {tier.label}</span>
+      </Kv>
+      <Kv k="Escrowed">
+        <span className="text-ink-2">{formatUsdc(task.budget)} USDC</span>
+      </Kv>
+      <Kv k="Worker">
+        <span className="ops-stack">
+          <span className="ops-status">
+            <Dot tone={failedOver ? "amber" : "pos"} />
+            <span className="text-ink-2">{failedOver ? "Primary → Backup" : "Primary"}</span>
+          </span>
+          <span className="mono text-muted-2">{shortAddr(failedOver ? task.backupAgent : task.primaryAgent)}</span>
+          {job && <span className="text-[11px] text-ink-2">{job.phase === "submitting" ? "submitting on-chain" : `executing · ${job.heartbeats} heartbeat${job.heartbeats === 1 ? "" : "s"}`}</span>}
         </span>
-      </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        <span className={`badge ${failedOver ? "badge-amber" : ""}`}>{failedOver ? "Primary → Backup" : "Primary"}</span>
-        <span className="mono">{shortAddr(failedOver ? task.backupAgent : task.primaryAgent)}</span>
-        {job && <span className="text-ink-2">· {job.role === "primary" ? "Primary" : "Backup"} {job.phase === "submitting" ? "submitting on-chain" : `executing (${job.heartbeats} heartbeat${job.heartbeats === 1 ? "" : "s"})`}</span>}
-      </div>
+      </Kv>
       <Countdown task={task} now={now} />
 
       {task.status === 3 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="ops-actions">
           <button
-            className="btn btn-sm btn-pos"
+            className="ops-btn"
             disabled={!isClient || chainId !== BASE_SEPOLIA_ID || !!tx.pending}
             title={!isClient ? "Only the client who created this task can approve it" : undefined}
             onClick={() => tx.send("approve", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
           >
             {tx.pending ? "Paying…" : `Approve & Pay ${formatUsdc(task.budget)} USDC`}
           </button>
-          <span className="text-[11px] text-muted-2">Otherwise Reactive auto-releases it when the review window ends.</span>
+          <span className="text-[11px] text-muted-2">Auto-releases when the review window ends.</span>
         </div>
       )}
-      {task.status === 5 && <p className="mt-3 text-xs text-[color:var(--pos)]">Auto-released to the worker by the Reactive review-timeout callback.</p>}
-      {task.status === 4 && <p className="mt-3 text-xs text-[color:var(--pos)]">Approved by the client and paid out.</p>}
-      {tx.error && <p className="mt-1.5 text-xs text-neg">{tx.error}</p>}
+      {task.status === 5 && <p className="ops-note text-pos">Auto-released to the worker by the Reactive review-timeout callback.</p>}
+      {task.status === 4 && <p className="ops-note text-pos">Approved by the client and paid out.</p>}
+      {tx.error && <p className="ops-note text-neg">{tx.error}</p>}
 
-      {task.auditReportURI ? (
-        <div className="mt-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-2">Final deliverable</span>
-            <button className="btn btn-sm" onClick={() => modal.open(task, "report")}><Icon name="expand" size={12} /> Full screen</button>
-          </div>
-          <div className="flow max-h-[420px] overflow-auto px-4 py-3"><ReportBody uri={task.auditReportURI} /></div>
-        </div>
-      ) : (
-        <p className="mt-4 text-xs text-muted-2">The deliverable appears here as soon as the active worker submits it on-chain.</p>
-      )}
-
-      <div className="mt-4">
-        <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-2">3-Tx proof · Origin → Reactive → Callback</div>
-        <ProofLedger proof={proof} loading={isLoading} />
-        {proof?.createdTx && <div className="mt-1 text-[11px] text-muted-2">Escrow lock: <TxLink hash={proof.createdTx} base={BASESCAN} /></div>}
+      <div className="ops-subhead">
+        <span>Final deliverable</span>
+        {task.auditReportURI && <button className="ops-link" onClick={() => modal.open(task, "report")}>Full screen ↗</button>}
       </div>
+      {task.auditReportURI ? (
+        <div className="ops-report"><ReportBody uri={task.auditReportURI} /></div>
+      ) : (
+        <p className="ops-note">Appears when the active worker submits it on-chain.</p>
+      )}
+
+      <div className="ops-subhead"><span>3-Tx proof · Origin → Reactive → Callback</span></div>
+      <ProofLedger proof={proof} loading={isLoading} />
+      {proof?.createdTx && <div className="ops-note">Escrow lock: <TxLink hash={proof.createdTx} base={BASESCAN} /></div>}
       {modal.state && <Drawer task={task} mode={modal.state.mode} onClose={modal.close} />}
     </section>
   );
@@ -105,13 +178,15 @@ export function TerminalDrawer({
       </div>
       <div className="term-drawer-body">
         <Terminal />
-        <WorkforceStrip />
+        <WorkforceOps />
         {tasks.length > 0 && (
-          <div className="flex items-center gap-2">
-            <label htmlFor="focus-task" className="text-[11px] font-semibold uppercase tracking-wide text-muted-2">Task</label>
-            <select id="focus-task" className="field !w-auto flex-1 !rounded-full !py-1.5 !text-xs" value={task?.id.toString() ?? ""} onChange={(e) => onFocus(BigInt(e.target.value))}>
-              {tasks.map((t) => <option key={t.id.toString()} value={t.id.toString()}>#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title.slice(0, 40)} · {STATE[t.status]}</option>)}
-            </select>
+          <div className="ops-card !px-3.5 !py-2.5">
+            <div className="flex items-center gap-2">
+              <span className="ops-k">Task</span>
+              <select id="focus-task" className="field !w-auto flex-1 !rounded-lg !border-0 !bg-transparent !py-1 !text-xs !shadow-none" value={task?.id.toString() ?? ""} onChange={(e) => onFocus(BigInt(e.target.value))}>
+                {tasks.map((t) => <option key={t.id.toString()} value={t.id.toString()}>#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title.slice(0, 44)} · {STATE[t.status]}</option>)}
+              </select>
+            </div>
           </div>
         )}
         {task ? <Deliverable key={task.id.toString()} task={task} /> : <p className="px-1 text-xs text-muted-2">No tasks yet. Create one from the composer.</p>}
