@@ -32,8 +32,8 @@ export default function Page() {
             </li>
           ))}
         </ol>
-        <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,460px)_minmax(0,1fr)]">
-          <div className="space-y-5">
+        <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,460px)_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-5">
             <CreateAuditPanel />
             <AgentControl />
           </div>

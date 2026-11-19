@@ -230,7 +230,15 @@ function TaskCard({ task, now }: { task: Task; now: number }) {
 
       {task.auditReportURI && <Report uri={task.auditReportURI} />}
       <ProofLedger proof={proof} loading={isLoading} />
-      <div className="mt-2 text-[11px] text-muted-2">Paid out to the active agent: <span className="mono">{shortAddr(activeAgent)}</span></div>
+      <div className="mt-2 text-[11px] text-muted-2">
+        {task.status === 4 || task.status === 5 ? (
+          <>Paid out to <span className="mono">{shortAddr(activeAgent)}</span></>
+        ) : task.status === 6 ? (
+          <>Refunded to client <span className="mono">{shortAddr(task.client)}</span></>
+        ) : (
+          <>Pays out to the active agent <span className="mono">{shortAddr(activeAgent)}</span> on approval</>
+        )}
+      </div>
     </article>
   );
 }
@@ -242,7 +250,7 @@ export function TaskBoard() {
   const tick = useTx();
 
   return (
-    <section>
+    <section className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
           <h2 className="text-base font-semibold text-ink">Live Task Board</h2>
