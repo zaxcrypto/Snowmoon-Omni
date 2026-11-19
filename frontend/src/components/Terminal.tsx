@@ -35,9 +35,9 @@ export function Terminal() {
         </div>
         <div className="flex flex-none items-center gap-2">
           {online === false ? (
-            <span className="badge badge-neg">offline</span>
+            <span className="text-[11px] font-semibold text-neg">offline</span>
           ) : online ? (
-            <span className="badge badge-pos"><span className="dot dot-live" /> live</span>
+            <span className="live-word">live</span>
           ) : null}
           <button className="btn btn-sm" onClick={clear} disabled={!lines.length}>Clear</button>
         </div>

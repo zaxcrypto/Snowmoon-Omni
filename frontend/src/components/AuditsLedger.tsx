@@ -126,7 +126,7 @@ function Row({ task, open, onOpenLive }: { task: Task; open: (t: Task, m: Drawer
       <td className="num whitespace-nowrap text-ink">{formatUsdc(task.budget)} USDC</td>
       <td>
         <span className={`badge ${STATE_BADGE[task.status]}`}>
-          {task.status <= 2 && <span className="dot dot-live" />}
+          
           {failedOver && task.status <= 1 ? "Failed Over" : STATE[task.status]}
         </span>
       </td>

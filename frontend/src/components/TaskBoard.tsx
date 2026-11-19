@@ -174,7 +174,7 @@ function TaskCard({ task, now }: { task: Task; now: number }) {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[15px] font-semibold text-ink">Audit #{task.id.toString()}</h3>
             <span className={`badge ${STATUS_BADGE[task.status]}`}>
-              {task.status <= 2 && <span className="dot dot-live" />}
+              
               {STATUS_LABEL[task.status]}
             </span>
             <span className="badge">{tier.label}</span>

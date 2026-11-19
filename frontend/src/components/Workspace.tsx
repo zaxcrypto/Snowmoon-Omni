@@ -107,7 +107,7 @@ function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: 
         <div className="flex items-center gap-2">
           <span className="text-[13.5px] font-semibold text-ink">Task #{m.taskId.toString()} locked in escrow</span>
           <span className="badge">{cap.label}</span>
-          {task && <span className={`badge ${task.status >= 4 ? "badge-pos" : task.status === 3 ? "badge-amber" : "badge-accent"}`}>{task.status <= 2 && <span className="dot dot-live" />}{STATE[task.status]}</span>}
+          {task && <span className={`badge ${task.status >= 4 ? "badge-pos" : task.status === 3 ? "badge-amber" : "badge-accent"}`}>{STATE[task.status]}</span>}
         </div>
         <button className="btn btn-sm" onClick={() => onOpen(m.taskId)}><Icon name="terminal" size={14} /> Open live terminal</button>
       </div>

@@ -15,9 +15,9 @@ function AgentRow({ name, alive, address, working }: { name: string; alive: bool
         {alive === null ? (
           <span className="badge">Unknown</span>
         ) : alive ? (
-          <span className="badge badge-pos"><span className="dot dot-live" /> Online</span>
+          <span className="badge badge-pos">Online</span>
         ) : (
-          <span className="badge badge-neg"><span className="dot" /> Offline</span>
+          <span className="badge badge-neg">Offline</span>
         )}
         <span className="text-[11px] text-muted-2">{working.length ? `Auditing #${working.join(", #")}` : "Idle"}</span>
       </div>
