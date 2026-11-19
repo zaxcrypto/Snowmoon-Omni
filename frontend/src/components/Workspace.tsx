@@ -92,7 +92,7 @@ function usePopover() {
 }
 
 function VerdictBadge({ p }: { p: Preflight }) {
-  if (p.verdict === "ready") return <span className="badge badge-pos">Ready for Task</span>;
+  if (p.verdict === "ready") return <span className="badge badge-pos">Ready to run</span>;
   if (p.verdict === "mismatch") return <span className="badge badge-amber">Better as {p.suggestedCapability ? capabilityById(p.suggestedCapability).label : "another capability"}</span>;
   return <span className="badge badge-amber">Needs more input</span>;
 }
