@@ -251,6 +251,7 @@ export function TerminalDrawer({
   const { data } = useTasks();
   const [opsOpen, setOpsOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [sheetId, setSheetId] = useState<bigint | null>(null);
   const tasks = data?.tasks ?? [];
   const task = tasks.find((t) => t.id === focusId) ?? tasks[0];
@@ -271,8 +272,12 @@ export function TerminalDrawer({
         <Terminal />
         <div className="ops-card !px-0 !pb-1">
           <div className="flex items-center gap-2 px-3.5 pt-2.5">
-            <span className="ops-k">Tasks</span>
-            <input className="field flex-1 !rounded-lg !py-1 !text-xs" placeholder="Search #id or title…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search tasks" />
+            <span className="ops-k">Tasks · {tasks.length}</span>
+            {searchOpen ? (
+              <input className="field flex-1 !rounded-lg !py-1 !text-xs" placeholder="Search #id or title…" value={query} onChange={(e) => setQuery(e.target.value)} onBlur={() => { if (!query.trim()) setSearchOpen(false); }} autoFocus aria-label="Search tasks" />
+            ) : (
+              <button type="button" className="icon-btn ml-auto" onClick={() => setSearchOpen(true)} title="Search tasks" aria-label="Search tasks"><Icon name="search" size={14} /></button>
+            )}
           </div>
           {tasks.length === 0 ? (
             <p className="px-3.5 py-2 text-xs text-muted-2">No tasks yet. Create one from the composer.</p>
@@ -281,10 +286,11 @@ export function TerminalDrawer({
           ) : (
             <div className="mini-ledger">
               {shown.map((t) => (
-                <button key={t.id.toString()} type="button" className="mini-ledger-row" onClick={() => setSheetId(t.id)}>
-                  <span className="truncate text-left">#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title}</span>
-                  <span className="mono shrink-0 text-muted-2">{formatUsdc(t.budget)}</span>
-                  <span className="shrink-0 text-muted-2">{STATE[t.status]}</span>
+                <button key={t.id.toString()} type="button" className="mini-ledger-row" onClick={() => setSheetId(t.id)} title="Open task details">
+                  <span className="truncate text-left flex-1">#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title}</span>
+                  <span className="mono mini-ledger-amt">{formatUsdc(t.budget)}</span>
+                  <span className="mini-ledger-state">{STATE[t.status]}</span>
+                  <span className="mini-ledger-go"><Icon name="chevron" size={13} /></span>
                 </button>
               ))}
             </div>
