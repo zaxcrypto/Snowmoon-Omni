@@ -28,23 +28,29 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
         ▲ frontend/  Next.js dashboard (RainbowKit + wagmi + viem)
 ```
 
-## Testnet deployment
+## Live deployment (for judges)
 
-Dashboard: https://snowmoon-omni.vercel.app
+**Dashboard:** https://snowmoon-omni.vercel.app (opens on Mainnet; switch to Testnet in the header for free test USDC).
 
 | Contract | Chain | Address |
 |---|---|---|
-| `MockUSDC (EIP-3009)` | Base Sepolia | [`0x76d216cfd5932179d43584a2fec15f7053c5ea95`](https://sepolia.basescan.org/address/0x76d216cfd5932179d43584a2fec15f7053c5ea95) |
-| `SnowMoonFloatPool (seeded 5,000 USDC)` | Base Sepolia | [`0x5d55eb372971b8bd6e9d22dedb0a5c5db281c07b`](https://sepolia.basescan.org/address/0x5d55eb372971b8bd6e9d22dedb0a5c5db281c07b) |
-| `SnowMoonEscrow v2` | Base Sepolia | [`0x4a7878285e52862cde5a8518b450792a1e87a000`](https://sepolia.basescan.org/address/0x4a7878285e52862cde5a8518b450792a1e87a000) |
-| `SnowMoonReactive` | Reactive Lasna | [`0x4ae52bc2836949158dc432fe7d5020fe316d2aac`](https://lasna.reactscan.net/address/0x4ae52bc2836949158dc432fe7d5020fe316d2aac) |
-| `x402 specialist wallet` | Base Sepolia | [`0xD098944c27857f8094E831B2ec8214DA181fED9b`](https://sepolia.basescan.org/address/0xD098944c27857f8094E831B2ec8214DA181fED9b) |
+| `SnowMoonEscrow` | Base mainnet (8453) | [`0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db`](https://basescan.org/address/0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db) |
+| `SnowMoonFloatPool` | Base mainnet (8453) | [`0xf00150705188661fcd03d0dd35a97ad09e133bf6`](https://basescan.org/address/0xf00150705188661fcd03d0dd35a97ad09e133bf6) |
+| `SnowMoonReactive` | Reactive mainnet (1597) | [`0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4`](https://reactscan.net/address/0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4) |
+| `SnowMoonEscrow` | Base Sepolia (84532) | [`0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41`](https://sepolia.basescan.org/address/0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41) |
+| `SnowMoonFloatPool` | Base Sepolia (84532) | [`0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F`](https://sepolia.basescan.org/address/0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F) |
+| `MockUSDC (EIP-3009)` | Base Sepolia (84532) | [`0x76d216cfd5932179d43584a2fec15f7053c5ea95`](https://sepolia.basescan.org/address/0x76d216cfd5932179d43584a2fec15f7053c5ea95) |
+| `SnowMoonReactive` | Reactive Lasna (5318007) | [`0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151`](https://lasna.reactscan.net/address/0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151) |
 
-Worker wallets: primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4`, backup `0x0FCbD06cc0675F4baFD920E21d9046498337600E` (both allowlisted in the pool).
+Mainnet five-act proof hashes (task #3): see [Mainnet proof run](#mainnet-proof-run-task-3-050-usdc-all-five-acts).
 
-The earlier sets are retired (v1: escrow `0xC37e…9B93`; v2: escrow `0xF20F…bA48`, reactive `0xDE1e…Bc89`); their settled tasks stay on-chain. The v2→v3 redeploy adds an idempotent escalation dispatch so a replayed `EscalationRequested` log cannot re-fire callbacks.
+**Judge quickstart (no contract experience needed):**
+1. Open the dashboard, switch to **Testnet**, connect a wallet on Base Sepolia, click **Mint 1,000 Test USDC**.
+2. Type a plain-English request, e.g. "audit https://github.com/owner/repo". The pre-flight rules board asks for any missing target, chain or budget and blocks private/404 repos before any USDC moves.
+3. Click **Lock & Dispatch**. The terminal opens and streams the run: lock, heartbeats, Reactive watchdog, optional FloatPool advance + x402 specialist, delivery.
+4. Use **Preview** (gated teaser), then **Accept & Settle** (pool repaid first, agent paid net) or **Reject & Refund** (reason required). Walk away at any point: Reactive enforces every timer on-chain.
 
-The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active. Existing testnet addresses above are for the earlier deployment; deploy the current contracts using the profile scripts below.
+Older testnet sets (v1–v4) are retired; their settled tasks stay on-chain. The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active.
 
 ## Five acts: one watchdog for liveness and liquidity
 

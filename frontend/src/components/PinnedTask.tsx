@@ -191,13 +191,13 @@ export function PinnedTask({ task }: { task: Task }) {
         <div className="flow min-w-0 px-3 py-2">
           <div className="text-[11px] text-muted-2">Primary · {failedOver ? "Replaced" : "Active"}</div>
           <div className="mono truncate text-ink-2">{shortAddr(task.primaryAgent)}</div>
-          <div className="text-[11px] text-muted-2">Strikes {primaryHealth?.strikes ?? "—"}/3</div>
+          <div className="text-[11px] text-muted-2">Strikes {primaryHealth?.strikes ?? "—"}/2</div>
         </div>
         <div className="flow min-w-0 px-3 py-2">
           <div className="text-[11px] text-muted-2">Backup · {failedOver ? "Active" : "Standby"}</div>
           <div className="mono truncate text-ink-2">{shortAddr(task.backupAgent)}</div>
           <div className="text-[11px] text-muted-2">
-            Strikes {agent?.agentDetails?.backup.strikes ?? "—"}/3
+            Strikes {agent?.agentDetails?.backup.strikes ?? "—"}/2
           </div>
         </div>
       </div>
