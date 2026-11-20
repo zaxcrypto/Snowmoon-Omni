@@ -385,7 +385,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
       {rejecting && (
         <div className="flow space-y-2 px-4 py-3">
           <textarea className="w-full resize-none bg-transparent text-sm text-ink outline-none" rows={2} maxLength={500} placeholder="Why are you rejecting this delivery?" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <p className="text-[11px] text-muted-2">Your wallet signs the rejection and the agent records it as a dispute. The escrow contract has no on-chain reject: if you don't settle, the review window still auto-releases to the agent.</p>
+          <p className="text-[11px] text-muted-2">Your wallet signs the rejection and the agent records it as a dispute. The escrow contract has no on-chain reject: if you don&apos;t settle, the review window still auto-releases to the agent.</p>
           <div className="flex gap-2">
             <button className="btn btn-sm btn-neg" disabled={busy} onClick={reject}>{busy ? "Signing…" : "Sign & Reject"}</button>
             <button className="btn btn-sm" onClick={() => setRejecting(false)}>Cancel</button>
