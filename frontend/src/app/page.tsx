@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentControl } from "@/components/AgentControl";
 import { AuditsLedger, LedgerFold } from "@/components/AuditsLedger";
@@ -26,10 +26,15 @@ export default function Page() {
   const [wide, setWide] = useState(false);
   const [focusId, setFocusId] = useState<bigint | null>(null);
   const [resetKey, setResetKey] = useState(0);
+  const restoredProfile = useRef<string | null>(null);
   const { profile } = useNetwork();
   const queryClient = useQueryClient();
   const { data } = useTasks();
-  const openTask = (id: bigint) => { setFocusId(id); setDrawer(true); };
+  const openTask = (id: bigint) => {
+    window.localStorage.setItem(`snowmoon:pinned:${profile.id}`, id.toString());
+    setFocusId(id);
+    setDrawer(true);
+  };
 
   useEffect(() => {
     setView("new");
@@ -39,6 +44,18 @@ export default function Page() {
     setResetKey((key) => key + 1);
     queryClient.clear();
   }, [profile.id, queryClient]);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);
+    if (!data || restoredProfile.current === profile.id) return;
+    restoredProfile.current = profile.id;
+    if (!saved || !/^\d+$/.test(saved)) return;
+    const task = data.tasks.find((item) => item.id === BigInt(saved));
+    if (task && task.status <= 3) {
+      setFocusId(task.id);
+      setDrawer(true);
+    }
+  }, [data, profile.id]);
 
   return (
     <div className={`shell ${drawer ? "with-drawer" : ""} ${drawer && wide ? "drawer-wide" : ""}`}>

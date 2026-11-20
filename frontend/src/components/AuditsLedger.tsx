@@ -8,7 +8,7 @@ import { useAccount, useSignMessage } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr, shortHash } from "@/lib/format";
-import { useChainNow, useProof, useReport, useReportPreview, useTasks, useTx, type Proof } from "@/lib/hooks";
+import { useChainNow, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import type React from "react";
@@ -24,6 +24,7 @@ export function ReportBody({ uri }: { uri: string }) {
   if (isLoading) return <p className="text-xs text-muted">Loading report…</p>;
   if (error) return <p className="text-xs text-neg">Could not load the report: {(error as Error).message}</p>;
   if (!data) return null;
+  if (data.refunded) return <p className="text-xs text-muted">Report access was disabled after the task refund.</p>;
   if (data.locked) return <LockedNotice uri={uri} />;
   return (
     <>
@@ -322,6 +323,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [refundResult, setRefundResult] = useState<RefundStatus | null>(null);
   const spec = describeSpec(task.targetCodeOrSpec);
   const prompt = task.targetCodeOrSpec.replace(/^\[snowmoon:capability=[a-z-]+\]\s*/, "");
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
@@ -347,10 +349,12 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
     setErr("");
     try {
       const text = reason.trim().slice(0, 500);
-      const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text || "none"}` });
+      if (!text) { setErr("A rejection reason is required."); return; }
+      const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text}` });
       const res = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature, reason: text }) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `agent responded ${res.status}`);
+      setRefundResult(body.refund ?? null);
       setRejecting(false);
       await preview.refetch();
     } catch (e) {
@@ -382,12 +386,18 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
       {preview.data?.dispute && (
         <p className="text-xs text-neg">Rejected by the client {new Date(preview.data.dispute.at).toLocaleString()}: {preview.data.dispute.reason || "no reason given"} (signed dispute recorded by the agent)</p>
       )}
+      {refundResult?.state === "paid" && (
+        <p className="text-xs text-ink-2">Refund sent · <TxLink hash={refundResult.tx} base={profile.basescanUrl} /></p>
+      )}
+      {refundResult?.state === "pending" && (
+        <p className="text-xs text-muted">Refund pending — paid once the escrow releases</p>
+      )}
       {rejecting && (
         <div className="flow space-y-2 px-4 py-3">
           <textarea className="w-full resize-none bg-transparent text-sm text-ink outline-none" rows={2} maxLength={500} placeholder="Why are you rejecting this delivery?" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <p className="text-[11px] text-muted-2">Your wallet signs the rejection and the agent records it as a dispute. The escrow contract has no on-chain reject: if you don&apos;t settle, the review window still auto-releases to the agent.</p>
+          <p className="text-[11px] text-muted-2">Your wallet signs the rejection and the agent records it as a dispute. The agent refunds the full budget; if its balance is low, refund processing waits until escrow releases funds.</p>
           <div className="flex gap-2">
-            <button className="btn btn-sm btn-neg" disabled={busy} onClick={reject}>{busy ? "Signing…" : "Sign & Reject"}</button>
+            <button className="btn btn-sm btn-neg" disabled={busy || !reason.trim()} onClick={reject}>{busy ? "Signing…" : "Sign & Reject"}</button>
             <button className="btn btn-sm" onClick={() => setRejecting(false)}>Cancel</button>
           </div>
         </div>

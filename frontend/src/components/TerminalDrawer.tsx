@@ -10,6 +10,7 @@ import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx
 import { useNetwork } from "@/lib/network-provider";
 import { Drawer, ReportBody, STATE, TaskSheet, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
+import { PinnedTask } from "./PinnedTask";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import { Terminal } from "./Terminal";
 import type { Task } from "@/lib/abi";
@@ -249,12 +250,26 @@ export function TerminalDrawer({
   open, wide, onClose, onToggleWide, focusId, onFocus,
 }: { open: boolean; wide: boolean; onClose: () => void; onToggleWide: () => void; focusId: bigint | null; onFocus: (id: bigint) => void }) {
   const { data } = useTasks();
+  const { address } = useAccount();
+  const { profile } = useNetwork();
   const [opsOpen, setOpsOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [sheetId, setSheetId] = useState<bigint | null>(null);
   const tasks = data?.tasks ?? [];
-  const task = tasks.find((t) => t.id === focusId) ?? tasks[0];
+  const saved = typeof window === "undefined" ? null : window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);
+  const savedId = saved && /^\d+$/.test(saved) ? BigInt(saved) : null;
+  const clientTask = address
+    ? tasks.filter((item) => item.client.toLowerCase() === address.toLowerCase()).sort((a, b) => a.id === b.id ? 0 : a.id > b.id ? -1 : 1)[0]
+    : undefined;
+  const task = tasks.find((item) => item.id === focusId)
+    ?? tasks.find((item) => item.id === savedId)
+    ?? clientTask
+    ?? tasks[0];
+  const pinTask = (id: bigint) => {
+    window.localStorage.setItem(`snowmoon:pinned:${profile.id}`, id.toString());
+    onFocus(id);
+  };
   const q = query.trim().toLowerCase();
   const shown = (q ? tasks.filter((t) => t.id.toString().includes(q) || describeSpec(t.targetCodeOrSpec).title.toLowerCase().includes(q)) : tasks).slice(0, 60);
   const sheetTask = sheetId !== null ? tasks.find((t) => t.id === sheetId) : undefined;
@@ -270,6 +285,7 @@ export function TerminalDrawer({
       </div>
       <div className="term-drawer-body">
         <Terminal />
+        {task && <PinnedTask task={task} />}
         <div className="ops-card !px-0 !pb-1">
           <div className="flex items-center gap-2 px-3.5 pt-2.5">
             <span className="ops-k">Tasks · {tasks.length}</span>
@@ -286,7 +302,7 @@ export function TerminalDrawer({
           ) : (
             <div className="mini-ledger">
               {shown.map((t) => (
-                <button key={t.id.toString()} type="button" className="mini-ledger-row" onClick={() => setSheetId(t.id)} title="Open task details">
+                <button key={t.id.toString()} type="button" className="mini-ledger-row" onClick={() => { pinTask(t.id); setSheetId(t.id); }} title="Open task details">
                   <span className="truncate text-left flex-1">#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title}</span>
                   <span className="mono mini-ledger-amt">{formatUsdc(t.budget)}</span>
                   <span className="mini-ledger-state">{STATE[t.status]}</span>

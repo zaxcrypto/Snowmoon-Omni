@@ -7,8 +7,85 @@ const MAX_FILE_CHARS = 40_000;
 const MAX_PAGES = 2;
 const MAX_PAGE_CHARS = 24_000;
 const TIMEOUT_MS = 10_000;
+const GITHUB_TIMEOUT_MS = 8_000;
+const GITHUB_CACHE_MS = 5 * 60_000;
 const CODE_EXT = /\.(sol|rs|ts|tsx|js|jsx|mjs|py|go|move|cairo|vy|md|json|toml|yaml|yml)$/i;
 const SKIP_PATH = /(^|\/)(node_modules|lib|dist|build|out|vendor|\.github|test|tests|__tests__|mocks?|scripts?|docs?)\//i;
+const GITHUB_UNREACHABLE = "Couldn't reach GitHub to verify this repository — try again in a moment.";
+const githubReachability = new Map<string, { expiresAt: number; result: GithubReachability }>();
+
+export type GithubReachability = { ok: true } | { ok: false; reason: string };
+
+function githubHeaders(accept: string): Record<string, string> {
+  const headers: Record<string, string> = { "User-Agent": "snowmoon-omni", Accept: accept };
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function githubRepoFromUrl(raw: string): { owner: string; repo: string } | null {
+  try {
+    const url = new URL(raw);
+    if (url.hostname.toLowerCase() !== "github.com") return null;
+    const [, owner, name] = url.pathname.split("/");
+    if (!owner || !name) return null;
+    const repo = name.replace(/\.git$/i, "");
+    if (!/^[\w.-]+$/.test(owner) || !/^[\w.-]+$/.test(repo)) return null;
+    return { owner, repo };
+  } catch {
+    return null;
+  }
+}
+
+export function githubRepoUrlsIn(text: string): string[] {
+  return [...text.matchAll(/(?<![\w.-])(?:https?:\/\/)?github\.com\/([\w.-]+)\/([\w.-]+)/gi)]
+    .map((match) => `https://github.com/${match[1]}/${match[2]!.replace(/\.git$/i, "")}`);
+}
+
+export function githubRepoUrlIn(text: string): string | null {
+  return githubRepoUrlsIn(text)[0] ?? null;
+}
+
+/** Checks repository visibility without exposing API credentials to client-facing output. */
+export async function githubReachable(rawUrl: string): Promise<GithubReachability> {
+  const repository = githubRepoFromUrl(rawUrl);
+  if (!repository) return { ok: false, reason: GITHUB_UNREACHABLE };
+  const key = `${repository.owner.toLowerCase()}/${repository.repo.toLowerCase()}`;
+  const cached = githubReachability.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.result;
+
+  const privateMessage = (status: number) =>
+    `This GitHub repository is private or doesn't exist (GitHub returned ${status}). Make it public, or attach/paste your code files with the + button.`;
+  const remember = (result: GithubReachability) => {
+    githubReachability.set(key, { expiresAt: Date.now() + GITHUB_CACHE_MS, result });
+    return result;
+  };
+  try {
+    const response = await fetch(`https://api.github.com/repos/${repository.owner}/${repository.repo}`, {
+      headers: githubHeaders("application/vnd.github+json"),
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    if (response.status === 200) return remember({ ok: true });
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    if (response.status === 404 || (response.status === 403 && remaining !== "0")) {
+      return remember({ ok: false, reason: privateMessage(response.status) });
+    }
+    if ((response.status === 403 || response.status === 429) && remaining === "0") {
+      const page = await fetch(`https://github.com/${repository.owner}/${repository.repo}`, {
+        headers: { "User-Agent": "snowmoon-omni", Accept: "text/html" },
+        signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+      });
+      if (page.status === 200) return remember({ ok: true });
+      if (page.status === 404) return remember({ ok: false, reason: privateMessage(404) });
+      return { ok: false, reason: GITHUB_UNREACHABLE };
+    }
+    if (response.status >= 500 || response.status === 429) return { ok: false, reason: GITHUB_UNREACHABLE };
+    if (response.status === 403) return remember({ ok: false, reason: privateMessage(response.status) });
+    return remember({ ok: false, reason: privateMessage(response.status) });
+  } catch {
+    return { ok: false, reason: GITHUB_UNREACHABLE };
+  }
+}
 
 export interface Resolved {
   files: SourceFile[];
@@ -31,8 +108,12 @@ function priority(path: string, cap: CapabilityId): number {
 }
 
 async function getText(url: string, accept = "text/plain"): Promise<string> {
+  const headers: Record<string, string> = { "User-Agent": "snowmoon-omni-agent", Accept: accept };
+  if (new URL(url).hostname === "api.github.com" && process.env.GITHUB_TOKEN?.trim()) {
+    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
+  }
   const res = await fetch(url, {
-    headers: { "User-Agent": "snowmoon-omni-agent", Accept: accept },
+    headers,
     redirect: "follow",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });

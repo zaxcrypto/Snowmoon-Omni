@@ -15,6 +15,7 @@ import {
   type AttachedFile,
   type CapabilityId,
 } from "@/lib/capabilities";
+import { ATTACHMENT_ACCEPT, readAttachedFile } from "@/lib/attachments";
 import {
   SAMPLE_CONTRACT,
   TIMER_PRESETS,
@@ -50,7 +51,7 @@ type Msg =
 
 type NewMsg = Msg extends infer M ? (M extends Msg ? Omit<M, "id"> : never) : never;
 
-const ACCEPT = ".sol,.rs,.ts,.tsx,.js,.jsx,.py,.md,.txt,.json";
+const ACCEPT = ATTACHMENT_ACCEPT;
 const MAX_FILE_BYTES = 200_000;
 const MAX_FILES = 4;
 let nextId = 1;
@@ -251,7 +252,7 @@ export function Workspace({ onTaskCreated, onOpenTask, onExecuted }: { onTaskCre
     for (const f of incoming) {
       if (files.length + next.length >= MAX_FILES) { showToast(`Up to ${MAX_FILES} files per task.`); break; }
       if (f.size > MAX_FILE_BYTES) { showToast(`${f.name} is over 200 KB. Link it on GitHub instead; the worker fetches it.`); continue; }
-      next.push({ name: f.name, content: await f.text(), size: f.size });
+      next.push(await readAttachedFile(f));
     }
     setFiles((cur) => [...cur, ...next.filter((n) => !cur.some((c) => c.name === n.name))]);
   }

@@ -14,8 +14,9 @@ import {
   type OnchainTask,
   type Role,
 } from "./chainClient.js";
+import type { SourceFile } from "./capabilities.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
-import { NearAiRouter, intakeGate, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
+import { NearAiRouter, SourceUnreachableError, intakeGate, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
 import { mergeSpecialistReport, Treasury, type SpecialistResult } from "./treasury.js";
 import {
   buildChallenge, decodeB64, encodeB64, settleWithFacilitator, setTokenDomain, tokenMetadataAbi,
@@ -25,6 +26,7 @@ import { floatPoolAbi } from "./chainClient.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
+import { githubReachable, githubRepoUrlsIn } from "./sources.js";
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_URL = (process.env.AGENT_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
@@ -33,13 +35,14 @@ const MIN_AUDIT_SECONDS = Number(process.env.MIN_AUDIT_SECONDS ?? 25);
 const SKIP_EXISTING = process.env.SKIP_EXISTING_TASKS === "true";
 const REPORT_DIR = path.resolve(process.env.REPORT_DIR || "data/reports");
 
-type Phase = "auditing" | "submitting" | "submitted" | "halted" | "lost" | "failed";
+type Phase = "auditing" | "awaiting_source" | "cancelled" | "submitting" | "submitted" | "halted" | "lost" | "failed";
 
 interface Job {
   taskId: bigint;
   role: Role;
   phase: Phase;
   startedAt: number;
+  executionDeadline: number;
   heartbeats: number;
   lastHeartbeatAt: number | null;
   lastHeartbeatTx: string | null;
@@ -78,6 +81,11 @@ const log = (role: Role | "system", msg: string) =>
   console.log(`${new Date().toISOString()} [${role}] ${msg}`);
 const jobKey = (role: Role, taskId: bigint) => `${role}:${taskId}`;
 const errMsg = (e: unknown) => (e instanceof Error ? (e as { shortMessage?: string }).shortMessage ?? e.message : String(e));
+
+function parseJson<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try { return JSON.parse(raw) as T; } catch { return null; }
+}
 
 function rpcShortMessage(error: unknown): string {
   const seen = new Set<unknown>();
@@ -125,7 +133,11 @@ function stopJob(job: Job, phase: Phase, error?: string) {
 }
 
 async function heartbeat(job: Job) {
-  if (!alive[job.role] || job.phase !== "auditing") return;
+  if (!alive[job.role] || !["auditing", "awaiting_source", "cancelled"].includes(job.phase)) return;
+  if (Date.now() / 1000 > job.executionDeadline) {
+    stopJob(job, job.phase === "cancelled" ? "cancelled" : "halted", "execution deadline passed");
+    return;
+  }
   try {
     const tx = await chain.sendHeartbeat(job.role, job.taskId);
     job.heartbeats++;
@@ -148,28 +160,36 @@ async function heartbeat(job: Job) {
 async function runJob(role: Role, task: OnchainTask) {
   const key = jobKey(role, task.id);
   const existing = jobs.get(key);
-  if (existing && ["auditing", "submitting", "submitted"].includes(existing.phase)) return;
+  if (existing && ["auditing", "awaiting_source", "cancelled", "submitting", "submitted"].includes(existing.phase)) return;
+  const cancelRequested = !!(await kvGet(`cancel:${task.id}`));
+  const resumeState = parseJson<{ files?: SourceFile[] }>(await kvGet(`resume:${task.id}`));
 
   const job: Job = {
-    taskId: task.id, role, phase: "auditing", startedAt: Date.now(), heartbeats: 0, lastHeartbeatAt: null,
+    taskId: task.id, role, phase: cancelRequested ? "cancelled" : "auditing", startedAt: Date.now(),
+    executionDeadline: Number(task.executionDeadline), heartbeats: 0, lastHeartbeatAt: null,
     lastHeartbeatTx: null, submitTx: null, model: null, engine: null, attested: null, error: null,
     abort: new AbortController(), timer: null,
   };
   jobs.set(key, job);
   const tier = TIER_NAMES[task.tier] ?? "FAST_SCAN";
-  log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
-  indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
+  if (cancelRequested) {
+    log(role, `task #${task.id} cancelled by client; heartbeat hold until execution deadline`);
+  } else {
+    log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
+    indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
+  }
 
   try {
-    await heartbeat(job);
-    if (job.phase !== "auditing") return;
     const everySec = Math.max(10, Math.floor(Number(task.heartbeatInterval) / 2));
     job.timer = setInterval(() => void heartbeat(job), everySec * 1000);
+    await heartbeat(job);
+    if (job.phase === "cancelled" || job.phase !== "auditing") return;
 
     const [result] = await Promise.all([
       router.audit({
         taskId: task.id, tier: task.tier, budget: task.budget, target: task.targetCodeOrSpec,
         agentLabel: `${role === "primary" ? "Primary" : "Backup"} agent ${chain.addresses[role]}`,
+        extraFiles: resumeState?.files,
         signal: job.abort.signal,
         onStep: (level, text) => { if (alive[role] && job.phase === "auditing") indexer.push(level, text); },
       }),
@@ -198,6 +218,7 @@ async function runJob(role: Role, task: OnchainTask) {
     await mkdir(REPORT_DIR, { recursive: true });
     await writeFile(path.join(REPORT_DIR, `${task.id}.md`), markdown, "utf8");
     await kvSet(`report:${task.id}`, markdown);
+    await kvSet(`pause:${task.id}`, "");
     const uri = `${PUBLIC_URL}/reports/${task.id}#sha256=${digest}`;
     indexer.push("info", `#${task.id} ${result.capability} deliverable hashed (sha256:${digest.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
 
@@ -208,7 +229,21 @@ async function runJob(role: Role, task: OnchainTask) {
     job.phase = "submitted";
     log(role, `task #${task.id} submitted via ${result.engine} (${result.model}) ${job.submitTx}`);
   } catch (e) {
-    if (job.phase === "halted" || job.phase === "lost") return;
+    if (job.phase === "halted" || job.phase === "lost" || job.phase === "cancelled") return;
+    if (e instanceof SourceUnreachableError) {
+      const pause = {
+        reason: e.reason,
+        urls: e.urls,
+        since: new Date().toISOString(),
+        executionDeadline: job.executionDeadline,
+      };
+      await kvSet(`pause:${task.id}`, JSON.stringify(pause));
+      job.phase = "awaiting_source";
+      job.error = e.reason;
+      indexer.push("alert", `#${task.id} Action Required · Source Unreachable: ${e.reason} — audit paused; upload the code to resume before the execution deadline, or the escrow refunds the client automatically`);
+      log(role, `task #${task.id} paused for source files; heartbeats continue until ${job.executionDeadline}`);
+      return;
+    }
     const msg = errMsg(e);
     const lost = /NotActiveAgent|InvalidStatus/.test(msg);
     stopJob(job, lost ? "lost" : "failed", msg);
@@ -278,7 +313,7 @@ async function resumeOpenTasks() {
 function killPrimary() {
   alive.primary = false;
   for (const job of jobs.values()) {
-    if (job.role === "primary" && (job.phase === "auditing" || job.phase === "submitting")) {
+    if (job.role === "primary" && ["auditing", "awaiting_source", "cancelled", "submitting"].includes(job.phase)) {
       stopJob(job, "halted", "primary agent killed");
     }
   }
@@ -299,7 +334,7 @@ function statusBody() {
     primaryAlive: alive.primary,
     backupAlive: alive.backup,
     activeTasks: [...jobs.values()]
-      .filter((j) => j.phase === "auditing" || j.phase === "submitting")
+      .filter((j) => ["auditing", "awaiting_source", "cancelled", "submitting"].includes(j.phase))
       .map(serializeJob),
     recentTasks: [...jobs.values()].slice(-20).map(serializeJob),
     agents: chain.addresses,
@@ -401,6 +436,23 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       const gate = intakeGate({ message, capability: result.task.capability, chain: typeof (body as { chain?: unknown }).chain === "string" ? (body as { chain: string }).chain : undefined, budget: typeof (body as { budget?: unknown }).budget === "string" ? (body as { budget: string }).budget : undefined, target: typeof (body as { target?: unknown }).target === "string" ? (body as { target: string }).target : undefined }, result.task.capability);
       if (gate.missing.length) {
         Object.assign(result, { intent: "INCOMPLETE", missing: gate.missing, fields: gate.fields });
+      }
+    }
+    if (result.intent === "ACTIONABLE_TASK" || result.intent === "INCOMPLETE") {
+      const bundledTarget = typeof (body as { target?: unknown }).target === "string" ? (body as { target: string }).target : "";
+      const repoUrls = githubRepoUrlsIn(`${message}\n${bundledTarget}\n${result.fields?.target ?? ""}`);
+      if (repoUrls.length) {
+        const unreachable = (await Promise.all(repoUrls.map((url) => githubReachable(url)))).find((result) => !result.ok);
+        if (unreachable && !unreachable.ok) {
+          const target = (result.fields?.target ?? bundledTarget)
+            .replace(/(?:https?:\/\/)?github\.com\/[\w.-]+\/[\w.-]+(?:\/[^\s]*)?/gi, "")
+            .trim();
+          result.intent = "INCOMPLETE";
+          result.missing = [...new Set([...(result.missing ?? []), "target"])];
+          result.fields = { ...result.fields, ...(target ? { target } : {}) };
+          result.invalidReason = unreachable.reason;
+          delete result.task;
+        }
       }
     }
     indexer.push("info", `Chat route · ${result.intent} via ${result.router.provider} ${result.router.model}`);
@@ -535,6 +587,112 @@ const SETTLED_STATUSES = new Set([4, 5]);
 const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);
 const disputePath = (id: string) => path.join(REPORT_DIR, `${id}.dispute.json`);
 const disputeMessage = (id: string, reason: string) => `SnowMoon Omni: reject delivery of task #${id}\nReason: ${reason || "none"}`;
+const refundRecords = new Map<string, RefundRecord>();
+const refundInFlight = new Set<string>();
+
+interface RefundRecord {
+  state: "paid" | "pending";
+  tx?: string;
+  amount: string;
+  to: Address;
+  at: string;
+}
+
+interface PauseRecord {
+  reason: string;
+  urls: string[];
+  since: string;
+  executionDeadline: number;
+}
+
+async function loadRefund(id: string): Promise<RefundRecord | null> {
+  const record = parseJson<RefundRecord>(await kvGet(`refund:${id}`));
+  if (record && ["paid", "pending"].includes(record.state) && record.amount && record.to) {
+    refundRecords.set(id, record);
+    return record;
+  }
+  return refundRecords.get(id) ?? null;
+}
+
+async function saveRefund(id: string, refund: RefundRecord): Promise<void> {
+  refundRecords.set(id, refund);
+  await kvSet(`refund:${id}`, JSON.stringify(refund));
+}
+
+async function activeRole(task: OnchainTask): Promise<Role | null> {
+  const active = (await chain.getActiveAgent(task.id)).toLowerCase();
+  return (["primary", "backup"] as const).find((role) => chain.addresses[role].toLowerCase() === active) ?? null;
+}
+
+async function transferRefund(id: string, role: Role, refund: RefundRecord): Promise<RefundRecord> {
+  if (refundInFlight.has(id)) return (await loadRefund(id)) ?? refund;
+  refundInFlight.add(id);
+  try {
+    if (await chain.usdcBalance(chain.addresses[role]) < BigInt(refund.amount)) {
+      indexer.push("warn", `Audit #${id} agent-funded refund pending: active agent wallet has insufficient USDC`);
+      return refund;
+    }
+    const tx = await chain.transferUsdc(role, refund.to, BigInt(refund.amount), async (submitted) => {
+      refund = { ...refund, tx: submitted };
+      await saveRefund(id, refund);
+    });
+    const paid: RefundRecord = { state: "paid", tx, amount: refund.amount, to: refund.to, at: refund.at };
+    await saveRefund(id, paid);
+    indexer.push("ok", `Audit #${id} refund paid to client (${formatUnits(BigInt(paid.amount), 6)} USDC, tx: ${tx})`);
+    return paid;
+  } catch (error) {
+    const pending = (await loadRefund(id)) ?? refund;
+    indexer.push("warn", `Audit #${id} refund pending: ${errMsg(error).slice(0, 180)}`);
+    return pending;
+  } finally {
+    refundInFlight.delete(id);
+  }
+}
+
+async function issueRefund(id: string, task: OnchainTask): Promise<RefundRecord> {
+  const existing = await loadRefund(id);
+  if (existing) return existing;
+  const role = await activeRole(task);
+  const refund: RefundRecord = {
+    state: "pending",
+    amount: task.budget.toString(),
+    to: task.client,
+    at: new Date().toISOString(),
+  };
+  await saveRefund(id, refund);
+  if (!role) {
+    indexer.push("warn", `Audit #${id} refund pending: active agent is not configured on this worker`);
+    return refund;
+  }
+  return transferRefund(id, role, refund);
+}
+
+async function retryPendingRefunds(): Promise<void> {
+  const keys = new Set([...refundRecords.keys(), ...(await kvKeys("refund:")).map((key) => key.slice("refund:".length))]);
+  for (const id of keys) {
+    const refund = await loadRefund(id);
+    if (!refund || refund.state !== "pending") continue;
+    if (refund.tx) {
+      const receipt = await chain.publicClient.getTransactionReceipt({ hash: refund.tx as Hex }).catch(() => null);
+      if (!receipt) continue;
+      if (receipt.status === "success") {
+        const paid: RefundRecord = { state: "paid", tx: refund.tx, amount: refund.amount, to: refund.to, at: refund.at };
+        await saveRefund(id, paid);
+        indexer.push("ok", `Audit #${id} refund paid to client (${formatUnits(BigInt(paid.amount), 6)} USDC, tx: ${paid.tx})`);
+        continue;
+      }
+      const { tx: _failedTx, ...withoutTx } = refund;
+      await saveRefund(id, withoutTx);
+    }
+    const task = await chain.getTask(BigInt(id)).catch(() => null);
+    if (!task || !SETTLED_STATUSES.has(Number(task.status))) continue;
+    const role = await activeRole(task);
+    if (!role) continue;
+    const balance = await chain.usdcBalance(chain.addresses[role]).catch(() => null);
+    if (balance === null || balance < BigInt(refund.amount)) continue;
+    await transferRefund(id, role, await loadRefund(id) ?? refund);
+  }
+}
 
 async function loadReport(id: string): Promise<string | null> {
   try { return await readFile(reportPath(id), "utf8"); } catch { /* fall through to the database */ }
@@ -592,6 +750,115 @@ async function taskStatus(id: string): Promise<number | null> {
   try { return Number((await chain.getTask(BigInt(id))).status); } catch { return null; }
 }
 
+app.get("/tasks/:taskId/state", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const task = await chain.getTask(BigInt(id)).catch(() => null);
+  if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
+  const pause = parseJson<PauseRecord>(await kvGet(`pause:${id}`));
+  const resumed = !!(await kvGet(`resume:${id}`));
+  const cancelled = !!(await kvGet(`cancel:${id}`));
+  const job = [...jobs.values()].find((candidate) => candidate.taskId.toString() === id);
+  const executionDeadline = pause?.executionDeadline ?? Number(task.executionDeadline);
+  const actionRequired = Number(task.status) <= TaskStatus.REASSIGNED
+    && Date.now() / 1000 <= executionDeadline
+    && !cancelled && (job?.phase === "awaiting_source" || (!job && !!pause));
+  res.json({
+    actionRequired,
+    reason: actionRequired ? pause?.reason ?? null : null,
+    urls: actionRequired ? pause?.urls ?? [] : [],
+    since: actionRequired ? pause?.since ?? null : null,
+    executionDeadline,
+    cancelled,
+    resumed,
+    refund: await loadRefund(id),
+  });
+});
+
+app.post("/tasks/:taskId/resume", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const body = (req.body ?? {}) as { files?: unknown; signature?: unknown };
+  if (typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
+    res.status(400).json({ error: "signature required" });
+    return;
+  }
+  if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 10) {
+    res.status(400).json({ error: "files must contain between 1 and 10 entries" });
+    return;
+  }
+  const files: SourceFile[] = [];
+  let totalChars = 0;
+  for (const entry of body.files) {
+    const file = entry as { name?: unknown; content?: unknown };
+    if (typeof file.name !== "string" || !file.name.trim() || file.name.length > 255 || typeof file.content !== "string") {
+      res.status(400).json({ error: "each file requires a name and string content" });
+      return;
+    }
+    if (file.content.length > 60_000) { res.status(413).json({ error: "each file is limited to 60000 characters" }); return; }
+    totalChars += file.content.length;
+    if (totalChars > 200_000) { res.status(413).json({ error: "files are limited to 200000 total characters" }); return; }
+    files.push({ name: file.name.trim(), content: file.content, origin: "attached" });
+  }
+  const task = await chain.getTask(BigInt(id)).catch(() => null);
+  if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
+  const role: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
+  const job = jobs.get(jobKey(role, task.id));
+  if (task.status > TaskStatus.REASSIGNED || !job || job.phase !== "awaiting_source") {
+    res.status(409).json({ error: "task is not awaiting source files" });
+    return;
+  }
+  if (Date.now() / 1000 > Number(task.executionDeadline)) {
+    res.status(409).json({ error: "task execution deadline has passed" });
+    return;
+  }
+  const message = `SnowMoon Omni: resume task #${id}\nFiles: ${files.map((file) => file.name).join(", ")}`;
+  const valid = await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
+  await kvSet(`resume:${id}`, JSON.stringify({ files, at: new Date().toISOString() }));
+  await kvSet(`pause:${id}`, "");
+  stopJob(job, "halted", "resuming with client-provided source files");
+  void runJob(role, task);
+  res.json({ resumed: true, taskId: id });
+});
+
+app.post("/tasks/:taskId/cancel", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const body = (req.body ?? {}) as { signature?: unknown };
+  if (typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
+    res.status(400).json({ error: "signature required" });
+    return;
+  }
+  const task = await chain.getTask(BigInt(id)).catch(() => null);
+  if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
+  if (task.status > TaskStatus.REASSIGNED || Date.now() / 1000 > Number(task.executionDeadline)) {
+    res.status(409).json({ error: "task cannot be cancelled after its execution deadline or submission" });
+    return;
+  }
+  const role: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
+  const job = jobs.get(jobKey(role, task.id));
+  const existingCancel = await kvGet(`cancel:${id}`);
+  const pause = await kvGet(`pause:${id}`);
+  if ((!job || (job.phase !== "awaiting_source" && job.phase !== "cancelled")) && !pause && !existingCancel) {
+    res.status(409).json({ error: "task is not awaiting source files" });
+    return;
+  }
+  const message = `SnowMoon Omni: cancel task #${id} and refund`;
+  const valid = await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
+  await kvSet(`cancel:${id}`, JSON.stringify({ at: new Date().toISOString() }));
+  await kvSet(`pause:${id}`, "");
+  if (job) {
+    job.phase = "cancelled";
+    job.error = null;
+    job.abort.abort();
+  } else {
+    void runJob(role, task);
+  }
+  res.json({ cancelled: true, refundAt: Number(task.executionDeadline) });
+});
+
 app.get("/reports/:taskId/preview", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
@@ -601,15 +868,17 @@ app.get("/reports/:taskId/preview", async (req, res) => {
   markdown = found;
   const status = await taskStatus(id);
   const dispute = await loadDispute(id);
+  const refund = await loadRefund(id);
   res.json({
     taskId: id, status, unlocked: status !== null && SETTLED_STATUSES.has(status),
-    sha256: createHash("sha256").update(markdown).digest("hex"), dispute, ...buildPreview(markdown),
+    sha256: createHash("sha256").update(markdown).digest("hex"), dispute, refund, ...buildPreview(markdown),
   });
 });
 
 app.get("/reports/:taskId", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  if (await loadRefund(id)) { res.status(403).json({ error: "refunded" }); return; }
   const status = await taskStatus(id);
   if (status === null) { res.status(503).json({ error: "could not read the task status on-chain" }); return; }
   if (!SETTLED_STATUSES.has(status)) {
@@ -630,15 +899,17 @@ app.post("/reports/:taskId/dispute", async (req, res) => {
   if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
   if (Number(task.status) !== 3) { res.status(409).json({ error: "only a delivered, unsettled task can be rejected" }); return; }
   const text = typeof reason === "string" ? reason.trim().slice(0, 500) : "";
+  if (!text) { res.status(400).json({ error: "a rejection reason is required" }); return; }
   const valid = await verifyMessage({ address: task.client, message: disputeMessage(id, text), signature: signature as Hex }).catch(() => false);
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   const record = { taskId: id, client: task.client, reason: text, signature, at: new Date().toISOString() };
-  await mkdir(REPORT_DIR, { recursive: true });
   const disputeJson = JSON.stringify(record, null, 2);
-  await writeFile(disputePath(id), disputeJson);
   await kvSet(`dispute:${id}`, disputeJson);
+  await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
+  await writeFile(disputePath(id), disputeJson, "utf8").catch(() => {});
   indexer.push("warn", `Audit #${id} rejected by the client: signed dispute recorded (${task.client.slice(0, 6)}…${task.client.slice(-4)})`);
-  res.json(record);
+  const refund = await issueRefund(id, task);
+  res.json({ ...record, refund });
 });
 
 async function main() {
@@ -656,6 +927,9 @@ async function main() {
     }
     log("system", `database: persistent report store connected (${restored} record(s) restored)`);
   }
+  setInterval(() => {
+    void retryPendingRefunds().catch((error) => log("system", `pending refund retry failed: ${errMsg(error)}`));
+  }, 30_000);
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
     log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);

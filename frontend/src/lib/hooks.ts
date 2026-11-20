@@ -45,6 +45,11 @@ export function useTasks() {
       const count = await client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "taskCount" });
       const ids: bigint[] = [];
       for (let id = count; id >= 1n && ids.length < MAX_TASKS; id--) ids.push(id);
+      const pinned = typeof window === "undefined" ? null : window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);
+      if (pinned && /^\d+$/.test(pinned)) {
+        const pinnedId = BigInt(pinned);
+        if (pinnedId > 0n && pinnedId <= count && !ids.includes(pinnedId)) ids.push(pinnedId);
+      }
       const tasks = await Promise.all(
         ids.map((id) =>
           client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "getTask", args: [id] }),
@@ -313,7 +318,10 @@ export function useReport(uri: string, enabled: boolean) {
     queryFn: async () => {
       const [url, fragment] = uri.split("#");
       const res = await fetch(url!, { cache: "no-store" });
-      if (res.status === 403) return { markdown: "", verified: null as boolean | null, locked: true };
+      if (res.status === 403) {
+        const body = await res.json().catch(() => ({}));
+        return { markdown: "", verified: null as boolean | null, locked: true, refunded: body.error === "refunded" };
+      }
       if (!res.ok) throw new Error(`Report server responded ${res.status}`);
       const markdown = await res.text();
       const expected = /sha256=([0-9a-f]{64})/.exec(fragment ?? "")?.[1];
@@ -323,7 +331,7 @@ export function useReport(uri: string, enabled: boolean) {
         const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
         verified = hex === expected;
       }
-      return { markdown, verified, locked: false };
+      return { markdown, verified, locked: false, refunded: false };
     },
   });
 }
@@ -340,6 +348,41 @@ export interface ReportPreview {
   lockedSections: string[];
   words: number;
   dispute: { client: string; reason: string; at: string } | null;
+  refund?: RefundStatus | null;
+}
+
+export interface RefundStatus {
+  state: "paid" | "pending";
+  tx?: string;
+  amount: string;
+  to: Address;
+  at: string;
+}
+
+export interface TaskState {
+  actionRequired: boolean;
+  reason: string | null;
+  urls: string[];
+  since: string | null;
+  executionDeadline: number;
+  cancelled: boolean;
+  resumed: boolean;
+  refund: RefundStatus | null;
+}
+
+export function useTaskState(taskId: string, enabled: boolean) {
+  const { profile } = useNetwork();
+  return useQuery({
+    queryKey: ["task-state", profile.id, taskId],
+    enabled,
+    refetchInterval: enabled ? 5_000 : false,
+    retry: false,
+    queryFn: async (): Promise<TaskState> => {
+      const res = await fetch(`${profile.agentUrl}/tasks/${taskId}/state`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
+    },
+  });
 }
 
 /** Teaser of a deliverable; the agent serves the full report only after on-chain settlement. */
@@ -348,7 +391,7 @@ export function useReportPreview(uri: string, enabled: boolean) {
   return useQuery({
     queryKey: ["preview", profile.id, uri],
     enabled: enabled && /^https?:\/\//.test(uri),
-    refetchInterval: (q) => (q.state.data?.unlocked ? false : 6_000),
+    refetchInterval: (q) => (q.state.data?.refund?.state === "pending" ? 6_000 : q.state.data?.unlocked ? false : 6_000),
     retry: 1,
     queryFn: async (): Promise<ReportPreview | null> => {
       const res = await fetch(`${uri.split("#")[0]}/preview`, { cache: "no-store" });

@@ -35,6 +35,11 @@ export const escrowAbi = parseAbi([
   "error UnknownTask()",
 ]);
 
+export const erc20TransferAbi = parseAbi([
+  "function balanceOf(address account) view returns (uint256)",
+  "function transfer(address to, uint256 value) returns (bool)",
+]);
+
 export const floatPoolAbi = parseAbi([
   "function openAdvanceOf(uint256 taskId) view returns (uint256 principal, uint256 fee, bool open)",
   "function advances(uint256 taskId) view returns (address agent, uint256 principal, uint256 fee, uint64 openedAt, uint8 status)",
@@ -105,6 +110,7 @@ export type Role = "primary" | "backup";
 export interface ChainConfig {
   rpcUrl: string;
   escrow: Address;
+  usdc: string;
   network: NetworkName;
   profile: typeof NETWORK_PROFILE;
   primaryKey: Hex;
@@ -140,6 +146,7 @@ export function loadChainConfig(env: NodeJS.ProcessEnv): ChainConfig {
   return {
     rpcUrl: NETWORK_PROFILE.baseRpcUrl,
     escrow: escrow as Address,
+    usdc: env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc,
     network: NETWORK_PROFILE.name,
     profile: NETWORK_PROFILE,
     primaryKey: normalizeKey(env.PRIMARY_AGENT_PRIVATE_KEY, "PRIMARY_AGENT_PRIVATE_KEY"),
@@ -154,6 +161,7 @@ export class ChainClient {
   readonly network = NETWORK_PROFILE.name;
   readonly networkId = NETWORK_PROFILE.caip2;
   readonly escrow: Address;
+  readonly usdcAddress: Address | null;
   readonly publicClient;
   private readonly wallets;
   private readonly writeQueues = new Map<Address, Promise<void>>();
@@ -161,6 +169,7 @@ export class ChainClient {
 
   constructor(cfg: ChainConfig) {
     this.escrow = cfg.escrow;
+    this.usdcAddress = /^0x[0-9a-fA-F]{40}$/.test(cfg.usdc) ? cfg.usdc as Address : null;
     const transport = http(cfg.rpcUrl, { retryCount: 3, timeout: 20_000 });
     this.publicClient = createPublicClient({ chain: this.chain, transport });
     const primary = privateKeyToAccount(cfg.primaryKey, { nonceManager });
@@ -203,6 +212,41 @@ export class ChainClient {
       functionName: "getActiveAgent",
       args: [taskId],
     });
+  }
+
+  usdcBalance(address: Address): Promise<bigint> {
+    if (!this.usdcAddress) throw new Error("USDC address is not configured");
+    return this.publicClient.readContract({
+      address: this.usdcAddress,
+      abi: erc20TransferAbi,
+      functionName: "balanceOf",
+      args: [address],
+    });
+  }
+
+  async transferUsdc(
+    role: Role,
+    to: Address,
+    amount: bigint,
+    onSubmitted?: (hash: Hex) => Promise<void>,
+  ): Promise<Hex> {
+    if (!this.usdcAddress) throw new Error("USDC address is not configured");
+    const wallet = this.wallets[role];
+    const { request } = await this.publicClient.simulateContract({
+      account: wallet.account,
+      address: this.usdcAddress,
+      abi: erc20TransferAbi,
+      functionName: "transfer",
+      args: [to, amount],
+    });
+    const hash = await this.queueWrite(role, async () => {
+      const tx = await wallet.writeContract(request);
+      await onSubmitted?.(tx);
+      return tx;
+    });
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+    if (receipt.status !== "success") throw new Error(`USDC refund transfer reverted in tx ${hash}`);
+    return hash;
   }
 
   /** Task ids announced by TaskCreated / TaskReassigned in [fromBlock, toBlock]. */

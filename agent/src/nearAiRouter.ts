@@ -37,8 +37,19 @@ export interface AuditRequest {
   target: string;
   agentLabel: string;
   signal?: AbortSignal;
+  extraFiles?: SourceFile[];
   /** Step-by-step execution events for the live terminal. */
   onStep?: (level: StepLevel, text: string) => void;
+}
+
+export class SourceUnreachableError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly urls: string[],
+  ) {
+    super(reason);
+    this.name = "SourceUnreachableError";
+  }
 }
 
 export interface AuditResult {
@@ -465,9 +476,30 @@ export class NearAiRouter {
 
     step("info", `${id} capability rules loaded: ${cap.label} · ${cap.requiredSections.length}-section output contract${cap.checklist.length ? ` · ${cap.checklist.length}-point mandatory checklist (${cap.checklist.join(", ")})` : ""}`);
     if (!spec.instructions) step("info", `${id} no client instructions -> enforcing the default ${cap.label} protocol`);
-    const resolved = await resolveSources(spec.instructions, spec.capability, spec.files);
+    const clientFiles: SourceFile[] = [
+      ...spec.files,
+      ...(req.extraFiles ?? []).map((file) => ({ ...file, origin: "attached" as const })),
+    ];
+    const resolved = await resolveSources(spec.instructions, spec.capability, clientFiles);
     for (const n of resolved.notes) step(n.startsWith("Could not") ? "warn" : "info", `${id} ${n}`);
-    const files = [...spec.files, ...resolved.files];
+    const files = [...clientFiles, ...resolved.files];
+    const failedGithubUrls = resolved.notes.flatMap((note) => {
+      if (!note.startsWith("Could not fetch https://")) return [];
+      const url = note.slice("Could not fetch ".length).split(": ", 1)[0]!.replace(/:$/, "");
+      return /^https:\/\/(?:github\.com|raw\.githubusercontent\.com|gist\.githubusercontent\.com)\//i.test(url) ? [url] : [];
+    });
+    if (failedGithubUrls.length && clientFiles.length === 0) {
+      throw new SourceUnreachableError(
+        `Could not fetch the GitHub source. Attach or paste code files before starting this audit.`,
+        [...new Set(failedGithubUrls)],
+      );
+    }
+    if ((spec.capability === "security-audit" || spec.capability === "code-review") && files.length === 0) {
+      throw new SourceUnreachableError(
+        `No source files were available for this ${spec.capability === "security-audit" ? "security audit" : "code review"}. Attach or paste code files before starting.`,
+        [...new Set(failedGithubUrls)],
+      );
+    }
     step("info", `${id} context ready: ${files.length ? files.map((f) => `${shortName(f.name)} (${lineCount(f.content)} lines)`).join(", ") : "instructions only"}`);
 
     let body = "";

@@ -48,7 +48,7 @@ export function Countdown({ task, now }: { task: Task; now: number }) {
   const total = c.total || reviewTotal || Math.max(c.left, 1);
   const pct = Math.max(0, Math.min(100, (c.left / total) * 100));
   const expired = c.left <= 0;
-  const color = expired ? "var(--neg)" : pct < 25 ? "var(--neg)" : pct < 50 ? "var(--amber)" : "var(--pos)";
+  const color = expired || pct < 25 ? "var(--neg)" : "var(--ink-2)";
   return (
     <div className="mt-4">
       <div className="mb-1.5 flex items-baseline justify-between text-xs">
