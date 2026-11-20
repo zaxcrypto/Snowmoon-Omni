@@ -163,6 +163,18 @@ cast send $ESCROW_ADDRESS "coverDebt()" --rpc-url $BASE_SEPOLIA_RPC_URL --privat
 cast send $REACTIVE_ADDRESS "coverDebt()" --rpc-url $REACTIVE_LASNA_RPC_URL --private-key $PRIVATE_KEY
 ```
 
+### Mainnet proof run (task #3, 0.50 USDC, all five acts)
+
+| Act | Transaction |
+|---|---|
+| 1. Lock 0.50 USDC | [0xb865…fdc3](https://basescan.org/tx/0xb8657207a805d3cdce593d82584abf648d9605be1893417dc2a9f3dbf930fdc3) |
+| 2. EscalationRequested | [0x24dd…d009](https://basescan.org/tx/0x24dd2156eef9c0ec504ab7a5f4047095fe3d317754225aaf54b836da18bad009) |
+| 3. Reactive 1597 → FloatPool advance 0.275 | [Reactscan 0xaf09…bafc0](https://reactscan.net/tx/0xaf09add4046022826fa9b413c85aca5f2b77e7a43ad2858e2a21e8b2eabbafc0) · [advance 0xcd47…8360](https://basescan.org/tx/0xcd47ff899df5d84ca1dd4115bc3190cda7ab43ec6033679432d3234f5e3d8360) |
+| 4. x402 specialist paid 0.03 USDC | [0x5d6e…d987](https://basescan.org/tx/0x5d6e435d4b4592af60e400249f39a1d75551281e79ad5d3711ad856e0a00d987) |
+| 5. Settlement: pool repaid 0.2805 first, agent net 0.2195 | [0x10f0…f442](https://basescan.org/tx/0x10f0fc5e89a230771ea7ee62c2b8720ef54c0eebb467d3e88662740df126f442) |
+
+Cap enforcement on mainnet: task #2's 0.55 USDC advance exceeded `maxAdvance` (0.50) and was declined on-chain with `AdvanceTooLarge` ([callback](https://basescan.org/tx/0x108a3c86b10bd90bfc34c18744b6fcb650242564268293803de099a977d9534a)).
+
 ## 2. Agent
 
 ```bash
