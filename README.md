@@ -136,6 +136,13 @@ export FLOAT_POOL_ADDRESS=0x...
 forge script script/DeployReactive.s.sol:WireReactive --rpc-url "$REACTIVE_RPC_URL" --broadcast
 ```
 
+### Current Base Sepolia / Lasna v5 deployment
+
+- Base Sepolia (chain 84532): Escrow `0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41`, FloatPool `0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F`, MockUSDC `0x76d216cfd5932179d43584a2fec15f7053c5ea95`.
+- Reactive Lasna (chain 5318007): `SnowMoonReactive` `0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151`.
+- Base contracts were deployed at block `61057786`; the Reactive contract was deployed at block `8769523`.
+- Configured primary and backup agents: `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4` and `0x0FCbD06cc0675F4baFD920E21d9046498337600E`.
+
 Use `NETWORK=base-sepolia` for testnet or `NETWORK=base` for mainnet in the agent. Testnet tiers/cap remain 5/15/1,000 USDC; Base mainnet uses 0.50/1.00/1.00 USDC. Mainnet presets are 0.10, 0.50 and 1.00 USDC.
 
 Maintenance:
