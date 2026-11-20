@@ -112,7 +112,7 @@ const DEFAULT_MODELS: Record<TierName, string> = {
 export function loadRouterConfig(env: NodeJS.ProcessEnv): RouterConfig {
   // Testnet spends zero Claude/NEAR-paid credits: every tier routes to Gemini.
   const testnet = env.NETWORK !== "base";
-  return {
+  const cfg: RouterConfig = {
     apiKey: (env.NEAR_AI_API_KEY ?? "").trim(),
     baseUrl: (env.NEAR_AI_BASE_URL || "https://cloud-api.near.ai/v1").replace(/\/+$/, ""),
     models: {
@@ -124,6 +124,14 @@ export function loadRouterConfig(env: NodeJS.ProcessEnv): RouterConfig {
     gemini: loadGeminiConfig(env),
     timeoutMs: Number(env.NEAR_AI_TIMEOUT_MS) || 90_000,
   };
+  if (testnet) {
+    // Hard guarantee: env overrides can never route testnet work to a non-Gemini model.
+    for (const tier of Object.keys(cfg.models) as TierName[]) {
+      if (!cfg.models[tier].startsWith("google/")) cfg.models[tier] = "google/gemini-2.5-flash";
+    }
+    if (!cfg.specialistModel.startsWith("google/")) cfg.specialistModel = "google/gemini-2.5-pro";
+  }
+  return cfg;
 }
 
 /** Mirrors SnowMoonEscrow.tierForBudget (USDC has 6 decimals). */
