@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { kvGet, kvSet } from "./db.js";
 import path from "node:path";
 import { formatUnits, type Hex } from "viem";
 import type { ChainClient, Role } from "./chainClient.js";
@@ -90,17 +91,28 @@ export class Treasury {
     try {
       const rows = JSON.parse(await readFile(this.file, "utf8")) as TreasuryRecord[];
       for (const r of rows) this.records.set(r.taskId, r);
-    } catch { /* first boot */ }
+    } catch {
+      try {
+        const rows = JSON.parse((await kvGet("treasury")) ?? "[]") as TreasuryRecord[];
+        for (const r of rows) this.records.set(r.taskId, r);
+        if (rows.length) await this.persist();
+      } catch { /* first boot */ }
+    }
   }
 
   all(): TreasuryRecord[] { return [...this.records.values()].sort((a, b) => Number(b.taskId) - Number(a.taskId)); }
   get(taskId: bigint) { return this.records.get(taskId.toString()) ?? null; }
 
+  private async persist() {
+    await mkdir(path.dirname(this.file), { recursive: true });
+    await writeFile(this.file, JSON.stringify(this.all(), null, 2), "utf8");
+  }
+
   private async save(r: TreasuryRecord, patch: Partial<TreasuryRecord>) {
     Object.assign(r, patch, { updatedAt: Date.now() });
     this.records.set(r.taskId, r);
-    await mkdir(path.dirname(this.file), { recursive: true });
-    await writeFile(this.file, JSON.stringify(this.all(), null, 2), "utf8");
+    await this.persist();
+    await kvSet("treasury", JSON.stringify(this.all()));
   }
 
   /** Request escalation and wait for the Reactive-approved advance. Exactly-once per task. */

@@ -24,6 +24,7 @@ import {
 import { floatPoolAbi } from "./chainClient.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
+import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_URL = (process.env.AGENT_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
@@ -196,6 +197,7 @@ async function runJob(role: Role, task: OnchainTask) {
 
     await mkdir(REPORT_DIR, { recursive: true });
     await writeFile(path.join(REPORT_DIR, `${task.id}.md`), markdown, "utf8");
+    await kvSet(`report:${task.id}`, markdown);
     const uri = `${PUBLIC_URL}/reports/${task.id}#sha256=${digest}`;
     indexer.push("info", `#${task.id} ${result.capability} deliverable hashed (sha256:${digest.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
 
@@ -524,6 +526,21 @@ const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);
 const disputePath = (id: string) => path.join(REPORT_DIR, `${id}.dispute.json`);
 const disputeMessage = (id: string, reason: string) => `SnowMoon Omni: reject delivery of task #${id}\nReason: ${reason || "none"}`;
 
+async function loadReport(id: string): Promise<string | null> {
+  try { return await readFile(reportPath(id), "utf8"); } catch { /* fall through to the database */ }
+  const md = await kvGet(`report:${id}`);
+  if (md === null) return null;
+  await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
+  await writeFile(reportPath(id), md, "utf8").catch(() => {});
+  return md;
+}
+
+async function loadDispute(id: string): Promise<Record<string, unknown> | null> {
+  const text = await readFile(disputePath(id), "utf8").catch(async () => kvGet(`dispute:${id}`));
+  if (!text) return null;
+  try { return JSON.parse(text) as Record<string, unknown>; } catch { return null; }
+}
+
 function reportSection(md: string, title: RegExp): string {
   const out: string[] = [];
   let on = false;
@@ -569,9 +586,11 @@ app.get("/reports/:taskId/preview", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
   let markdown: string;
-  try { markdown = await readFile(reportPath(id), "utf8"); } catch { res.status(404).json({ error: "report not found" }); return; }
+  const found = await loadReport(id);
+  if (found === null) { res.status(404).json({ error: "report not found" }); return; }
+  markdown = found;
   const status = await taskStatus(id);
-  const dispute = await readFile(disputePath(id), "utf8").then((t) => JSON.parse(t)).catch(() => null);
+  const dispute = await loadDispute(id);
   res.json({
     taskId: id, status, unlocked: status !== null && SETTLED_STATUSES.has(status),
     sha256: createHash("sha256").update(markdown).digest("hex"), dispute, ...buildPreview(markdown),
@@ -587,11 +606,9 @@ app.get("/reports/:taskId", async (req, res) => {
     res.status(403).json({ error: "locked", message: "Accept & Settle on-chain to unlock the full report", preview: `/reports/${id}/preview` });
     return;
   }
-  try {
-    res.type("text/markdown; charset=utf-8").send(await readFile(reportPath(id), "utf8"));
-  } catch {
-    res.status(404).json({ error: "report not found" });
-  }
+  const markdown = await loadReport(id);
+  if (markdown === null) { res.status(404).json({ error: "report not found" }); return; }
+  res.type("text/markdown; charset=utf-8").send(markdown);
 });
 
 app.post("/reports/:taskId/dispute", async (req, res) => {
@@ -607,12 +624,28 @@ app.post("/reports/:taskId/dispute", async (req, res) => {
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   const record = { taskId: id, client: task.client, reason: text, signature, at: new Date().toISOString() };
   await mkdir(REPORT_DIR, { recursive: true });
-  await writeFile(disputePath(id), JSON.stringify(record, null, 2));
+  const disputeJson = JSON.stringify(record, null, 2);
+  await writeFile(disputePath(id), disputeJson);
+  await kvSet(`dispute:${id}`, disputeJson);
   indexer.push("warn", `Audit #${id} rejected by the client: signed dispute recorded (${task.client.slice(0, 6)}…${task.client.slice(-4)})`);
   res.json(record);
 });
 
 async function main() {
+  const dbOn = await initDb().catch((e) => { console.error(`database init failed: ${errMsg(e)}`); return false; });
+  if (dbOn) {
+    await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
+    let restored = 0;
+    for (const key of await kvKeys("report:")) {
+      const body = await kvGet(key);
+      if (body !== null) { await writeFile(reportPath(key.slice("report:".length)), body, "utf8").catch(() => {}); restored++; }
+    }
+    for (const key of await kvKeys("dispute:")) {
+      const body = await kvGet(key);
+      if (body !== null) { await writeFile(disputePath(key.slice("dispute:".length)), body, "utf8").catch(() => {}); restored++; }
+    }
+    log("system", `database: persistent report store connected (${restored} record(s) restored)`);
+  }
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
     log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
