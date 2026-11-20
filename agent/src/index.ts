@@ -552,7 +552,7 @@ function buildPreview(md: string) {
   if (first) {
     const body: string[] = [];
     for (const line of md.slice(first.index).split("\n").slice(1)) {
-      if (/^#{2,3}\s/.test(line) || /^```/.test(line)) break;
+      if (/^#{2,3}\s/.test(line) || /^```/.test(line) || /(concrete fix|remediation|patched|recommended fix|\bfix\b\s*:)/i.test(line)) break;
       body.push(line);
     }
     firstFinding = { severity: first.severity, title: first.title, snippet: body.join("\n").trim().slice(0, 600) };
