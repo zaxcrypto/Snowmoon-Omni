@@ -339,9 +339,10 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         protectedEscrow.submitWork(second, "second");
 
         token.setCallback(address(protectedEscrow), abi.encodeCall(protectedEscrow.approveWork, (second)));
-        vm.expectRevert(SnowMoonEscrow.TokenTransferFailed.selector);
         vm.prank(address(token));
         protectedEscrow.approveWork(first);
+        assertEq(token.callbackError(), SnowMoonEscrow.Reentrancy.selector);
+        assertEq(uint8(protectedEscrow.getTask(first).status), uint8(TaskStatus.APPROVED));
         assertEq(uint8(protectedEscrow.getTask(second).status), uint8(TaskStatus.SUBMITTED));
     }
 
@@ -827,6 +828,7 @@ contract ReentrantERC20 {
     address private callbackTarget;
     bytes private callbackData;
     bool private callbackEnabled;
+    bytes4 public callbackError;
 
     function mint(address to, uint256 amount) external { balanceOf[to] += amount; }
     function approve(address spender, uint256 amount) external returns (bool) {
@@ -845,7 +847,11 @@ contract ReentrantERC20 {
         if (callbackEnabled) {
             callbackEnabled = false;
             (bool ok, bytes memory result) = callbackTarget.call(callbackData);
-            if (!ok) assembly { revert(add(result, 32), mload(result)) }
+            if (!ok && result.length >= 4) {
+                bytes4 selector;
+                assembly { selector := mload(add(result, 32)) }
+                callbackError = selector;
+            }
         }
         return true;
     }
