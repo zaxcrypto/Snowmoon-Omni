@@ -449,7 +449,8 @@ const chatHandler: express.RequestHandler = async (req, res) => {
             .trim();
           result.intent = "INCOMPLETE";
           result.missing = [...new Set([...(result.missing ?? []), "target"])];
-          result.fields = { ...result.fields, ...(target ? { target } : {}) };
+          const { target: _dropped, ...otherFields } = result.fields ?? {};
+          result.fields = { ...otherFields, ...(target ? { target } : {}) };
           result.invalidReason = unreachable.reason;
           delete result.task;
         }
