@@ -545,3 +545,13 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .locked-cta { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; background: linear-gradient(180deg, transparent 0%, var(--bg) 78%); }
 .ledger-fold { display: flex; width: 100%; align-items: center; gap: 10px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 14px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--panel); }
 .ledger-fold:hover { background: var(--hover); }
+
+/* collapsible Workforce strip inside the terminal drawer */
+.ops-toggle { display:flex; align-items:center; justify-content:space-between; width:100%; padding:9px 14px; margin-top:8px; border:1px solid var(--line); border-radius:10px; background:var(--surface); font-size:11.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-2); cursor:pointer; }
+.ops-toggle:hover { color:var(--ink); border-color:var(--line-2); }
+.ops-toggle .chev { display:inline-flex; color:var(--muted-2); }
+.ops-toggle .chev.is-open svg { transform:rotate(180deg); }
+.ops-toggle .chev svg { transition:transform .18s ease; }
+.ops-reveal { margin-top:6px; animation:opsDrop .2s ease; }
+.ops-reveal .ops-card { margin-top:0; }
+@keyframes opsDrop { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }

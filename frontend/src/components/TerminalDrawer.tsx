@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
@@ -247,6 +249,7 @@ export function TerminalDrawer({
   open, wide, onClose, onToggleWide, focusId, onFocus,
 }: { open: boolean; wide: boolean; onClose: () => void; onToggleWide: () => void; focusId: bigint | null; onFocus: (id: bigint) => void }) {
   const { data } = useTasks();
+  const [opsOpen, setOpsOpen] = useState(false);
   const tasks = data?.tasks ?? [];
   const task = tasks.find((t) => t.id === focusId) ?? tasks[0];
 
@@ -261,7 +264,6 @@ export function TerminalDrawer({
       </div>
       <div className="term-drawer-body">
         <Terminal />
-        <WorkforceOps task={task} />
         {tasks.length > 0 && (
           <div className="ops-card !px-3.5 !py-2.5">
             <div className="flex items-center gap-2">
@@ -273,6 +275,11 @@ export function TerminalDrawer({
           </div>
         )}
         {task ? <Deliverable key={task.id.toString()} task={task} /> : <p className="px-1 text-xs text-muted-2">No tasks yet. Create one from the composer.</p>}
+        <button type="button" className="ops-toggle" onClick={() => setOpsOpen((v) => !v)} aria-expanded={opsOpen}>
+          <span>Workforce · controls</span>
+          <span className={`chev ${opsOpen ? "is-open" : ""}`}><Icon name="chevron" size={14} /></span>
+        </button>
+        {opsOpen && <div className="ops-reveal"><WorkforceOps task={task} /></div>}
       </div>
     </aside>
   );
