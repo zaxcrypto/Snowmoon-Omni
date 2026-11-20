@@ -144,6 +144,14 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const [thread, setThread] = useState<Msg[]>([]);
   const [thinking, setThinking] = useState(false);
   const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (text: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast({ id: Date.now(), text });
+    toastTimer.current = setTimeout(() => setToast(null), 3200);
+  };
+  useEffect(() => { if (tx.error) showToast(tx.error); }, [tx.error]); // eslint-disable-line react-hooks/exhaustive-deps
   const [dragging, setDragging] = useState(false);
   const [shuffle, setShuffle] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -181,8 +189,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     const incoming = [...list];
     const next: AttachedFile[] = [];
     for (const f of incoming) {
-      if (files.length + next.length >= MAX_FILES) { setNotice(`Up to ${MAX_FILES} files per task.`); break; }
-      if (f.size > MAX_FILE_BYTES) { setNotice(`${f.name} is over 200 KB. Link it on GitHub instead; the worker fetches it.`); continue; }
+      if (files.length + next.length >= MAX_FILES) { showToast(`Up to ${MAX_FILES} files per task.`); break; }
+      if (f.size > MAX_FILE_BYTES) { showToast(`${f.name} is over 200 KB. Link it on GitHub instead; the worker fetches it.`); continue; }
       next.push({ name: f.name, content: await f.text(), size: f.size });
     }
     setFiles((cur) => [...cur, ...next.filter((n) => !cur.some((c) => c.name === n.name))]);
@@ -228,7 +236,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       }
       push({ role: "assistant", data: result, draft: d });
     } catch (e) {
-      push({ role: "error", text: `Chat failed: ${errorMessage(e)}` });
+      showToast(`Chat failed: ${errorMessage(e)}`);
     } finally {
       setThinking(false);
     }
@@ -251,12 +259,12 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   async function lockTask(d: Draft) {
     const problem = taskProblem(d);
     if (problem === "connect") { openConnectModal?.(); return; }
-    if (problem) { push({ role: "error", text: problem }); return; }
+    if (problem) { showToast(problem); return; }
     const amount = parseUnits(d.budget, USDC_DECIMALS);
     const timers = TIMER_PRESETS[preset];
     if (!usdc || usdc.allowance < amount) {
       const ok = await tx.send("Approving USDC…", { address: profile.usdcAddress!, abi: usdcAbi, functionName: "approve", args: [profile.escrowAddress!, amount] });
-      if (!ok) { push({ role: "error", text: `Approval failed: ${tx.error || "rejected"}` }); return; }
+      if (!ok) { showToast(`Approval failed: ${tx.error || "rejected"}`); return; }
     }
     const hash = await tx.send("Locking USDC in escrow…", {
       address: profile.escrowAddress!,
@@ -264,7 +272,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       functionName: "createTask",
       args: [primary as Address, (backup || zeroAddress) as Address, amount, BigInt(timers.heartbeat), BigInt(timers.execution), BigInt(timers.review), encodeSpec(d.capability, d.text, d.files)],
     });
-    if (!hash) { push({ role: "error", text: "The escrow transaction did not go through. Check your wallet and try again." }); return; }
+    if (!hash) { showToast("The escrow transaction did not go through. Check your wallet and try again."); return; }
     try {
       const receipt = await client!.getTransactionReceipt({ hash });
       const [ev] = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs });
@@ -274,7 +282,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
         onTaskCreated(id);
       }
     } catch (e) {
-      push({ role: "error", text: `Task locked (${hash.slice(0, 10)}…) but its id could not be read: ${errorMessage(e)}` });
+      showToast(`Task locked (${hash.slice(0, 10)}…) but its id could not be read: ${errorMessage(e)}`);
     }
   }
 
@@ -315,6 +323,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
 
   return (
     <div className={`canvas ${empty ? "is-empty" : "has-thread"}`}>
+      {toast && <div key={toast.id} className="app-toast" role="alert">{toast.text}</div>}
       {empty ? (
         <div className="canvas-hero">
           <h1 className="hero-title">What should SnowMoon execute?</h1>
@@ -466,7 +475,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
           </div>
         </div>
 
-        {(notice || tx.error) && <p className="mt-2 text-center text-xs text-neg">{notice || tx.error}</p>}
+
 
         {empty && (
           <div className="suggest-row">

@@ -560,3 +560,8 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .mini-ledger { max-height: 240px; overflow-y: auto; }
 .mini-ledger-row { display:flex; align-items:center; gap:10px; width:100%; padding:6px 14px; font-size:12px; color:var(--ink-2); cursor:pointer; text-align:left; border:0; background:none; }
 .mini-ledger-row:hover { background:var(--surface-2, rgba(127,127,127,.08)); color:var(--ink); }
+
+/* top-center transient toast */
+.app-toast { position:fixed; top:14px; left:50%; transform:translateX(-50%); z-index:70; max-width:min(560px, 92vw); padding:9px 18px; border-radius:999px; background:var(--neg-soft, #fdecea); color:var(--neg); border:1px solid var(--neg-border, rgba(200,30,30,.25)); font-size:12.5px; font-weight:500; box-shadow:0 6px 24px rgba(0,0,0,.14); animation:toastIn .18s ease, toastOut .3s ease 2.9s forwards; text-align:center; }
+@keyframes toastIn { from { opacity:0; transform:translate(-50%,-8px); } to { opacity:1; transform:translate(-50%,0); } }
+@keyframes toastOut { to { opacity:0; transform:translate(-50%,-8px); } }
