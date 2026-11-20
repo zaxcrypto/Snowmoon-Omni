@@ -37,7 +37,7 @@ interface ChatResponse {
   router: { provider: "near-ai" | "gemini" | "heuristic"; model: string };
 }
 
-interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string }
+interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string; picked?: boolean }
 
 type Msg =
   | { id: number; role: "user"; draft: Draft; mode: Mode }
@@ -98,23 +98,22 @@ function AssistantBubble({ m, onLock, budget, busy }: {
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
-      <div className="mt-2 text-[11px] text-muted-2">Routed by {m.data.router.model}</div>
       {m.data.intent === "ACTIONABLE_TASK" && task && (
         <div className="mt-3 border-t border-line pt-3">
           <div className="text-[13px] font-semibold text-ink">Lock Escrow &amp; Dispatch</div>
           <div className="mt-2 text-[11px] text-muted-2">Scope</div>
           <div className="mt-0.5 whitespace-pre-wrap break-words text-[13px] text-ink-2">{task.scope}</div>
           <div className="mt-2 text-[12px] text-muted">Capability: {capabilityById(task.capability).label}</div>
-          <div className="mt-1 text-[12px] text-muted">Budget: {budget} USDC · change in the existing budget selector</div>
+          <div className="mt-1 text-[12px] text-muted">Budget: {budget || task.recommendedBudget} USDC · change in the existing budget selector</div>
           {task.plan.length > 0 && (
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-[12px] text-muted">{task.plan.map((step, index) => <li key={index}>{step}</li>)}</ol>
           )}
           <button
             className="btn btn-sm btn-snow mt-3"
             disabled={busy}
-            onClick={() => onLock({ ...m.draft, capability: task.capability, budget })}
+            onClick={() => onLock({ ...m.draft, capability: task.capability, budget: budget || task.recommendedBudget, picked: true })}
           >
-            Lock {budget} USDC &amp; Dispatch
+            Lock {budget || task.recommendedBudget} USDC &amp; Dispatch
           </button>
         </div>
       )}
@@ -135,8 +134,10 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const [text, setText] = useState("");
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
+  const [capPicked, setCapPicked] = useState(false);
+  const [budgetPicked, setBudgetPicked] = useState(false);
   const [capFilter, setCapFilter] = useState("");
-  const [budget, setBudget] = useState(profile.id === "mainnet" ? profile.budgetPresets[0]!.toFixed(2) : String(profile.budgetPresets[0]));
+  const [budget, setBudget] = useState("");
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
@@ -169,7 +170,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   }, [text]);
   useEffect(() => {
-    setBudget(profile.id === "mainnet" ? profile.budgetPresets[0]!.toFixed(2) : String(profile.budgetPresets[0]));
+    setBudget("");
+    setBudgetPicked(false);
   }, [profile.id, profile.budgetPresets]);
 
   const push = (m: NewMsg) => setThread((t) => [...t, { ...m, id: nextId++ } as Msg]);
@@ -194,6 +196,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   }
 
   function pickCapability(id: CapabilityId) {
+    setCapPicked(true);
     setCapability(id);
     setText((t) => t.replace(/(^|\s)@[\w-]*$/, "$1"));
     setCapFilter("");
@@ -220,7 +223,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       const result = body as ChatResponse;
       if (result.intent === "ACTIONABLE_TASK" && result.task) {
         setCapability(result.task.capability);
-        setBudget(result.task.recommendedBudget);
+        setCapPicked(true);
+        setBudgetPicked(false);
       }
       push({ role: "assistant", data: result, draft: d });
     } catch (e) {
@@ -276,7 +280,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
 
   async function submit() {
     if (busy) return;
-    const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : String(profile.budgetPresets[0]) };
+    const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : "", picked: capPicked || budgetPicked };
     if (!d.text && !d.files.length) return;
     setNotice("");
     push({ role: "user", draft: d, mode: "chat" });
@@ -297,6 +301,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
 
   function applySuggestion(id: CapabilityId) {
     setCapability(id);
+    setCapPicked(true);
     const c = capabilityById(id);
     if (id === "security-audit") setText(SAMPLE_CONTRACT);
     else if (id === "data-extraction") setText(`${c.chip}:\n{"token":{"symbol":"USDC","decimals":6,"chainId":${profile.baseChain.id},"address":"${profile.usdcAddress ?? "0x…"}"},"fees":{"protocol":"0%","gasToken":"ETH"}}`);
@@ -312,7 +317,6 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     <div className={`canvas ${empty ? "is-empty" : "has-thread"}`}>
       {empty ? (
         <div className="canvas-hero">
-          <span className="hero-icon" aria-hidden><Icon name="moon" size={22} /></span>
           <h1 className="hero-title">What should SnowMoon execute?</h1>
           <p className="mt-1 text-xs text-muted-2">AI reasons. Code enforces. Reactive monitors &amp; reacts.</p>
         </div>
@@ -322,8 +326,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
             m.role === "user" ? (
               <div key={m.id} className="bubble-user">
                 <div className="mb-1 flex flex-wrap items-center justify-end gap-1.5">
-                  <span className="badge">{capabilityById(m.draft.capability).label}</span>
-                  <span className="badge">{m.draft.budget} USDC</span>
+                  {m.draft.picked && <span className="badge">{capabilityById(m.draft.capability).label}</span>}
+                  {m.draft.picked && m.draft.budget && <span className="badge">{m.draft.budget} USDC</span>}
                 </div>
                 {m.draft.text && <div className={`bubble-text whitespace-pre-wrap break-words ${/[{};]\s*$/m.test(m.draft.text) && m.draft.text.includes("\n") ? "is-code" : ""}`}>{m.draft.text}</div>}
                 {m.draft.files.length > 0 && (
@@ -384,7 +388,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
               <div className="ml-auto flex items-center gap-1.5">
                 <div className="relative">
                   <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={`${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
-                    <Icon name="dots" size={13} /> {validBudget ? budget : "—"} USDC · {tier.label.split(" ")[0]} <Icon name="chevron" size={12} />
+                    <Icon name="dots" size={13} /> {budgetPicked && validBudget ? `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
                   </button>
                   {pop.open === "budget" && (
                     <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
@@ -399,7 +403,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                       })}
                       <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
                         Custom
-                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value.trim())} aria-label="Custom USDC budget" />
+                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); }} aria-label="Custom USDC budget" />
                         USDC
                       </label>
                       <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
@@ -422,13 +426,13 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
           <div className="composer-tray">
             <div className="relative">
               <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
-                <Icon name={cap.icon} size={14} /> {cap.label}
+                <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Job type"}
               </button>
               {pop.open === "cap" && (
                 <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
                   <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Capability{capFilter ? ` · @${capFilter}` : ""}</div>
                   {caps.map((c) => (
-                    <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
+                    <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${capPicked && c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
                       <Icon name={c.icon} size={15} /> <span>{c.label}</span>
                     </button>
                   ))}
