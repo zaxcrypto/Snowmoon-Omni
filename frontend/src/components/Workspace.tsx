@@ -373,8 +373,16 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     await runChat(d);
   }
 
-  async function intakeContinue(draft: Draft, params: { target?: string; chain?: string; budget?: string }) {
+  async function intakeContinue(draft: Draft, answers: { target?: string; chain?: string; budget?: string }) {
     if (busy) return;
+    const prior: { target?: string; chain?: string; budget?: string } = {};
+    for (const line of draft.text.match(/\[intake answers\][^\n]*/g) ?? []) {
+      for (const part of line.replace("[intake answers]", "").split(" · ")) {
+        const hit = /^\s*(target|chain|budget):\s*(.+?)\s*$/.exec(part);
+        if (hit) prior[hit[1] as "target" | "chain" | "budget"] = hit[2]!.replace(/\s*USDC$/i, "");
+      }
+    }
+    const params = { ...prior, ...Object.fromEntries(Object.entries(answers).filter(([, v]) => v)) } as { target?: string; chain?: string; budget?: string };
     const bits = [params.target && `target: ${params.target}`, params.chain && `chain: ${params.chain}`, params.budget && `budget: ${params.budget} USDC`].filter(Boolean).join(" · ");
     const d: Draft = { ...draft, text: `${draft.text.replace(/\n*\[intake answers\][^\n]*/g, "")}
 
