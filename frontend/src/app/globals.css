@@ -609,3 +609,7 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 :root:not([data-theme="light"]) .send-btn { background: #fafafa; color: #18181b; }
 :root:not([data-theme="light"]) .send-btn:disabled { background: #3f3f46; color: #a1a1aa; }
 :root:not([data-theme="light"]) .has-thread .composer-wrap { background: transparent; }
+
+.addr-copy { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; width:22px; height:22px; border-radius:6px; border:none; background:transparent; color:var(--muted, #8a8a93); cursor:pointer; padding:0; }
+.addr-copy:hover { color:var(--ink, #e8e8ea); background:rgba(255,255,255,.06); }
+[data-theme="light"] .addr-copy:hover { color:var(--ink, #1a1a1d); background:rgba(0,0,0,.06); }

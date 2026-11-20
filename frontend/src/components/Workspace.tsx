@@ -200,8 +200,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   const [capFilter, setCapFilter] = useState("");
   const [budget, setBudget] = useState("");
   const [preset, setPreset] = useState<TimerPreset>("fast");
-  const [primaryInput, setPrimaryInput] = useState<string | null>(null);
-  const [backupInput, setBackupInput] = useState<string | null>(null);
+  const [copiedAddr, setCopiedAddr] = useState<string | null>(null);
+  const copyAddr = (addr: string) => {
+    void navigator.clipboard?.writeText(addr).then(() => {
+      setCopiedAddr(addr);
+      setTimeout(() => setCopiedAddr((c) => (c === addr ? null : c)), 1500);
+    });
+  };
   const [thread, setThread] = useState<Msg[]>(() => {
     const saved = loadChat<Msg>(profile.id, chatId);
     nextId = Math.max(nextId, ...saved.map((m) => m.id + 1));
@@ -233,8 +238,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   }));
 
   const cap = capabilityById(capability);
-  const primary = primaryInput ?? profile.primaryAgent ?? agent?.agents?.primary ?? "";
-  const backup = backupInput ?? profile.backupAgent ?? agent?.agents?.backup ?? "";
+  const primary = profile.primaryAgent ?? agent?.agents?.primary ?? "";
+  const backup = profile.backupAgent ?? agent?.agents?.backup ?? "";
   const budgetNum = Number(budget);
   const validBudget = Number.isFinite(budgetNum) && budgetNum > 0 && /^\d+(\.\d{1,6})?$/.test(budget);
   const tier = profile.tiers[profile.tierIndexForBudget(validBudget ? budgetNum : 0)];
@@ -536,19 +541,30 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             </div>
             <div className="relative">
               <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
-                <Icon name="gear" size={14} /> Select Worker Routing
+                <Icon name="gear" size={14} /> Worker Routing
               </button>
               {pop.open === "settings" && (
                 <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
-                  <label className="label" htmlFor="wr-primary">Primary worker</label>
-                  <input id="wr-primary" className="field mono !text-xs" value={primary} onChange={(e) => setPrimaryInput(e.target.value.trim())} />
-                  <label className="label mt-2.5" htmlFor="wr-backup">Backup worker</label>
-                  <input id="wr-backup" className="field mono !text-xs" value={backup} placeholder="empty = refund on failure" onChange={(e) => setBackupInput(e.target.value.trim())} />
-                  <p className="mt-2 text-[11px] text-muted-2">Defaults are the Railway Primary &amp; Backup wallets.</p>
-                  {(primaryInput !== null || backupInput !== null) && (
-                    <button className="btn btn-sm mt-2" onClick={() => { setPrimaryInput(null); setBackupInput(null); }}>Reset to defaults</button>
-                  )}
+                  <label className="label">Primary worker</label>
+                  <div className="field mono !text-xs flex items-center justify-between gap-2" title={primary}>
+                    <span className="truncate">{primary || "—"}</span>
+                    {primary && (
+                      <button type="button" className="addr-copy" onClick={() => copyAddr(primary)} aria-label="Copy primary worker address" title="Copy address">
+                        <Icon name={copiedAddr === primary ? "check" : "copy"} size={12} />
+                      </button>
+                    )}
+                  </div>
+                  <label className="label mt-2.5">Backup worker</label>
+                  <div className="field mono !text-xs flex items-center justify-between gap-2" title={backup || "empty = refund on failure"}>
+                    <span className="truncate">{backup || "empty = refund on failure"}</span>
+                    {backup && (
+                      <button type="button" className="addr-copy" onClick={() => copyAddr(backup)} aria-label="Copy backup worker address" title="Copy address">
+                        <Icon name={copiedAddr === backup ? "check" : "copy"} size={12} />
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-2 text-[11px] text-muted-2">Railway Primary &amp; Backup wallets · read-only</p>
                 </div>
               )}
             </div>
