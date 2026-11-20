@@ -376,7 +376,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   async function intakeContinue(draft: Draft, params: { target?: string; chain?: string; budget?: string }) {
     if (busy) return;
     const bits = [params.target && `target: ${params.target}`, params.chain && `chain: ${params.chain}`, params.budget && `budget: ${params.budget} USDC`].filter(Boolean).join(" · ");
-    const d: Draft = { ...draft, text: `${draft.text}
+    const d: Draft = { ...draft, text: `${draft.text.replace(/\n*\[intake answers\][^\n]*/g, "")}
 
 [intake answers] ${bits}`, picked: true };
     push({ role: "user", draft: d, mode: "chat" });

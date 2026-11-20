@@ -517,7 +517,8 @@ const chatHandler: express.RequestHandler = async (req, res) => {
     }
     if (result.intent === "ACTIONABLE_TASK" || result.intent === "INCOMPLETE") {
       const bundledTarget = typeof (body as { target?: unknown }).target === "string" ? (body as { target: string }).target : "";
-      const repoUrls = githubRepoUrlsIn(`${message}\n${bundledTarget}\n${result.fields?.target ?? ""}`);
+      const bundledRepos = githubRepoUrlsIn(bundledTarget);
+      const repoUrls = bundledRepos.length ? bundledRepos : githubRepoUrlsIn(`${message}\n${result.fields?.target ?? ""}`);
       if (repoUrls.length) {
         const unreachable = (await Promise.all(repoUrls.map((url) => githubReachable(url)))).find((result) => !result.ok);
         if (unreachable && !unreachable.ok) {
@@ -529,6 +530,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
           const { target: _dropped, ...otherFields } = result.fields ?? {};
           result.fields = { ...otherFields, ...(target ? { target } : {}) };
           result.invalidReason = unreachable.reason;
+          result.reply = "I can't start this audit yet: the repository isn't reachable, so no escrow will be locked and no funds move. Make the repo public, or attach the code with the + button, then continue.";
           delete result.task;
         }
       }
