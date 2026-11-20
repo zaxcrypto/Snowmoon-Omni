@@ -39,6 +39,7 @@ const reactiveEvents = parseAbi([
   "event CircuitBreakerDispatched(uint256 escalationsInWindow)",
   "event EscalationSuppressed(uint256 indexed taskId)",
 ]);
+const reactiveStatusAbi = parseAbi(["function agentStrikes(address agent) view returns (uint256)"]);
 
 export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
 const KINDS: LoopKind[] = ["failover", "autoRelease", "refund", "escalation"];
@@ -137,6 +138,17 @@ export class EscrowIndexer {
   agentStrikes() { return Object.fromEntries(this.strikes); }
   agentQuarantined() { return Object.fromEntries([...this.quarantined].map((a) => [a, true])); }
   circuitBreaker() { return { tripped: this.breakerTripped, paused: this.advancesPaused }; }
+
+  async readReactiveAgentStrikes(agent: Address): Promise<number | null> {
+    if (!this.cfg.reactive) return null;
+    const strikes = await this.lasna.readContract({
+      address: this.cfg.reactive,
+      abi: reactiveStatusAbi,
+      functionName: "agentStrikes",
+      args: [agent],
+    });
+    return Number(strikes);
+  }
 
   push(level: LineLevel, text: string) {
     this.lines.push({ seq: ++this.seq, ts: Date.now(), level, text });

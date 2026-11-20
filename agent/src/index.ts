@@ -8,6 +8,8 @@ import { privateKeyToAccount } from "viem/accounts";
 import express from "express";
 import {
   ChainClient,
+  escrowAbi,
+  floatPoolAbi,
   TIER_NAMES,
   TaskStatus,
   loadChainConfig,
@@ -22,7 +24,6 @@ import {
   buildChallenge, decodeB64, encodeB64, settleWithFacilitator, setTokenDomain, tokenMetadataAbi,
   verifyWithFacilitator, type PaymentPayload,
 } from "./x402.js";
-import { floatPoolAbi } from "./chainClient.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
@@ -74,8 +75,71 @@ const specialistAccount = specialistKey ? privateKeyToAccount((specialistKey.sta
 const specialistWallet = specialistAccount
   ? createWalletClient({ account: specialistAccount, chain: chain.chain, transport: http(NETWORK_PROFILE.baseRpcUrl) })
   : null;
+type OnchainStatusSnapshot = {
+  quarantined: Record<Role, boolean | null>;
+  strikes: Record<Role, number | null>;
+  circuitBreakerTripped: boolean | null;
+  advancesPaused: boolean | null;
+};
+const poolAddress = /^0x[0-9a-fA-F]{40}$/.test(process.env.FLOAT_POOL_ADDRESS ?? "")
+  ? process.env.FLOAT_POOL_ADDRESS as Address
+  : null;
+let onchainStatusSnapshot: OnchainStatusSnapshot = {
+  quarantined: { primary: null, backup: null },
+  strikes: { primary: null, backup: null },
+  circuitBreakerTripped: null,
+  advancesPaused: null,
+};
+let statusSnapshotRefreshInFlight = false;
 const fmt = (v: bigint | string | null) => (v == null ? "?" : formatUnits(BigInt(v), 6));
 const agentName = (role: Role) => `${role === "primary" ? "Primary" : "Backup"} Agent ${chain.addresses[role].slice(0, 6)}…${chain.addresses[role].slice(-4)}`;
+
+async function readStatusValue<T>(read: () => Promise<T>): Promise<T | null> {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
+}
+
+async function refreshOnchainStatusSnapshot(): Promise<void> {
+  if (statusSnapshotRefreshInFlight) return;
+  statusSnapshotRefreshInFlight = true;
+  try {
+    const [primaryQuarantined, backupQuarantined, circuitBreakerTripped, advancesPaused, primaryStrikes, backupStrikes] =
+      await Promise.all([
+        readStatusValue(() => chain.publicClient.readContract({
+          address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [chain.addresses.primary],
+        })),
+        readStatusValue(() => chain.publicClient.readContract({
+          address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [chain.addresses.backup],
+        })),
+        poolAddress
+          ? readStatusValue(() => chain.publicClient.readContract({
+            address: poolAddress, abi: floatPoolAbi, functionName: "circuitBreakerTripped",
+          }))
+          : Promise.resolve(null),
+        poolAddress
+          ? readStatusValue(() => chain.publicClient.readContract({
+            address: poolAddress, abi: floatPoolAbi, functionName: "paused",
+          }))
+          : Promise.resolve(null),
+        readStatusValue(() => indexer.readReactiveAgentStrikes(chain.addresses.primary)),
+        readStatusValue(() => indexer.readReactiveAgentStrikes(chain.addresses.backup)),
+      ]);
+    onchainStatusSnapshot = {
+      quarantined: { primary: primaryQuarantined, backup: backupQuarantined },
+      strikes: { primary: primaryStrikes, backup: backupStrikes },
+      circuitBreakerTripped,
+      advancesPaused,
+    };
+  } finally {
+    statusSnapshotRefreshInFlight = false;
+  }
+}
+
+void refreshOnchainStatusSnapshot();
+setInterval(() => void refreshOnchainStatusSnapshot(), 30_000);
 
 const log = (role: Role | "system", msg: string) =>
   console.log(`${new Date().toISOString()} [${role}] ${msg}`);
@@ -330,6 +394,14 @@ async function revivePrimary() {
 }
 
 function statusBody() {
+  const indexedStrikes = indexer.agentStrikes();
+  const indexedQuarantined = indexer.agentQuarantined();
+  const indexedCircuitBreaker = indexer.circuitBreaker();
+  const agentStrikes = { ...indexedStrikes };
+  for (const role of ["primary", "backup"] as const) {
+    const strikes = onchainStatusSnapshot.strikes[role];
+    if (strikes !== null) agentStrikes[chain.addresses[role].toLowerCase()] = strikes;
+  }
   return {
     primaryAlive: alive.primary,
     backupAlive: alive.backup,
@@ -340,10 +412,12 @@ function statusBody() {
     agents: chain.addresses,
     agentDetails: Object.fromEntries((["primary", "backup"] as const).map((role) => {
       const address = chain.addresses[role].toLowerCase();
+      const strikes = onchainStatusSnapshot.strikes[role] ?? indexedStrikes[address] ?? 0;
+      const quarantined = onchainStatusSnapshot.quarantined[role] ?? Boolean(indexedQuarantined[address]);
       return [role, {
         address: chain.addresses[role],
-        strikes: indexer.agentStrikes()[address] ?? 0,
-        quarantined: Boolean(indexer.agentQuarantined()[address]),
+        strikes,
+        quarantined,
       }];
     })),
     escrow: chain.escrow,
@@ -352,8 +426,11 @@ function statusBody() {
     networkId: chain.networkId,
     baseExplorer: NETWORK_PROFILE.baseExplorer,
     reactiveExplorer: NETWORK_PROFILE.reactiveExplorer,
-    agentStrikes: indexer.agentStrikes(),
-    circuitBreaker: indexer.circuitBreaker(),
+    agentStrikes,
+    circuitBreaker: {
+      tripped: onchainStatusSnapshot.circuitBreakerTripped ?? indexedCircuitBreaker.tripped,
+      paused: onchainStatusSnapshot.advancesPaused ?? indexedCircuitBreaker.paused,
+    },
     ai: router.describe(),
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     forceSpecialist,
