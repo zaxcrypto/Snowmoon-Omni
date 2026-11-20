@@ -308,10 +308,12 @@ export function useReport(uri: string, enabled: boolean) {
     queryKey: ["report", profile.id, uri],
     enabled: enabled && /^https?:\/\//.test(uri),
     staleTime: Infinity,
+    refetchInterval: (q) => (q.state.data?.locked ? 5_000 : false),
     retry: 1,
     queryFn: async () => {
       const [url, fragment] = uri.split("#");
       const res = await fetch(url!, { cache: "no-store" });
+      if (res.status === 403) return { markdown: "", verified: null as boolean | null, locked: true };
       if (!res.ok) throw new Error(`Report server responded ${res.status}`);
       const markdown = await res.text();
       const expected = /sha256=([0-9a-f]{64})/.exec(fragment ?? "")?.[1];
@@ -321,7 +323,38 @@ export function useReport(uri: string, enabled: boolean) {
         const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
         verified = hex === expected;
       }
-      return { markdown, verified };
+      return { markdown, verified, locked: false };
+    },
+  });
+}
+
+export interface ReportPreview {
+  taskId: string;
+  status: number | null;
+  unlocked: boolean;
+  sha256: string;
+  summary: string;
+  severity: { critical: number; high: number; medium: number; low: number };
+  findingCount: number;
+  firstFinding: { severity: string; title: string; snippet: string } | null;
+  lockedSections: string[];
+  words: number;
+  dispute: { client: string; reason: string; at: string } | null;
+}
+
+/** Teaser of a deliverable; the agent serves the full report only after on-chain settlement. */
+export function useReportPreview(uri: string, enabled: boolean) {
+  const { profile } = useNetwork();
+  return useQuery({
+    queryKey: ["preview", profile.id, uri],
+    enabled: enabled && /^https?:\/\//.test(uri),
+    refetchInterval: (q) => (q.state.data?.unlocked ? false : 6_000),
+    retry: 1,
+    queryFn: async (): Promise<ReportPreview | null> => {
+      const res = await fetch(`${uri.split("#")[0]}/preview`, { cache: "no-store" });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`Report server responded ${res.status}`);
+      return res.json();
     },
   });
 }

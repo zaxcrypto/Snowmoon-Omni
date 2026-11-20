@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import cors from "cors";
-import { createWalletClient, formatUnits, http, parseUnits, type Address, type Hex } from "viem";
+import { createWalletClient, formatUnits, http, parseUnits, verifyMessage, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import express from "express";
 import {
@@ -519,14 +519,97 @@ app.get("/proof/:taskId", (req, res) => {
   if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
   res.json({ ready: indexer.ready, ...indexer.proof(BigInt(req.params.taskId)) });
 });
+const SETTLED_STATUSES = new Set([4, 5]);
+const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);
+const disputePath = (id: string) => path.join(REPORT_DIR, `${id}.dispute.json`);
+const disputeMessage = (id: string, reason: string) => `SnowMoon Omni: reject delivery of task #${id}\nReason: ${reason || "none"}`;
+
+function reportSection(md: string, title: RegExp): string {
+  const out: string[] = [];
+  let on = false;
+  for (const line of md.split("\n")) {
+    if (/^##\s/.test(line)) {
+      if (on) break;
+      on = title.test(line);
+      continue;
+    }
+    if (on) out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
+/** Teaser shown before settlement: summary, severity counts and the first finding, never the remediation code. */
+function buildPreview(md: string) {
+  const severity = { critical: 0, high: 0, medium: 0, low: 0 };
+  const findings: { severity: string; title: string; index: number }[] = [];
+  for (const m of md.matchAll(/^###\s+\d+\.\s*\[(CRITICAL|HIGH|MEDIUM|LOW|INFO|GAS)\]\s*(.+)$/gim)) {
+    const level = m[1]!.toLowerCase();
+    if (level in severity) severity[level as keyof typeof severity]++;
+    findings.push({ severity: m[1]!.toUpperCase(), title: m[2]!.trim(), index: m.index! });
+  }
+  let firstFinding: { severity: string; title: string; snippet: string } | null = null;
+  const first = findings[0];
+  if (first) {
+    const body: string[] = [];
+    for (const line of md.slice(first.index).split("\n").slice(1)) {
+      if (/^#{2,3}\s/.test(line) || /^```/.test(line)) break;
+      body.push(line);
+    }
+    firstFinding = { severity: first.severity, title: first.title, snippet: body.join("\n").trim().slice(0, 600) };
+  }
+  const lockedSections = [...md.matchAll(/^##\s+(.+)$/gm)].map((m) => m[1]!.trim()).filter((h) => !/executive summary/i.test(h));
+  return { summary: reportSection(md, /executive summary/i).slice(0, 1200), severity, findingCount: findings.length, firstFinding, lockedSections, words: md.split(/\s+/).length };
+}
+
+async function taskStatus(id: string): Promise<number | null> {
+  try { return Number((await chain.getTask(BigInt(id))).status); } catch { return null; }
+}
+
+app.get("/reports/:taskId/preview", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  let markdown: string;
+  try { markdown = await readFile(reportPath(id), "utf8"); } catch { res.status(404).json({ error: "report not found" }); return; }
+  const status = await taskStatus(id);
+  const dispute = await readFile(disputePath(id), "utf8").then((t) => JSON.parse(t)).catch(() => null);
+  res.json({
+    taskId: id, status, unlocked: status !== null && SETTLED_STATUSES.has(status),
+    sha256: createHash("sha256").update(markdown).digest("hex"), dispute, ...buildPreview(markdown),
+  });
+});
+
 app.get("/reports/:taskId", async (req, res) => {
-  if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const status = await taskStatus(id);
+  if (status === null) { res.status(503).json({ error: "could not read the task status on-chain" }); return; }
+  if (!SETTLED_STATUSES.has(status)) {
+    res.status(403).json({ error: "locked", message: "Accept & Settle on-chain to unlock the full report", preview: `/reports/${id}/preview` });
+    return;
+  }
   try {
-    const markdown = await readFile(path.join(REPORT_DIR, `${req.params.taskId}.md`), "utf8");
-    res.type("text/markdown; charset=utf-8").send(markdown);
+    res.type("text/markdown; charset=utf-8").send(await readFile(reportPath(id), "utf8"));
   } catch {
     res.status(404).json({ error: "report not found" });
   }
+});
+
+app.post("/reports/:taskId/dispute", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const { signature, reason } = (req.body ?? {}) as { signature?: unknown; reason?: unknown };
+  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(signature)) { res.status(400).json({ error: "signature required" }); return; }
+  const task = await chain.getTask(BigInt(id)).catch(() => null);
+  if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
+  if (Number(task.status) !== 3) { res.status(409).json({ error: "only a delivered, unsettled task can be rejected" }); return; }
+  const text = typeof reason === "string" ? reason.trim().slice(0, 500) : "";
+  const valid = await verifyMessage({ address: task.client, message: disputeMessage(id, text), signature: signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
+  const record = { taskId: id, client: task.client, reason: text, signature, at: new Date().toISOString() };
+  await mkdir(REPORT_DIR, { recursive: true });
+  await writeFile(disputePath(id), JSON.stringify(record, null, 2));
+  indexer.push("warn", `Audit #${id} rejected by the client: signed dispute recorded (${task.client.slice(0, 6)}…${task.client.slice(-4)})`);
+  res.json(record);
 });
 
 async function main() {

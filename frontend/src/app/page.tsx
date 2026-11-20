@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentControl } from "@/components/AgentControl";
-import { AuditsLedger } from "@/components/AuditsLedger";
+import { AuditsLedger, LedgerFold } from "@/components/AuditsLedger";
 import { Header } from "@/components/Header";
 import { FloatView } from "@/components/FloatView";
 import { ProofLedgerView } from "@/components/ProofLedgerView";
@@ -55,6 +55,7 @@ export default function Page() {
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
             <Workspace key={`${profile.id}-${resetKey}`} onTaskCreated={openTask} onOpenTask={openTask} />
+            <LedgerFold key={`fold-${profile.id}`} onOpenLive={openTask} />
           </div>
           {view !== "new" && (
             <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">
