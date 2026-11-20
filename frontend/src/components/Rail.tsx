@@ -1,8 +1,7 @@
 "use client";
 
 import { Icon } from "./Icons";
-import { ThemeToggle } from "./ThemeToggle";
-import { REACTIVE_LABEL } from "@/lib/config";
+import { useNetwork } from "@/lib/network-provider";
 
 export type View = "new" | "ledger" | "workforce" | "float";
 
@@ -14,6 +13,7 @@ const ITEMS: { id: View; label: string; icon: string }[] = [
 ];
 
 export function Rail({ view, onSelect, count }: { view: View; onSelect: (v: View) => void; count?: number }) {
+  const { profile } = useNetwork();
   return (
     <nav className="rail" aria-label="Primary navigation">
       <div className="rail-logo" aria-hidden>
@@ -34,8 +34,7 @@ export function Rail({ view, onSelect, count }: { view: View; onSelect: (v: View
         </button>
       ))}
       <div className="rail-foot">
-        <div className="rail-label rail-net">{REACTIVE_LABEL}</div>
-        <ThemeToggle />
+        <div className="rail-label rail-net">{profile.reactiveLabel}</div>
       </div>
     </nav>
   );

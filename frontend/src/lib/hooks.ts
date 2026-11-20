@@ -1,26 +1,21 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Abi, type Address, type Hex } from "viem";
-import { useAccount, usePublicClient, useWriteContract } from "wagmi";
+import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
-import {
-  AGENT_URL,
-  BASE_SEPOLIA_ID,
-  ESCROW_ADDRESS,
-  REACTIVE_ADDRESS,
-  USDC_ADDRESS,
-} from "./config";
 import { errorMessage } from "./format";
+import { useNetwork } from "./network-provider";
 
 const MAX_TASKS = 12;
 
 /** Chain time in seconds, ticking every second and re-anchored to the latest selected Base profile block. */
 export function useChainNow(): number {
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { profile } = useNetwork();
+  const client = usePublicClient({ chainId: profile.baseChain.id });
   const { data: offset } = useQuery({
-    queryKey: ["chain-clock-offset"],
+    queryKey: ["chain-clock-offset", profile.id],
     enabled: !!client,
     refetchInterval: 20_000,
     queryFn: async () => {
@@ -40,18 +35,19 @@ export function useChainNow(): number {
 }
 
 export function useTasks() {
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { profile } = useNetwork();
+  const client = usePublicClient({ chainId: profile.baseChain.id });
   return useQuery({
-    queryKey: ["tasks", ESCROW_ADDRESS],
-    enabled: !!client && !!ESCROW_ADDRESS,
+    queryKey: ["tasks", profile.id, profile.escrowAddress],
+    enabled: !!client && !!profile.escrowAddress,
     refetchInterval: 3_000,
     queryFn: async (): Promise<{ count: number; tasks: Task[] }> => {
-      const count = await client!.readContract({ address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "taskCount" });
+      const count = await client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "taskCount" });
       const ids: bigint[] = [];
       for (let id = count; id >= 1n && ids.length < MAX_TASKS; id--) ids.push(id);
       const tasks = await Promise.all(
         ids.map((id) =>
-          client!.readContract({ address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "getTask", args: [id] }),
+          client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "getTask", args: [id] }),
         ),
       );
       return { count: Number(count), tasks: tasks as Task[] };
@@ -60,21 +56,22 @@ export function useTasks() {
 }
 
 export function useUsdc() {
+  const { profile } = useNetwork();
   const { address } = useAccount();
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const client = usePublicClient({ chainId: profile.baseChain.id });
   return useQuery({
-    queryKey: ["usdc", USDC_ADDRESS, address],
-    enabled: !!client && !!USDC_ADDRESS && !!address,
+    queryKey: ["usdc", profile.id, profile.usdcAddress, address],
+    enabled: !!client && !!profile.usdcAddress && !!address,
     refetchInterval: 5_000,
     queryFn: async () => {
       const [balance, allowance] = await Promise.all([
-        client!.readContract({ address: USDC_ADDRESS!, abi: usdcAbi, functionName: "balanceOf", args: [address!] }),
-        ESCROW_ADDRESS
+        client!.readContract({ address: profile.usdcAddress!, abi: usdcAbi, functionName: "balanceOf", args: [address!] }),
+        profile.escrowAddress
           ? client!.readContract({
-              address: USDC_ADDRESS!,
+              address: profile.usdcAddress!,
               abi: usdcAbi,
               functionName: "allowance",
-              args: [address!, ESCROW_ADDRESS],
+              args: [address!, profile.escrowAddress],
             })
           : 0n,
       ]);
@@ -107,15 +104,17 @@ export interface AgentStatus {
   forceSpecialist?: boolean;
   specialist?: Address | null;
   floatPool?: Address | null;
+  indexer?: { ready: boolean; baseBlock?: string; reactiveBlock?: string; error: string | null; reactiveError: string | null };
 }
 
 export function useAgentStatus() {
+  const { profile } = useNetwork();
   return useQuery({
-    queryKey: ["agent-status"],
+    queryKey: ["agent-status", profile.id],
     refetchInterval: 3_000,
     retry: false,
     queryFn: async (): Promise<AgentStatus> => {
-      const res = await fetch(`${AGENT_URL}/status`, { cache: "no-store" });
+      const res = await fetch(`${profile.agentUrl}/status`, { cache: "no-store" });
       if (!res.ok) throw new Error(`agent responded ${res.status}`);
       return res.json();
     },
@@ -123,6 +122,7 @@ export function useAgentStatus() {
 }
 
 export function useAgentControl() {
+  const { profile } = useNetwork();
   const qc = useQueryClient();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -131,28 +131,31 @@ export function useAgentControl() {
       setPending(true);
       setError("");
       try {
-        const res = await fetch(`${AGENT_URL}/${action}`, {
+        const res = await fetch(`${profile.agentUrl}/${action}`, {
           method: "POST",
           headers: body ? { "content-type": "application/json" } : undefined,
           body: body ? JSON.stringify(body) : undefined,
         });
         if (!res.ok) throw new Error(`agent responded ${res.status}`);
-        qc.setQueryData(["agent-status"], await res.json());
+        qc.setQueryData(["agent-status", profile.id], await res.json());
       } catch (e) {
         setError(`Agent unreachable: ${errorMessage(e)}`);
       } finally {
         setPending(false);
       }
     },
-    [qc],
+    [profile.agentUrl, profile.id, qc],
   );
   return { call, pending, error };
 }
 
 /** Sends a contract write, waits for the receipt and refreshes on-chain queries. */
 export function useTx() {
+  const { profile } = useNetwork();
   const { writeContractAsync } = useWriteContract();
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { chainId } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
+  const client = usePublicClient({ chainId: profile.baseChain.id });
   const qc = useQueryClient();
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -163,14 +166,15 @@ export function useTx() {
       setPending(label);
       setError("");
       try {
-        const hash = await writeContractAsync({ ...req, chainId: BASE_SEPOLIA_ID } as never);
+        if (chainId && chainId !== profile.baseChain.id) await switchChainAsync({ chainId: profile.baseChain.id });
+        const hash = await writeContractAsync({ ...req, chainId: profile.baseChain.id } as never);
         setLastHash(hash);
         const receipt = await client!.waitForTransactionReceipt({ hash });
         if (receipt.status !== "success") throw new Error("Transaction reverted");
         await Promise.all([
-          qc.invalidateQueries({ queryKey: ["tasks"] }),
-          qc.invalidateQueries({ queryKey: ["usdc"] }),
-          qc.invalidateQueries({ queryKey: ["proof"] }),
+          qc.invalidateQueries({ queryKey: ["tasks", profile.id] }),
+          qc.invalidateQueries({ queryKey: ["usdc", profile.id] }),
+          qc.invalidateQueries({ queryKey: ["proof", profile.id] }),
         ]);
         return hash;
       } catch (e) {
@@ -180,7 +184,7 @@ export function useTx() {
         setPending(null);
       }
     },
-    [writeContractAsync, client, qc],
+    [writeContractAsync, switchChainAsync, chainId, profile, client, qc],
   );
   return { send, pending, error, lastHash };
 }
@@ -227,12 +231,13 @@ export interface FloatData {
 }
 
 export function useFloat() {
+  const { profile } = useNetwork();
   return useQuery({
-    queryKey: ["float"],
+    queryKey: ["float", profile.id],
     refetchInterval: 5_000,
     retry: false,
     queryFn: async (): Promise<FloatData> => {
-      const res = await fetch(`${AGENT_URL}/float`, { cache: "no-store" });
+      const res = await fetch(`${profile.agentUrl}/float`, { cache: "no-store" });
       if (!res.ok) throw new Error(`agent responded ${res.status}`);
       return res.json();
     },
@@ -240,14 +245,15 @@ export function useFloat() {
 }
 
 /** Proof ledger rows come from the agent's indexer, which backfills from the escrow's deployment block. */
-export function useProof(task: Task, _chainNow?: number) {
+export function useProof(task: Task) {
+  const { profile } = useNetwork();
   const settled = task.status >= 4;
   return useQuery({
-    queryKey: ["proof", ESCROW_ADDRESS, task.id.toString()],
-    refetchInterval: (q) => (settled && q.state.data?.loops.every((l) => l.reactiveTx || !REACTIVE_ADDRESS) ? 30_000 : 4_000),
+    queryKey: ["proof", profile.id, profile.escrowAddress, task.id.toString()],
+    refetchInterval: (q) => (settled && q.state.data?.loops.every((l) => l.reactiveTx || !profile.reactiveAddress) ? 30_000 : 4_000),
     retry: 1,
     queryFn: async (): Promise<Proof> => {
-      const res = await fetch(`${AGENT_URL}/proof/${task.id}`, { cache: "no-store" });
+      const res = await fetch(`${profile.agentUrl}/proof/${task.id}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`agent responded ${res.status}`);
       return res.json();
     },
@@ -258,19 +264,23 @@ export interface TerminalLine { seq: number; ts: number; level: "info" | "ok" | 
 
 /** Polls the agent's live event stream, keeping the newest 300 lines. */
 export function useAgentLogs() {
+  const { profile } = useNetwork();
   const [lines, setLines] = useState<TerminalLine[]>([]);
   const [online, setOnline] = useState<boolean | null>(null);
-  const [cleared, setCleared] = useState(0);
+  const clearMarker = useRef({ network: profile.id, seq: 0 });
   useEffect(() => {
+    clearMarker.current = { network: profile.id, seq: 0 };
+    setLines([]);
+    setOnline(null);
     let after = 0;
     let stop = false;
     const poll = async () => {
       try {
-        const res = await fetch(`${AGENT_URL}/logs?after=${after}`, { cache: "no-store" });
+        const res = await fetch(`${profile.agentUrl}/logs?after=${after}`, { cache: "no-store" });
         if (!res.ok) throw new Error(String(res.status));
         const body = (await res.json()) as { lines: TerminalLine[]; lastSeq: number };
         if (body.lastSeq < after) after = 0; // agent restarted
-        if (!stop && body.lines.length) setLines((old) => [...old, ...body.lines.filter((l) => l.seq > cleared)].slice(-300));
+        if (!stop && body.lines.length) setLines((old) => [...old, ...body.lines.filter((l) => l.seq > clearMarker.current.seq)].slice(-300));
         after = body.lastSeq;
         if (!stop) setOnline(true);
       } catch {
@@ -280,14 +290,18 @@ export function useAgentLogs() {
     void poll();
     const t = setInterval(poll, 2_000);
     return () => { stop = true; clearInterval(t); };
-  }, [cleared]);
-  const clear = useCallback(() => { setLines((l) => { setCleared(l.at(-1)?.seq ?? 0); return []; }); }, []);
+  }, [profile.agentUrl, profile.id]);
+  const clear = useCallback(() => {
+    clearMarker.current = { network: profile.id, seq: lines.at(-1)?.seq ?? 0 };
+    setLines([]);
+  }, [lines, profile.id]);
   return { lines, online, clear };
 }
 
 export function useReport(uri: string, enabled: boolean) {
+  const { profile } = useNetwork();
   return useQuery({
-    queryKey: ["report", uri],
+    queryKey: ["report", profile.id, uri],
     enabled: enabled && /^https?:\/\//.test(uri),
     staleTime: Infinity,
     retry: 1,
@@ -310,13 +324,14 @@ export function useReport(uri: string, enabled: boolean) {
 
 /** Full review window of a task in seconds (0 until known), used to scale the review countdown bar. */
 export function useReviewDuration(task: Task): number {
-  const client = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { profile } = useNetwork();
+  const client = usePublicClient({ chainId: profile.baseChain.id });
   const { data } = useQuery({
-    queryKey: ["review-duration", ESCROW_ADDRESS, task.id.toString()],
-    enabled: !!client && !!ESCROW_ADDRESS && task.status === 3,
+    queryKey: ["review-duration", profile.id, profile.escrowAddress, task.id.toString()],
+    enabled: !!client && !!profile.escrowAddress && task.status === 3,
     staleTime: Infinity,
     queryFn: () =>
-      client!.readContract({ address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "reviewDurationOf", args: [task.id] }),
+      client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "reviewDurationOf", args: [task.id] }),
   });
   return data ? Number(data) : 0;
 }

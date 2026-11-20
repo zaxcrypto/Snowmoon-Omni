@@ -3,9 +3,9 @@
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { AGENT_URL, BACKUP_AGENT, BASE_LABEL, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT, REACTIVE_LABEL, REACTSCAN, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx, type Proof } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 import { Drawer, ReportBody, STATE, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
@@ -26,10 +26,11 @@ function Kv({ k, children }: { k: string; children: React.ReactNode }) {
 }
 
 function WorkforceOps({ task }: { task?: Task }) {
+  const { profile } = useNetwork();
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
   const force = useAgentControl();
-  const { isConnected, chainId } = useAccount();
+  const { isConnected } = useAccount();
   const tick = useTx();
   const reachable = !!data && !isError;
   const working = (role: string) => (data?.activeTasks ?? []).filter((j) => j.role === role).map((j) => j.taskId);
@@ -56,10 +57,10 @@ function WorkforceOps({ task }: { task?: Task }) {
     <section className="ops-card">
       <div className="ops-head">
         <span className="ops-title">Workforce</span>
-        <span className="text-[11px] text-muted-2">{reachable ? (data.ai?.engine === "near-ai" ? "NEAR AI" : "Local engine") : `unreachable · ${AGENT_URL.replace(/^https?:\/\//, "")}`}</span>
+        <span className="text-[11px] text-muted-2">{reachable ? (data.ai?.engine === "near-ai" ? "NEAR AI" : "Local engine") : `unreachable · ${profile.agentUrl.replace(/^https?:\/\//, "")}`}</span>
       </div>
-      {row("Primary agent", data?.agents?.primary ?? PRIMARY_AGENT, reachable ? data.primaryAlive : null)}
-      {row("Backup agent", data?.agents?.backup ?? BACKUP_AGENT, reachable ? data.backupAlive : null)}
+      {row("Primary agent", data?.agents?.primary ?? profile.primaryAgent, reachable ? data.primaryAlive : null)}
+      {row("Backup agent", data?.agents?.backup ?? profile.backupAgent, reachable ? data.backupAlive : null)}
       <Kv k="x402 specialist">
         <span className="ops-stack">
           <span className="mono text-ink-2">{data?.specialist ? shortAddr(data.specialist) : "not configured"}</span>
@@ -96,9 +97,9 @@ function WorkforceOps({ task }: { task?: Task }) {
         </button>
         <button
           className="ops-btn"
-          disabled={!ESCROW_ADDRESS || !isConnected || chainId !== BASE_SEPOLIA_ID || !!tick.pending}
+          disabled={!profile.escrowAddress || !isConnected || !!tick.pending}
           title="Emits HeartbeatTick so Reactive Network re-checks every timer immediately"
-          onClick={() => tick.send("tick", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "triggerTick" })}
+          onClick={() => tick.send("tick", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "triggerTick" })}
         >
           {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
         </button>
@@ -119,6 +120,7 @@ function TaskStatus({ task, failedOver }: { task: Task; failedOver: boolean }) {
 }
 
 function EscalationProofView({ proof }: { proof: Proof }) {
+  const { profile } = useNetwork();
   const e = proof.escalation!;
   const loop = proof.loops.find((l) => l.kind === "escalation");
   const usdc = (v?: string) => (v ? `${formatUsdc(BigInt(v))} USDC` : "");
@@ -126,27 +128,28 @@ function EscalationProofView({ proof }: { proof: Proof }) {
     <>
       <div className="ops-subhead"><span>Escalation · FloatPool · x402 specialist</span></div>
       <Kv k="Trigger"><span className="text-ink-2">{e.reason ?? "requested"}</span></Kv>
-      <Kv k="Origin"><span className="text-muted-2">EscalationRequested · {BASE_LABEL} </span><TxLink hash={e.requestTx ?? loop?.originTx} base={BASESCAN} /></Kv>
-      <Kv k="Reactive"><span className="text-muted-2">{REACTIVE_LABEL} dispatch </span><TxLink hash={loop?.reactiveTx} base={REACTSCAN} /></Kv>
+      <Kv k="Origin"><span className="text-muted-2">EscalationRequested · {profile.baseLabel} </span><TxLink hash={e.requestTx ?? loop?.originTx} base={profile.basescanUrl} /></Kv>
+      <Kv k="Reactive"><span className="text-muted-2">{profile.reactiveLabel} dispatch </span><TxLink hash={loop?.reactiveTx} base={profile.reactscanUrl} /></Kv>
       <Kv k="Advance">
         {e.declined ? <span className="text-neg">declined by pool </span> : <span className="text-ink-2">{usdc(e.principal)} {e.fee ? `(fee ${usdc(e.fee)}) ` : ""}</span>}
-        <TxLink hash={e.advanceTx ?? loop?.callbackTx} base={BASESCAN} />
+        <TxLink hash={e.advanceTx ?? loop?.callbackTx} base={profile.basescanUrl} />
       </Kv>
-      <Kv k="x402 hire"><span className="text-ink-2">{usdc(e.specialistAmount)} </span><TxLink hash={e.specialistTx} base={BASESCAN} /></Kv>
+      <Kv k="x402 hire"><span className="text-ink-2">{usdc(e.specialistAmount)} </span><TxLink hash={e.specialistTx} base={profile.basescanUrl} /></Kv>
       <Kv k="Waterfall">
         {e.repaid ? (
           <span className="text-ink-2">pool repaid {usdc(e.repaid)} first · worker net {usdc(e.agentNet)} </span>
         ) : (
           <span className="text-muted-2">pool is repaid first when the client settles </span>
         )}
-        {e.repayTx && <TxLink hash={e.repayTx} base={BASESCAN} />}
+        {e.repayTx && <TxLink hash={e.repayTx} base={profile.basescanUrl} />}
       </Kv>
     </>
   );
 }
 
 function Deliverable({ task }: { task: Task }) {
-  const { address, chainId } = useAccount();
+  const { profile } = useNetwork();
+  const { address } = useAccount();
   const now = useChainNow();
   const tx = useTx();
   const { data: agent } = useAgentStatus();
@@ -157,7 +160,7 @@ function Deliverable({ task }: { task: Task }) {
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const job = agent?.activeTasks?.find((j) => j.taskId === task.id.toString());
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
-  const tier = TIERS[task.tier] ?? TIERS[0];
+  const tier = profile.tiers[task.tier] ?? profile.tiers[0];
 
   return (
     <section className="ops-card">
@@ -188,9 +191,9 @@ function Deliverable({ task }: { task: Task }) {
         <div className="ops-actions">
           <button
             className="ops-btn"
-            disabled={!isClient || chainId !== BASE_SEPOLIA_ID || !!tx.pending}
+            disabled={!isClient || !!tx.pending}
             title={!isClient ? "Only the client who created this task can approve it" : undefined}
-            onClick={() => tx.send("approve", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
+            onClick={() => tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
           >
             {tx.pending ? "Paying…" : `Approve & Pay ${formatUsdc(task.budget)} USDC`}
           </button>
@@ -217,7 +220,7 @@ function Deliverable({ task }: { task: Task }) {
 
       <div className="ops-subhead"><span>3-Tx proof · Origin → Reactive → Callback</span></div>
       <ProofLedger proof={proof} loading={isLoading} />
-      {proof?.createdTx && <div className="ops-note">Escrow lock: <TxLink hash={proof.createdTx} base={BASESCAN} /></div>}
+      {proof?.createdTx && <div className="ops-note">Escrow lock: <TxLink hash={proof.createdTx} base={profile.basescanUrl} /></div>}
       {proof?.escalation && <EscalationProofView proof={proof} />}
       {modal.state && <Drawer task={task} mode={modal.state.mode} onClose={modal.close} />}
     </section>

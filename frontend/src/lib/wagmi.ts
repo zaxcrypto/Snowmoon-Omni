@@ -8,7 +8,7 @@ import {
 } from "@rainbow-me/rainbowkit/wallets";
 import { createConfig, fallback, http } from "wagmi";
 import { base, baseSepolia } from "viem/chains";
-import { BASE_CHAIN, BASE_RPC_URL, WALLETCONNECT_PROJECT_ID } from "./config";
+import { PROFILES, WALLETCONNECT_PROJECT_ID } from "./config";
 
 // Without a WalletConnect project id only the injected (browser extension) wallet is offered,
 // so the app works out of the box with zero API keys.
@@ -22,12 +22,11 @@ const connectors = connectorsForWallets([{ groupName: "Wallets", wallets }], {
 });
 
 export const wagmiConfig = createConfig({
-  chains: [BASE_CHAIN],
+  chains: [base, baseSepolia],
   connectors,
-  // Reads go through /api/rpc so the Alchemy key stays server-side; falls back to the public RPC.
   transports: {
-    [base.id]: fallback([http("/api/rpc"), http(BASE_RPC_URL)]),
-    [baseSepolia.id]: fallback([http("/api/rpc"), http(BASE_RPC_URL)]),
+    [base.id]: fallback([http("/api/rpc?network=mainnet"), http(PROFILES.mainnet.baseRpc)]),
+    [baseSepolia.id]: fallback([http("/api/rpc?network=testnet"), http(PROFILES.testnet.baseRpc)]),
   },
   // Plain eth_call per read, so the app also works against a local Anvil fork without Multicall3.
   batch: { multicall: false },

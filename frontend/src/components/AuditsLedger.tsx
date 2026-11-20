@@ -7,9 +7,9 @@ import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
-import { BASESCAN, BASE_LABEL, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, TIERS } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useChainNow, useProof, useReport, useTasks, useTx } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 
 export const STATE = ["Working", "Working", "Failed Over", "Submitted", "Settled", "Auto-Released", "Refunded"] as const;
@@ -36,6 +36,7 @@ export function ReportBody({ uri }: { uri: string }) {
 }
 
 function ProofBody({ task }: { task: Task }) {
+  const { profile } = useNetwork();
   const { data: proof, isLoading } = useProof(task);
   const now = useChainNow();
   return (
@@ -43,7 +44,7 @@ function ProofBody({ task }: { task: Task }) {
       <div className="grid gap-2.5 sm:grid-cols-2">
         {[
           { k: "Client", v: shortAddr(task.client) },
-          { k: "Budget", v: `${formatUsdc(task.budget)} USDC · ${(TIERS[task.tier] ?? TIERS[0]).label}` },
+          { k: "Budget", v: `${formatUsdc(task.budget)} USDC · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` },
           { k: "Primary agent", v: shortAddr(task.primaryAgent) },
           { k: "Backup agent", v: /^0x0+$/.test(task.backupAgent) ? "none" : shortAddr(task.backupAgent) },
         ].map((r) => (
@@ -56,7 +57,7 @@ function ProofBody({ task }: { task: Task }) {
       <Countdown task={task} now={now} />
       <ProofLedger proof={proof} loading={isLoading} />
       {proof?.settledTx && (
-        <div className="mt-2 text-xs text-muted">Settlement tx: <TxLink hash={proof.settledTx} base={BASESCAN} /></div>
+        <div className="mt-2 text-xs text-muted">Settlement tx: <TxLink hash={proof.settledTx} base={profile.basescanUrl} /></div>
       )}
       <details className="mt-4">
         <summary className="cursor-pointer text-xs font-semibold text-muted">Target code</summary>
@@ -95,13 +96,14 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
 }
 
 function Row({ task, open, onOpenLive }: { task: Task; open: (t: Task, m: DrawerMode) => void; onOpenLive?: (id: bigint) => void }) {
-  const { address, chainId } = useAccount();
+  const { profile } = useNetwork();
+  const { address } = useAccount();
   const tx = useTx();
   const { data: proof } = useProof(task);
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const worker = failedOver ? task.backupAgent : task.primaryAgent;
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
-  const tier = TIERS[task.tier] ?? TIERS[0];
+  const tier = profile.tiers[task.tier] ?? profile.tiers[0];
   const spec = describeSpec(task.targetCodeOrSpec);
   const title = spec.title;
 
@@ -135,9 +137,9 @@ function Row({ task, open, onOpenLive }: { task: Task; open: (t: Task, m: Drawer
           {task.status === 3 && (
             <button
               className="btn btn-sm btn-pos"
-              disabled={!isClient || chainId !== BASE_SEPOLIA_ID || !!tx.pending}
+              disabled={!isClient || !!tx.pending}
               title={!isClient ? "Only the client who created this audit can approve it" : undefined}
-              onClick={() => tx.send("approve", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
+              onClick={() => tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
             >
               {tx.pending ? "Paying…" : "Approve & Pay"}
             </button>
@@ -158,6 +160,7 @@ export function useDrawer() {
 }
 
 export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void } = {}) {
+  const { profile } = useNetwork();
   const { data, isLoading, error } = useTasks();
   const drawer = useDrawer();
   const active = drawer.state && data?.tasks.find((t) => t.id === drawer.state!.id);
@@ -166,7 +169,7 @@ export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void
     <section className="card !px-0 !pb-2">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-6">
         <h2 className="card-title">Tasks &amp; Escrow Ledger</h2>
-        <span className="text-xs text-muted-2">{data ? `${data.count} task${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${BASE_LABEL}…`}</span>
+        <span className="text-xs text-muted-2">{data ? `${data.count} task${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${profile.baseLabel}…`}</span>
       </div>
       <div className="table-wrap">
         <table className="ledger">
@@ -174,14 +177,14 @@ export function AuditsLedger({ onOpenLive }: { onOpenLive?: (id: bigint) => void
             <tr><th>Task</th><th>Active worker</th><th>Amount</th><th>State</th><th className="!text-right">Action</th></tr>
           </thead>
           <tbody>
-            {!ESCROW_ADDRESS ? (
-              <tr><td colSpan={5} className="empty-row">Set NEXT_PUBLIC_ESCROW_ADDRESS to load tasks.</td></tr>
+            {!profile.escrowAddress ? (
+              <tr><td colSpan={5} className="empty-row">Escrow address is not configured for this profile.</td></tr>
             ) : error ? (
               <tr><td colSpan={5} className="empty-row !text-neg">Could not read the escrow: {(error as Error).message.split("\n")[0]}</td></tr>
             ) : isLoading ? (
               <tr><td colSpan={5} className="empty-row">Loading tasks…</td></tr>
             ) : !data?.tasks.length ? (
-              <tr><td colSpan={5} className="empty-row">No tasks yet. {IS_MAINNET ? "Fund your wallet with USDC" : "Mint Test USDC"} and create the first one from New Task.</td></tr>
+              <tr><td colSpan={5} className="empty-row">No tasks yet. {profile.canMint ? "Mint Test USDC" : "Fund your wallet with USDC"} and create the first one from New Task.</td></tr>
             ) : (
               data.tasks.map((t) => <Row key={t.id.toString()} task={t} open={drawer.open} onOpenLive={onOpenLive} />)
             )}

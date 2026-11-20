@@ -5,26 +5,18 @@ import { isAddress, parseUnits, zeroAddress, type Address } from "viem";
 import { useAccount } from "wagmi";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
-  BACKUP_AGENT,
-  BASE_LABEL,
-  BASE_SEPOLIA_ID,
-  BUDGET_PRESETS,
-  ESCROW_ADDRESS,
-  PRIMARY_AGENT,
   SAMPLE_CONTRACT,
-  TIERS,
-  IS_MAINNET,
   TIMER_PRESETS,
-  USDC_ADDRESS,
   USDC_DECIMALS,
-  tierIndexForBudget,
   type TimerPreset,
 } from "@/lib/config";
 import { formatUsdc } from "@/lib/format";
 import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 export function CreateAuditPanel() {
-  const { isConnected, chainId } = useAccount();
+  const { profile } = useNetwork();
+  const { isConnected } = useAccount();
   const { data: usdc } = useUsdc();
   const { data: agent } = useAgentStatus();
   const tx = useTx();
@@ -32,27 +24,25 @@ export function CreateAuditPanel() {
   const [code, setCode] = useState(SAMPLE_CONTRACT);
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
-  const [budget, setBudget] = useState(String(BUDGET_PRESETS[2]));
+  const [budget, setBudget] = useState(String(profile.budgetPresets[2]));
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [created, setCreated] = useState(false);
 
   // Env values first, then whatever the running worker reports, until the user types.
-  const primary = primaryInput ?? PRIMARY_AGENT ?? agent?.agents?.primary ?? "";
-  const backup = backupInput ?? BACKUP_AGENT ?? agent?.agents?.backup ?? "";
+  const primary = primaryInput ?? profile.primaryAgent ?? agent?.agents?.primary ?? "";
+  const backup = backupInput ?? profile.backupAgent ?? agent?.agents?.backup ?? "";
 
   const budgetNum = Number(budget);
   const validBudget = Number.isFinite(budgetNum) && budgetNum > 0 && /^\d+(\.\d{1,6})?$/.test(budget);
   const amount = validBudget ? parseUnits(budget, USDC_DECIMALS) : 0n;
-  const tier = TIERS[tierIndexForBudget(validBudget ? budgetNum : 0)];
+  const tier = profile.tiers[profile.tierIndexForBudget(validBudget ? budgetNum : 0)];
   const timers = TIMER_PRESETS[preset];
 
-  const problem = !ESCROW_ADDRESS || !USDC_ADDRESS
+  const problem = !profile.escrowAddress || !profile.usdcAddress
     ? "Contract addresses are not configured (see frontend/.env.example)."
     : !isConnected
       ? "Connect a wallet to create an audit."
-      : chainId !== BASE_SEPOLIA_ID
-        ? `Switch your wallet to ${BASE_LABEL}.`
-        : !code.trim()
+      : !code.trim()
           ? "Paste the Solidity code to audit."
           : !isAddress(primary)
             ? "Primary agent address is invalid."
@@ -63,7 +53,7 @@ export function CreateAuditPanel() {
                 : !validBudget
                   ? "Enter a USDC budget."
                   : usdc && usdc.balance < amount
-                    ? `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${IS_MAINNET ? "" : " Mint Test USDC first."}`
+                    ? `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${profile.canMint ? " Mint Test USDC first." : ""}`
                     : "";
 
   const needsApproval = !!usdc && usdc.allowance < amount;
@@ -72,12 +62,12 @@ export function CreateAuditPanel() {
     setCreated(false);
     if (needsApproval) {
       const ok = await tx.send("Approving USDC…", {
-        address: USDC_ADDRESS!, abi: usdcAbi, functionName: "approve", args: [ESCROW_ADDRESS!, amount],
+        address: profile.usdcAddress!, abi: usdcAbi, functionName: "approve", args: [profile.escrowAddress!, amount],
       });
       if (!ok) return;
     }
     const hash = await tx.send("Locking USDC…", {
-      address: ESCROW_ADDRESS!,
+      address: profile.escrowAddress!,
       abi: escrowAbi,
       functionName: "createTask",
       args: [
@@ -132,7 +122,7 @@ export function CreateAuditPanel() {
         <div>
           <span className="label">USDC budget</span>
           <div className="flex flex-wrap items-center gap-2">
-            {BUDGET_PRESETS.map((b) => (
+            {profile.budgetPresets.map((b) => (
               <button key={b} type="button" className={`pill ${budget === String(b) ? "pill-on" : ""}`} onClick={() => setBudget(String(b))}>
                 {b} USDC
               </button>
@@ -146,7 +136,7 @@ export function CreateAuditPanel() {
             />
           </div>
           <p className="mt-2 text-xs text-muted-2">
-            {TIERS.map((t) => `${t.label} ${t.range}`).join(" · ")}
+            {profile.tiers.map((t) => `${t.label} ${t.range}`).join(" · ")}
           </p>
         </div>
         <div>

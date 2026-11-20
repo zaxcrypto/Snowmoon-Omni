@@ -3,10 +3,13 @@
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useAccount, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
-import { BASE_LABEL, BASE_SEPOLIA_ID, IS_MAINNET, MINT_AMOUNT, USDC_ADDRESS } from "@/lib/config";
+import { MINT_AMOUNT } from "@/lib/config";
 import { formatUsdc } from "@/lib/format";
 import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
 import { Icon } from "./Icons";
+import { NetworkToggle } from "./NetworkToggle";
+import { ThemeToggle } from "./ThemeToggle";
+import { useNetwork } from "@/lib/network-provider";
 
 function Wordmark() {
   // SnowMoon wordmark, ported from the reference repo.
@@ -37,7 +40,8 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
   const { switchChain, isPending: switching } = useSwitchChain();
   const { data: usdc } = useUsdc();
   const tx = useTx();
-  const wrongChain = isConnected && chainId !== BASE_SEPOLIA_ID;
+  const { profile } = useNetwork();
+  const wrongChain = isConnected && chainId !== profile.baseChain.id;
 
   return (
     <header className="topbar">
@@ -47,28 +51,30 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
           <span className="badge badge-accent">OMNI</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="badge hidden md:inline-flex">{BASE_LABEL}</span>
+          <span className="badge hidden md:inline-flex">{profile.baseLabel}</span>
           {isConnected && !wrongChain && (
             <span className="badge mono !text-xs !text-ink" title="USDC balance">
               USDC · {formatUsdc(usdc?.balance)}
             </span>
           )}
           {wrongChain ? (
-            <button className="btn btn-sm btn-neg" disabled={switching} onClick={() => switchChain({ chainId: BASE_SEPOLIA_ID })}>
-              {switching ? "Switching…" : `Switch to ${BASE_LABEL.split(" · ")[0]}`}
+            <button className="btn btn-sm btn-neg" disabled={switching} onClick={() => switchChain({ chainId: profile.baseChain.id })}>
+              {switching ? "Switching…" : `Switch to ${profile.baseLabel.split(" · ")[0]}`}
             </button>
-          ) : !IS_MAINNET ? (
+          ) : profile.canMint ? (
             <button
               className="btn btn-sm"
-              disabled={!isConnected || !USDC_ADDRESS || !!tx.pending}
-              title={!USDC_ADDRESS ? "Set NEXT_PUBLIC_USDC_ADDRESS" : !isConnected ? "Connect a wallet first" : undefined}
+              disabled={!isConnected || !profile.usdcAddress || !!tx.pending}
+              title={!profile.usdcAddress ? "Test USDC address is not configured" : !isConnected ? "Connect a wallet first" : undefined}
               onClick={() =>
-                tx.send("mint", { address: USDC_ADDRESS!, abi: usdcAbi, functionName: "mint", args: [address!, MINT_AMOUNT] })
+                tx.send("mint", { address: profile.usdcAddress!, abi: usdcAbi, functionName: "mint", args: [address!, MINT_AMOUNT] })
               }
             >
               {tx.pending ? "Minting…" : "Mint 1,000 Test USDC"}
             </button>
           ) : null}
+          <NetworkToggle />
+          <ThemeToggle />
           <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
           <button className={`term-toggle ${terminalOpen ? "on" : ""}`} aria-pressed={terminalOpen} onClick={onToggleTerminal} title="Toggle the live agent terminal">
             <Icon name="terminal" size={15} /> Terminal

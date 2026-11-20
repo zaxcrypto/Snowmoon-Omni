@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { AGENT_URL } from "@/lib/config";
 import { useAgentLogs, type TerminalLine } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 const LEVEL_COLOR: Record<TerminalLine["level"], string> = {
   info: "var(--text-2)",
@@ -15,6 +15,7 @@ const LEVEL_COLOR: Record<TerminalLine["level"], string> = {
 const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour12: false });
 
 export function Terminal() {
+  const { profile } = useNetwork();
   const { lines, online, clear } = useAgentLogs();
   const feed = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -55,7 +56,7 @@ export function Terminal() {
           <span className="terminal-cursor" />
         </div>
         {online === false && (
-          <div className="mt-2 text-muted">Cannot reach the agent at {AGENT_URL}. Events resume when it is back.</div>
+          <div className="mt-2 text-muted">Cannot reach the agent at {profile.agentUrl}. Events resume when it is back.</div>
         )}
         {online && !lines.length && (
           <div className="mt-2 text-muted">Waiting for events. Create an audit to start the stream.</div>

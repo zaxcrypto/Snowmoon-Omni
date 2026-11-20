@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AgentControl } from "@/components/AgentControl";
 import { AuditsLedger } from "@/components/AuditsLedger";
 import { Header } from "@/components/Header";
@@ -11,6 +12,7 @@ import { ReactiveStatus } from "@/components/ReactiveStatus";
 import { TerminalDrawer } from "@/components/TerminalDrawer";
 import { Workspace } from "@/components/Workspace";
 import { useTasks } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 const TITLES: Record<Exclude<View, "new">, { title: string; sub: string }> = {
   ledger: { title: "Tasks & Escrow Ledger", sub: "Every on-chain task: active worker, failover, USDC, state, deliverable and 3-Tx proof." },
@@ -24,8 +26,19 @@ export default function Page() {
   const [wide, setWide] = useState(false);
   const [focusId, setFocusId] = useState<bigint | null>(null);
   const [resetKey, setResetKey] = useState(0);
+  const { profile } = useNetwork();
+  const queryClient = useQueryClient();
   const { data } = useTasks();
   const openTask = (id: bigint) => { setFocusId(id); setDrawer(true); };
+
+  useEffect(() => {
+    setView("new");
+    setDrawer(false);
+    setWide(false);
+    setFocusId(null);
+    setResetKey((key) => key + 1);
+    queryClient.clear();
+  }, [profile.id, queryClient]);
 
   return (
     <div className={`shell ${drawer ? "with-drawer" : ""} ${drawer && wide ? "drawer-wide" : ""}`}>
@@ -41,18 +54,18 @@ export default function Page() {
         <Header terminalOpen={drawer} onToggleTerminal={() => setDrawer((d) => !d)} />
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
-            <Workspace key={resetKey} onTaskCreated={openTask} onOpenTask={openTask} />
+            <Workspace key={`${profile.id}-${resetKey}`} onTaskCreated={openTask} onOpenTask={openTask} />
           </div>
           {view !== "new" && (
-            <div className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">
+            <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">
               <div className="mb-5">
                 <h1 className="text-[24px] font-semibold tracking-tight text-ink">{TITLES[view].title}</h1>
                 <p className="mt-1 text-muted">{TITLES[view].sub}</p>
               </div>
               {view === "ledger" && (
                 <div className="space-y-5">
-                  <AuditsLedger onOpenLive={openTask} />
-                  <ProofLedgerView />
+                  <AuditsLedger key={profile.id} onOpenLive={openTask} />
+                  <ProofLedgerView key={profile.id} />
                 </div>
               )}
               {view === "float" && <FloatView />}
@@ -66,7 +79,7 @@ export default function Page() {
           )}
         </main>
       </div>
-      <TerminalDrawer open={drawer} wide={wide} onClose={() => setDrawer(false)} onToggleWide={() => setWide((w) => !w)} focusId={focusId} onFocus={setFocusId} />
+      <TerminalDrawer key={profile.id} open={drawer} wide={wide} onClose={() => setDrawer(false)} onToggleWide={() => setWide((w) => !w)} focusId={focusId} onFocus={setFocusId} />
     </div>
   );
 }

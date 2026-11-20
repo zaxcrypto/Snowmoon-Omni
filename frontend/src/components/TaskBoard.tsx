@@ -6,9 +6,10 @@ import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
 import type { Hex } from "viem";
 import { escrowAbi, type Task } from "@/lib/abi";
-import { BASESCAN, BASE_LABEL, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, REACTIVE_ADDRESS, REACTIVE_LABEL, REACTSCAN, STATUS_LABEL, TIERS } from "@/lib/config";
+import { STATUS_LABEL } from "@/lib/config";
 import { formatDuration, formatUsdc, shortAddr, shortHash } from "@/lib/format";
 import { useChainNow, useProof, useReviewDuration, useReport, useTasks, useTx, type Proof } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 const STATUS_BADGE = ["badge-accent", "badge-pos", "badge-amber", "badge-amber", "badge-pos", "badge-pos", "badge-neg"];
 
@@ -65,6 +66,7 @@ export function Countdown({ task, now }: { task: Task; now: number }) {
 }
 
 export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolean }) {
+  const { profile } = useNetwork();
   const reactiveTxs = proof?.loops.map((loop) => loop.reactiveTx).filter((hash): hash is Hex => !!hash) ?? [];
   const callbackTxs = proof?.loops.map((loop) => loop.callbackTx).filter((hash): hash is Hex => !!hash) ?? [];
   if (proof?.escalation?.advanceTx) callbackTxs.push(proof.escalation.advanceTx);
@@ -72,7 +74,7 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
     <div className="flow mt-4 overflow-x-auto px-4 py-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-ink">Five-Act Proof Ledger</span>
-        <span className="text-[11px] text-muted-2">{BASE_LABEL} → {REACTIVE_LABEL} → {BASE_LABEL}</span>
+        <span className="text-[11px] text-muted-2">{profile.baseLabel} → {profile.reactiveLabel} → {profile.baseLabel}</span>
       </div>
       <table className="w-full min-w-[520px] text-left text-xs">
         <thead className="text-muted-2">
@@ -86,23 +88,23 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
         </thead>
         <tbody>
           <tr className="border-t border-line">
-            <td className="py-2 pr-3"><TxLink hash={proof?.createdTx} base={BASESCAN} /></td>
+            <td className="py-2 pr-3"><TxLink hash={proof?.createdTx} base={profile.basescanUrl} /></td>
             <td className="py-2 pr-3">
-              {reactiveTxs.length ? <div className="flex flex-col items-start gap-1">{reactiveTxs.map((hash) => <TxLink key={hash} hash={hash} base={REACTSCAN} />)}</div> : REACTIVE_ADDRESS ? <a className="text-muted underline underline-offset-4" href={`${REACTSCAN}/address/${REACTIVE_ADDRESS}`} target="_blank" rel="noreferrer">view contract</a> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
+              {reactiveTxs.length ? <div className="flex flex-col items-start gap-1">{reactiveTxs.map((hash) => <TxLink key={hash} hash={hash} base={profile.reactscanUrl} />)}</div> : profile.reactiveAddress ? <a className="text-muted underline underline-offset-4" href={`${profile.reactscanUrl}/address/${profile.reactiveAddress}`} target="_blank" rel="noreferrer">view contract</a> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
             </td>
             <td className="py-2 pr-3">
-              {callbackTxs.length ? <div className="flex flex-col items-start gap-1">{callbackTxs.map((hash) => <TxLink key={hash} hash={hash} base={BASESCAN} />)}</div> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
+              {callbackTxs.length ? <div className="flex flex-col items-start gap-1">{callbackTxs.map((hash) => <TxLink key={hash} hash={hash} base={profile.basescanUrl} />)}</div> : <span className="text-muted-2">{loading ? "Loading…" : "Pending"}</span>}
             </td>
-            <td className="py-2 pr-3"><TxLink hash={proof?.escalation?.specialistTx} base={BASESCAN} /></td>
-            <td className="py-2"><TxLink hash={proof?.escalation?.repayTx ?? proof?.settledTx} base={BASESCAN} /></td>
+            <td className="py-2 pr-3"><TxLink hash={proof?.escalation?.specialistTx} base={profile.basescanUrl} /></td>
+            <td className="py-2"><TxLink hash={proof?.escalation?.repayTx ?? proof?.settledTx} base={profile.basescanUrl} /></td>
           </tr>
         </tbody>
       </table>
       {proof && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-2 text-[11px] text-muted">
-          <span>Created: <TxLink hash={proof.createdTx} base={BASESCAN} /></span>
+          <span>Created: <TxLink hash={proof.createdTx} base={profile.basescanUrl} /></span>
           <span className="num">Heartbeats: {proof.heartbeats}</span>
-          {proof.submittedTx && <span>Submitted: <TxLink hash={proof.submittedTx} base={BASESCAN} /></span>}
+          {proof.submittedTx && <span>Submitted: <TxLink hash={proof.submittedTx} base={profile.basescanUrl} /></span>}
           {proof.reactiveLookupFailed && <span className="text-muted-2">Reactive RPC lookup failed; use the contract link.</span>}
         </div>
       )}
@@ -141,7 +143,8 @@ export function Report({ uri }: { uri: string }) {
 }
 
 function TaskCard({ task, now }: { task: Task; now: number }) {
-  const { address, chainId } = useAccount();
+  const { profile } = useNetwork();
+  const { address } = useAccount();
   const tx = useTx();
   const { data: proof, isLoading } = useProof(task);
   const [showCode, setShowCode] = useState(false);
@@ -149,7 +152,7 @@ function TaskCard({ task, now }: { task: Task; now: number }) {
   const reassigned = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const activeAgent = reassigned ? task.backupAgent : task.primaryAgent;
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
-  const tier = TIERS[task.tier] ?? TIERS[0];
+  const tier = profile.tiers[task.tier] ?? profile.tiers[0];
 
   return (
     <article className="card">
@@ -195,9 +198,9 @@ function TaskCard({ task, now }: { task: Task; now: number }) {
         {task.status === 3 && (
           <button
             className="btn btn-pos"
-            disabled={!isClient || chainId !== BASE_SEPOLIA_ID || !!tx.pending}
+            disabled={!isClient || !!tx.pending}
             title={!isClient ? "Only the client who created this audit can approve it" : undefined}
-            onClick={() => tx.send("approve", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
+            onClick={() => tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] })}
           >
             {tx.pending ? "Paying…" : `Approve & Pay ${formatUsdc(task.budget)} USDC`}
           </button>
@@ -228,9 +231,10 @@ function TaskCard({ task, now }: { task: Task; now: number }) {
 }
 
 export function TaskBoard() {
+  const { profile } = useNetwork();
   const { data, isLoading, error } = useTasks();
   const now = useChainNow();
-  const { isConnected, chainId } = useAccount();
+  const { isConnected } = useAccount();
   const tick = useTx();
 
   return (
@@ -238,29 +242,29 @@ export function TaskBoard() {
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
           <h2 className="text-base font-semibold text-ink">Live Task Board</h2>
-          <p className="text-xs text-muted-2">{data ? `${data.count} audit${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${BASE_LABEL}…`}</p>
+          <p className="text-xs text-muted-2">{data ? `${data.count} audit${data.count === 1 ? "" : "s"} on-chain · refreshes every 3s` : `Reading ${profile.baseLabel}…`}</p>
         </div>
         <div className="flex items-center gap-2.5">
           {tick.error && <span className="text-xs text-neg">{tick.error}</span>}
           <button
             className="btn btn-sm"
-            disabled={!ESCROW_ADDRESS || !isConnected || chainId !== BASE_SEPOLIA_ID || !!tick.pending}
+            disabled={!profile.escrowAddress || !isConnected || !!tick.pending}
             title="Emits HeartbeatTick so Reactive Network re-checks every timer immediately"
-            onClick={() => tick.send("tick", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "triggerTick" })}
+            onClick={() => tick.send("tick", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "triggerTick" })}
           >
             {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
           </button>
         </div>
       </div>
 
-      {!ESCROW_ADDRESS ? (
-        <div className="card text-sm text-muted">Set <span className="mono">NEXT_PUBLIC_ESCROW_ADDRESS</span> to load audits.</div>
+      {!profile.escrowAddress ? (
+        <div className="card text-sm text-muted">Escrow address is not configured for this profile.</div>
       ) : error ? (
         <div className="card text-sm text-neg">Could not read the escrow: {(error as Error).message.split("\n")[0]}</div>
       ) : isLoading ? (
         <div className="card text-sm text-muted">Loading audits…</div>
       ) : !data?.tasks.length ? (
-        <div className="card text-sm text-muted">No audits yet. {IS_MAINNET ? "Fund your wallet with USDC" : "Mint Test USDC"} and create the first one.</div>
+        <div className="card text-sm text-muted">No audits yet. {profile.canMint ? "Mint Test USDC" : "Fund your wallet with USDC"} and create the first one.</div>
       ) : (
         <div className="space-y-4">
           {data.tasks.map((t) => <TaskCard key={t.id.toString()} task={t} now={now} />)}

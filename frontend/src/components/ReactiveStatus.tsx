@@ -1,34 +1,43 @@
 "use client";
 
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { createPublicClient, formatEther, http } from "viem";
+import { createPublicClient, defineChain, formatEther, http } from "viem";
 import { usePublicClient } from "wagmi";
-import { BASE_LABEL, BASESCAN, BASE_SEPOLIA_ID, ESCROW_ADDRESS, IS_MAINNET, REACTIVE_ADDRESS, REACTIVE_LABEL, REACTIVE_RPC_URL, REACTSCAN } from "@/lib/config";
 import { shortAddr } from "@/lib/format";
 import { useAgentStatus } from "@/lib/hooks";
-
-const reactiveClient = createPublicClient({ transport: http(REACTIVE_RPC_URL) });
+import { useNetwork } from "@/lib/network-provider";
 
 export function ReactiveStatus() {
-  const base = usePublicClient({ chainId: BASE_SEPOLIA_ID });
+  const { profile } = useNetwork();
+  const base = usePublicClient({ chainId: profile.baseChain.id });
+  const reactiveClient = useMemo(() => createPublicClient({
+    chain: defineChain({
+      id: profile.reactiveChainId,
+      name: profile.reactiveLabel,
+      nativeCurrency: { name: "REACT", symbol: profile.canMint ? "lREACT" : "REACT", decimals: 18 },
+      rpcUrls: { default: { http: [profile.reactiveRpc] } },
+    }),
+    transport: http(profile.reactiveRpc),
+  }), [profile]);
   const { data: agent } = useAgentStatus();
   const { data } = useQuery({
-    queryKey: ["reserves", ESCROW_ADDRESS, REACTIVE_ADDRESS, agent?.agents?.primary],
+    queryKey: ["reserves", profile.id, profile.escrowAddress, profile.reactiveAddress, agent?.agents?.primary],
     refetchInterval: 15_000,
     enabled: !!base,
     queryFn: async () => ({
-      escrow: ESCROW_ADDRESS ? await base!.getBalance({ address: ESCROW_ADDRESS }) : null,
-      reactive: REACTIVE_ADDRESS ? await reactiveClient.getBalance({ address: REACTIVE_ADDRESS }).catch(() => null) : null,
+      escrow: profile.escrowAddress ? await base!.getBalance({ address: profile.escrowAddress }) : null,
+      reactive: profile.reactiveAddress ? await reactiveClient.getBalance({ address: profile.reactiveAddress }).catch(() => null) : null,
       primary: agent?.agents?.primary ? await base!.getBalance({ address: agent.agents.primary }) : null,
       backup: agent?.agents?.backup ? await base!.getBalance({ address: agent.agents.backup }) : null,
     }),
   });
-  const idx = (agent as { indexer?: { ready: boolean; baseBlock: string; reactiveBlock: string; reactiveError: string | null } } | undefined)?.indexer;
+  const idx = agent?.indexer;
   const rows = [
-    { k: `Escrow · ${BASE_LABEL}`, v: ESCROW_ADDRESS, href: ESCROW_ADDRESS && `${BASESCAN}/address/${ESCROW_ADDRESS}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
-    { k: `Primary worker · ${BASE_LABEL}`, v: agent?.agents?.primary, href: agent?.agents?.primary && `${BASESCAN}/address/${agent.agents.primary}`, extra: data?.primary != null ? `${Number(formatEther(data.primary)).toFixed(4)} ETH for heartbeats & submissions` : "" },
-    { k: `Backup worker · ${BASE_LABEL}`, v: agent?.agents?.backup, href: agent?.agents?.backup && `${BASESCAN}/address/${agent.agents.backup}`, extra: data?.backup != null ? `${Number(formatEther(data.backup)).toFixed(4)} ETH for heartbeats & submissions` : "" },
-    { k: REACTIVE_LABEL, v: REACTIVE_ADDRESS, href: REACTIVE_ADDRESS && `${REACTSCAN}/address/${REACTIVE_ADDRESS}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} ${IS_MAINNET ? "REACT" : "lREACT"} gas reserve` : "" },
+    { k: `Escrow · ${profile.baseLabel}`, v: profile.escrowAddress, href: profile.escrowAddress && `${profile.basescanUrl}/address/${profile.escrowAddress}`, extra: data?.escrow != null ? `${Number(formatEther(data.escrow)).toFixed(4)} ETH callback reserve` : "" },
+    { k: `Primary worker · ${profile.baseLabel}`, v: agent?.agents?.primary ?? profile.primaryAgent, href: (agent?.agents?.primary ?? profile.primaryAgent) && `${profile.basescanUrl}/address/${agent?.agents?.primary ?? profile.primaryAgent}`, extra: data?.primary != null ? `${Number(formatEther(data.primary)).toFixed(4)} ETH for heartbeats & submissions` : "" },
+    { k: `Backup worker · ${profile.baseLabel}`, v: agent?.agents?.backup ?? profile.backupAgent, href: (agent?.agents?.backup ?? profile.backupAgent) && `${profile.basescanUrl}/address/${agent?.agents?.backup ?? profile.backupAgent}`, extra: data?.backup != null ? `${Number(formatEther(data.backup)).toFixed(4)} ETH for heartbeats & submissions` : "" },
+    { k: profile.reactiveLabel, v: profile.reactiveAddress, href: profile.reactiveAddress && `${profile.reactscanUrl}/address/${profile.reactiveAddress}`, extra: data?.reactive != null ? `${Number(formatEther(data.reactive)).toFixed(3)} ${profile.canMint ? "lREACT" : "REACT"} gas reserve` : "" },
   ];
   return (
     <section className="card">
@@ -57,8 +66,8 @@ export function ReactiveStatus() {
       </ul>
       {idx && (
         <p className="mt-3 text-[11px] text-muted-2">
-          Indexed to Base block {idx.baseBlock} · Reactive block {idx.reactiveBlock}
-          {idx.reactiveError ? ` · Reactive error: ${idx.reactiveError}` : ""}
+          Indexed to Base block {idx.baseBlock ?? "—"} · Reactive block {idx.reactiveBlock ?? "—"}
+          {idx.error ? ` · Indexer error: ${idx.error}` : idx.reactiveError ? ` · Reactive error: ${idx.reactiveError}` : ""}
         </p>
       )}
     </section>

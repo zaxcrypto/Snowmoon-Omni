@@ -1,8 +1,8 @@
 "use client";
 
-import { BASE_LABEL, BASESCAN, FLOAT_POOL_ADDRESS, IS_MAINNET } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useFloat } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 import { TxLink } from "./TaskBoard";
 
 const pct = (bps: number) => `${(bps / 100).toFixed(bps % 100 ? 1 : 0)}%`;
@@ -20,8 +20,9 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
 }
 
 export function FloatView() {
+  const { profile } = useNetwork();
   const { data, isError, isLoading } = useFloat();
-  const pool = data?.pool ?? FLOAT_POOL_ADDRESS;
+  const pool = data?.pool ?? profile.floatPoolAddress;
   const assets = data ? BigInt(data.totalAssets) : 0n;
   const out = data ? BigInt(data.totalOutstanding) : 0n;
   const util = assets ? Number((out * 10_000n) / assets) : 0;
@@ -60,7 +61,7 @@ export function FloatView() {
               {data.agents.map((a) => (
                 <tr key={a.address}>
                   <td className="text-ink-2">{a.role === "primary" ? "Primary agent" : "Backup agent"}</td>
-                  <td><a className="mono underline decoration-line-2 underline-offset-4" href={`${BASESCAN}/address/${a.address}`} target="_blank" rel="noreferrer">{shortAddr(a.address)}</a></td>
+                  <td><a className="mono underline decoration-line-2 underline-offset-4" href={`${profile.basescanUrl}/address/${a.address}`} target="_blank" rel="noreferrer">{shortAddr(a.address)}</a></td>
                   <td className="text-ink">{pct(a.rateBps)}</td>
                   <td>{a.accepted}</td>
                   <td className={a.writtenOff ? "text-neg" : ""}>{a.writtenOff}</td>
@@ -88,8 +89,8 @@ export function FloatView() {
                   <td>{usd(a.fee)}</td>
                   <td>{pct(a.rateBps)}</td>
                   <td className={STATUS[a.status][1]}>{STATUS[a.status][0]}</td>
-                  <td><TxLink hash={a.issuedTx} base={BASESCAN} /></td>
-                  <td>{a.closedTx ? <TxLink hash={a.closedTx} base={BASESCAN} /> : <span className="text-muted-2">–</span>}</td>
+                  <td><TxLink hash={a.issuedTx} base={profile.basescanUrl} /></td>
+                  <td>{a.closedTx ? <TxLink hash={a.closedTx} base={profile.basescanUrl} /> : <span className="text-muted-2">–</span>}</td>
                 </tr>
               )) : <tr><td colSpan={8} className="empty-row">No advances yet. Escalate a task from the terminal drawer to draw one.</td></tr>}
             </tbody>
@@ -100,7 +101,7 @@ export function FloatView() {
       <section className="card !px-0 !pb-2">
         <div className="card-head px-6">
           <h2 className="card-title">Rate history</h2>
-          <span className="text-xs text-muted-2">RateChanged events on {BASE_LABEL}</span>
+          <span className="text-xs text-muted-2">RateChanged events on {profile.baseLabel}</span>
         </div>
         <div className="table-wrap">
           <table className="ledger">
@@ -111,7 +112,7 @@ export function FloatView() {
                   <td className="mono">{r.block}</td>
                   <td className="text-ink-2">{role(r.agent)} <span className="mono text-muted-2">{shortAddr(r.agent)}</span></td>
                   <td className="text-ink">{pct(r.bps)}</td>
-                  <td><TxLink hash={r.tx} base={BASESCAN} /></td>
+                  <td><TxLink hash={r.tx} base={profile.basescanUrl} /></td>
                 </tr>
               )) : <tr><td colSpan={4} className="empty-row">The rate moves when an advance is repaid or written off.</td></tr>}
             </tbody>
@@ -120,9 +121,9 @@ export function FloatView() {
       </section>
 
       <p className="text-xs text-muted-2">
-        {IS_MAINNET ? `${BASE_LABEL} mainnet · USDC (EIP-3009) · pool ` : `${BASE_LABEL} testnet · MockUSDC (EIP-3009) · pool `}
-        {pool && <a className="mono underline underline-offset-4" href={`${BASESCAN}/address/${pool}`} target="_blank" rel="noreferrer">{pool}</a>}
-        {data.specialist && <> · x402 specialist <a className="mono underline underline-offset-4" href={`${BASESCAN}/address/${data.specialist}`} target="_blank" rel="noreferrer">{shortAddr(data.specialist)}</a></>}
+        {profile.label} · {profile.baseLabel} · {profile.canMint ? "MockUSDC" : "USDC"} (EIP-3009) · pool{" "}
+        {pool && <a className="mono underline underline-offset-4" href={`${profile.basescanUrl}/address/${pool}`} target="_blank" rel="noreferrer">{pool}</a>}
+        {data.specialist && <> · x402 specialist <a className="mono underline underline-offset-4" href={`${profile.basescanUrl}/address/${data.specialist}`} target="_blank" rel="noreferrer">{shortAddr(data.specialist)}</a></>}
       </p>
     </div>
   );

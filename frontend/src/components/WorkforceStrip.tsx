@@ -2,9 +2,9 @@
 
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
-import { BACKUP_AGENT, BASE_SEPOLIA_ID, ESCROW_ADDRESS, PRIMARY_AGENT } from "@/lib/config";
 import { shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus, useTx } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 function AgentPill({ name, alive, address, working }: { name: string; alive: boolean | null; address?: string; working: string[] }) {
   return (
@@ -28,9 +28,10 @@ function AgentPill({ name, alive, address, working }: { name: string; alive: boo
 }
 
 export function WorkforceStrip() {
+  const { profile } = useNetwork();
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
-  const { isConnected, chainId } = useAccount();
+  const { isConnected } = useAccount();
   const tick = useTx();
   const reachable = !!data && !isError;
   const working = (role: string) => (data?.activeTasks ?? []).filter((j) => j.role === role).map((j) => j.taskId);
@@ -46,8 +47,8 @@ export function WorkforceStrip() {
         )}
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">
-        <AgentPill name="Primary agent" alive={reachable ? data.primaryAlive : null} address={data?.agents?.primary ?? PRIMARY_AGENT} working={working("primary")} />
-        <AgentPill name="Backup agent" alive={reachable ? data.backupAlive : null} address={data?.agents?.backup ?? BACKUP_AGENT} working={working("backup")} />
+        <AgentPill name="Primary agent" alive={reachable ? data.primaryAlive : null} address={data?.agents?.primary ?? profile.primaryAgent} working={working("primary")} />
+        <AgentPill name="Backup agent" alive={reachable ? data.backupAlive : null} address={data?.agents?.backup ?? profile.backupAgent} working={working("backup")} />
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2.5">
         {reachable && !data.primaryAlive ? (
@@ -61,9 +62,9 @@ export function WorkforceStrip() {
         )}
         <button
           className="btn"
-          disabled={!ESCROW_ADDRESS || !isConnected || chainId !== BASE_SEPOLIA_ID || !!tick.pending}
+          disabled={!profile.escrowAddress || !isConnected || !!tick.pending}
           title="Emits HeartbeatTick so Reactive Network re-checks every timer immediately"
-          onClick={() => tick.send("tick", { address: ESCROW_ADDRESS!, abi: escrowAbi, functionName: "triggerTick" })}
+          onClick={() => tick.send("tick", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "triggerTick" })}
         >
           {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
         </button>

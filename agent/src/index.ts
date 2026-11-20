@@ -77,6 +77,35 @@ const log = (role: Role | "system", msg: string) =>
 const jobKey = (role: Role, taskId: bigint) => `${role}:${taskId}`;
 const errMsg = (e: unknown) => (e instanceof Error ? (e as { shortMessage?: string }).shortMessage ?? e.message : String(e));
 
+function rpcShortMessage(error: unknown): string {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const value = current as { shortMessage?: unknown; message?: unknown; cause?: unknown };
+    if (typeof value.shortMessage === "string") return value.shortMessage.split("\n")[0] ?? value.shortMessage;
+    if (typeof value.message === "string") return value.message.split("\n")[0] ?? value.message;
+    current = value.cause;
+  }
+  return String(error).split("\n")[0] ?? "Unknown RPC error";
+}
+
+async function retryStartupRead<T>(method: string, range: string, request: () => Promise<T>): Promise<T> {
+  let backoffMs = 1_000;
+  for (;;) {
+    try {
+      return await request();
+    } catch (error) {
+      const message = rpcShortMessage(error);
+      indexer.error = `${method} range ${range}: ${message}`;
+      indexer.ready = false;
+      log("system", `RPC ${method} range ${range} failed: ${message}; retrying in ${backoffMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      backoffMs = Math.min(backoffMs * 2, 30_000);
+    }
+  }
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error("aborted"));
@@ -225,7 +254,7 @@ async function escalateAndHire(role: Role, task: OnchainTask, job: Job, reason: 
 
 /** Starts work on a task if this role is its active agent and the task is still workable. */
 async function consider(taskId: bigint) {
-  const task = await chain.getTask(taskId);
+  const task = await retryStartupRead("eth_call", `latest (getTask ${taskId})`, () => chain.getTask(taskId));
   if (task.status > TaskStatus.REASSIGNED) return;
   const active = task.status === TaskStatus.REASSIGNED ? task.backupAgent : task.primaryAgent;
   for (const role of ["primary", "backup"] as const) {
@@ -246,7 +275,7 @@ async function watch() {
 }
 
 async function resumeOpenTasks() {
-  const count = await chain.taskCount();
+  const count = await retryStartupRead("eth_call", "latest (taskCount)", () => chain.taskCount());
   const from = count > 25n ? count - 24n : 1n;
   for (let id = from; id <= count; id++) await consider(id);
 }
@@ -303,7 +332,7 @@ function statusBody() {
     floatPool: process.env.FLOAT_POOL_ADDRESS ?? null,
     usdc: USDC_ADDRESS || null,
     treasury: treasury.all().slice(0, 20),
-    indexer: { ready: indexer.ready, baseBlock: indexer.cursor.toString(), reactiveBlock: indexer.reactiveCursor.toString(), reactiveError: indexer.reactiveError },
+    indexer: { ready: indexer.ready, error: indexer.error, baseBlock: indexer.cursor.toString(), reactiveBlock: indexer.reactiveCursor.toString(), reactiveError: indexer.reactiveError },
   };
 }
 
@@ -497,23 +526,23 @@ app.get("/reports/:taskId", async (req, res) => {
 });
 
 async function main() {
-  await chain.assertChain();
-  if (NETWORK_PROFILE.name === "base" && USDC_ADDRESS.toLowerCase() !== NETWORK_PROFILE.defaultUsdc.toLowerCase()) {
-    throw new Error("USDC_ADDRESS must match Base mainnet USDC");
-  }
-  if (USDC_ADDRESS) {
-    const name = await chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "name" }).catch(() => null);
-    const version = await chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "version" }).catch(() => null);
-    if (name && version) setTokenDomain(name, version);
-    else if (NETWORK_PROFILE.name === "base") throw new Error("Could not read Base USDC EIP-712 name/version");
-  }
-  await treasury.load();
-  for (const r of treasury.all()) if (r.specialistTx && r.specialistPrice) indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice);
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
     log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
     indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${router.liveMode ? "NEAR AI Cloud" : "local auditor"}`);
   });
+  const chainId = await retryStartupRead("eth_chainId", "latest", () => chain.publicClient.getChainId());
+  if (chainId !== chain.chain.id) throw new Error(`RPC chainId ${chainId} does not match expected ${chain.chain.id}`);
+  if (NETWORK_PROFILE.name === "base" && USDC_ADDRESS.toLowerCase() !== NETWORK_PROFILE.defaultUsdc.toLowerCase()) {
+    throw new Error("USDC_ADDRESS must match Base mainnet USDC");
+  }
+  if (USDC_ADDRESS) {
+    const name = await retryStartupRead("eth_call", "latest (USDC name)", () => chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "name" }));
+    const version = await retryStartupRead("eth_call", "latest (USDC version)", () => chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "version" }));
+    setTokenDomain(name, version);
+  }
+  await treasury.load();
+  for (const r of treasury.all()) if (r.specialistTx && r.specialistPrice) indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice);
   await watch();
 }
 

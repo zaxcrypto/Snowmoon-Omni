@@ -142,6 +142,15 @@ forge script script/DeployReactive.s.sol:WireReactive --rpc-url "$REACTIVE_RPC_U
 - Reactive Lasna (chain 5318007): `SnowMoonReactive` `0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151`.
 - Base contracts were deployed at block `61057786`; the Reactive contract was deployed at block `8769523`.
 - Configured primary and backup agents: `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4` and `0x0FCbD06cc0675F4baFD920E21d9046498337600E`.
+- Testnet agent: https://agent-production-3465c7d9.up.railway.app
+
+### Current Base mainnet / Reactive mainnet deployment
+
+- Base (chain 8453): Escrow `0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db`, FloatPool `0xf00150705188661fcd03d0dd35a97ad09e133bf6`, real USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`.
+- Reactive mainnet (chain 1597): `SnowMoonReactive` `0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4`.
+- Base contracts were deployed at block `59741330`; the Reactive contract was deployed at block `9811687`.
+- Mainnet agent: https://agent-mainnet-production-1527ccbe.up.railway.app
+- Both profiles use primary `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4` and backup `0x0FCbD06cc0675F4baFD920E21d9046498337600E`.
 
 Use `NETWORK=base-sepolia` for testnet or `NETWORK=base` for mainnet in the agent. Testnet tiers/cap remain 5/15/1,000 USDC; Base mainnet uses 0.50/1.00/1.00 USDC. Mainnet presets are 0.10, 0.50 and 1.00 USDC.
 

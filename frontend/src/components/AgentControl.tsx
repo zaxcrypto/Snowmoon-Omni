@@ -1,8 +1,8 @@
 "use client";
 
-import { AGENT_URL, BACKUP_AGENT, PRIMARY_AGENT } from "@/lib/config";
 import { shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus } from "@/lib/hooks";
+import { useNetwork } from "@/lib/network-provider";
 
 function AgentRow({ name, alive, address, working }: { name: string; alive: boolean | null; address?: string; working: string[] }) {
   return (
@@ -26,6 +26,7 @@ function AgentRow({ name, alive, address, working }: { name: string; alive: bool
 }
 
 export function AgentControl() {
+  const { profile } = useNetwork();
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
   const reachable = !!data && !isError;
@@ -42,8 +43,8 @@ export function AgentControl() {
         )}
       </div>
       <div className="space-y-2.5">
-        <AgentRow name="Primary agent" alive={reachable ? data.primaryAlive : null} address={data?.agents?.primary ?? PRIMARY_AGENT} working={working("primary")} />
-        <AgentRow name="Backup agent" alive={reachable ? data.backupAlive : null} address={data?.agents?.backup ?? BACKUP_AGENT} working={working("backup")} />
+        <AgentRow name="Primary agent" alive={reachable ? data.primaryAlive : null} address={data?.agents?.primary ?? profile.primaryAgent} working={working("primary")} />
+        <AgentRow name="Backup agent" alive={reachable ? data.backupAlive : null} address={data?.agents?.backup ?? profile.backupAgent} working={working("backup")} />
       </div>
       <div className="mt-4">
         {reachable && !data.primaryAlive ? (
@@ -60,7 +61,7 @@ export function AgentControl() {
             ? data.primaryAlive
               ? "Stops the primary's heartbeats. Once the heartbeat window lapses, Reactive Network reassigns the task to the backup."
               : "Primary is offline. Its open tasks fail over to the backup when the heartbeat window lapses."
-            : `Start the worker and check NEXT_PUBLIC_AGENT_URL (${AGENT_URL}).`}
+            : `Start the worker and check the ${profile.label} agent URL (${profile.agentUrl}).`}
         </p>
         {control.error && <p className="mt-1.5 text-xs text-neg">{control.error}</p>}
       </div>

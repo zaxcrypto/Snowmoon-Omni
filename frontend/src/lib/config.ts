@@ -1,50 +1,101 @@
 import { isAddress, type Address } from "viem";
 import { base, baseSepolia } from "viem/chains";
 
-const addr = (v: string | undefined): Address | undefined => (v && isAddress(v) ? (v as Address) : undefined);
+const address = (value: string | undefined, fallback: string): Address | undefined => {
+  const candidate = value || fallback;
+  return isAddress(candidate) ? candidate : undefined;
+};
 
-export const IS_MAINNET = process.env.NEXT_PUBLIC_NETWORK === "base";
-export const BASE_CHAIN = IS_MAINNET ? base : baseSepolia;
-export const BASE_CHAIN_ID = BASE_CHAIN.id;
-export const BASE_SEPOLIA_ID = BASE_CHAIN_ID;
-export const REACTIVE_CHAIN_ID = IS_MAINNET ? 1597 : 5318007;
-export const REACTIVE_LASNA_ID = REACTIVE_CHAIN_ID;
-export const BASE_LABEL = IS_MAINNET ? "Base · 8453" : "Base Sepolia · 84532";
-export const REACTIVE_LABEL = IS_MAINNET ? "Reactive · 1597" : "Reactive · 5318007";
-
-export const ESCROW_ADDRESS = addr(process.env.NEXT_PUBLIC_ESCROW_ADDRESS);
-export const USDC_ADDRESS = addr(process.env.NEXT_PUBLIC_USDC_ADDRESS || (IS_MAINNET ? "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" : undefined));
-export const REACTIVE_ADDRESS = addr(process.env.NEXT_PUBLIC_REACTIVE_ADDRESS);
-export const FLOAT_POOL_ADDRESS = addr(process.env.NEXT_PUBLIC_FLOAT_POOL_ADDRESS);
-export const PRIMARY_AGENT = addr(process.env.NEXT_PUBLIC_PRIMARY_AGENT);
-export const BACKUP_AGENT = addr(process.env.NEXT_PUBLIC_BACKUP_AGENT);
-
-export const AGENT_URL = (process.env.NEXT_PUBLIC_AGENT_URL || "http://localhost:8787").replace(/\/+$/, "");
-export const BASE_RPC_URL = process.env.NEXT_PUBLIC_BASE_RPC_URL || process.env.NEXT_PUBLIC_BASE_SEPOLIA_RPC_URL || (IS_MAINNET ? "https://mainnet.base.org" : "https://sepolia.base.org");
-export const REACTIVE_RPC_URL = process.env.NEXT_PUBLIC_REACTIVE_RPC_URL || (IS_MAINNET ? "https://mainnet-rpc.rnk.dev/" : "https://lasna-rpc.rnk.dev/");
-export const WALLETCONNECT_PROJECT_ID = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || "";
-
-export const BASESCAN = IS_MAINNET ? "https://basescan.org" : "https://sepolia.basescan.org";
-export const REACTSCAN = IS_MAINNET ? "https://reactscan.net" : "https://lasna.reactscan.net";
-
-export const USDC_DECIMALS = 6;
-export const MINT_AMOUNT = 1_000_000_000n; // 1,000 USDC
-
-export const TIERS = IS_MAINNET ? [
+const mainnetTiers = [
   { name: "FAST_SCAN", label: "Fast Scan", model: "gemini-2.5-flash", range: "< 0.50 USDC" },
   { name: "STANDARD_AUDIT", label: "Standard Audit", model: "deepseek-v3.2", range: "0.50–0.99 USDC" },
   { name: "DEEP_REASONING", label: "Deep Reasoning", model: "claude-sonnet-4-5", range: "≥ 1.00 USDC" },
-] as const : [
+] as const;
+
+const testnetTiers = [
   { name: "FAST_SCAN", label: "Fast Scan", model: "gemini-2.5-flash", range: "< 5 USDC" },
   { name: "STANDARD_AUDIT", label: "Standard Audit", model: "deepseek-v3.2", range: "5–14 USDC" },
   { name: "DEEP_REASONING", label: "Deep Reasoning", model: "claude-sonnet-4-5", range: "≥ 15 USDC" },
 ] as const;
 
-export function tierIndexForBudget(usdc: number): 0 | 1 | 2 {
-  return usdc >= (IS_MAINNET ? 1 : 15) ? 2 : usdc >= (IS_MAINNET ? 0.5 : 5) ? 1 : 0;
+export type NetworkId = "mainnet" | "testnet";
+export interface NetworkProfile {
+  id: NetworkId;
+  label: string;
+  baseChain: typeof base | typeof baseSepolia;
+  reactiveChainId: number;
+  baseLabel: string;
+  reactiveLabel: string;
+  escrowAddress?: Address;
+  usdcAddress?: Address;
+  reactiveAddress?: Address;
+  floatPoolAddress?: Address;
+  primaryAgent?: Address;
+  backupAgent?: Address;
+  agentUrl: string;
+  baseRpc: string;
+  reactiveRpc: string;
+  basescanUrl: string;
+  reactscanUrl: string;
+  tiers: typeof mainnetTiers | typeof testnetTiers;
+  budgetPresets: readonly number[];
+  tierIndexForBudget: (usdc: number) => 0 | 1 | 2;
+  canMint: boolean;
 }
 
-export const BUDGET_PRESETS = IS_MAINNET ? [0.1, 0.5, 1] as const : [2, 10, 15] as const;
+export const PROFILES: Record<NetworkId, NetworkProfile> = {
+  mainnet: {
+    id: "mainnet",
+    label: "Mainnet",
+    baseChain: base,
+    reactiveChainId: 1597,
+    baseLabel: "Base · 8453",
+    reactiveLabel: "Reactive · 1597",
+    escrowAddress: address(process.env.NEXT_PUBLIC_MAINNET_ESCROW_ADDRESS, "0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db"),
+    usdcAddress: address(process.env.NEXT_PUBLIC_MAINNET_USDC_ADDRESS, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+    reactiveAddress: address(process.env.NEXT_PUBLIC_MAINNET_REACTIVE_ADDRESS, "0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4"),
+    floatPoolAddress: address(process.env.NEXT_PUBLIC_MAINNET_FLOAT_POOL_ADDRESS, "0xf00150705188661fcd03d0dd35a97ad09e133bf6"),
+    primaryAgent: address(process.env.NEXT_PUBLIC_MAINNET_PRIMARY_AGENT, "0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4"),
+    backupAgent: address(process.env.NEXT_PUBLIC_MAINNET_BACKUP_AGENT, "0x0FCbD06cc0675F4baFD920E21d9046498337600E"),
+    agentUrl: (process.env.NEXT_PUBLIC_MAINNET_AGENT_URL || "https://agent-mainnet-production-1527ccbe.up.railway.app").replace(/\/+$/, ""),
+    baseRpc: process.env.NEXT_PUBLIC_MAINNET_BASE_RPC_URL || "https://mainnet.base.org",
+    reactiveRpc: process.env.NEXT_PUBLIC_MAINNET_REACTIVE_RPC_URL || "https://mainnet-rpc.rnk.dev/",
+    basescanUrl: "https://basescan.org",
+    reactscanUrl: "https://reactscan.net",
+    tiers: mainnetTiers,
+    budgetPresets: [0.1, 0.5, 1],
+    tierIndexForBudget: (usdc) => usdc >= 1 ? 2 : usdc >= 0.5 ? 1 : 0,
+    canMint: false,
+  },
+  testnet: {
+    id: "testnet",
+    label: "Testnet",
+    baseChain: baseSepolia,
+    reactiveChainId: 5318007,
+    baseLabel: "Base Sepolia · 84532",
+    reactiveLabel: "Reactive · 5318007",
+    escrowAddress: address(process.env.NEXT_PUBLIC_TESTNET_ESCROW_ADDRESS, "0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41"),
+    usdcAddress: address(process.env.NEXT_PUBLIC_TESTNET_USDC_ADDRESS, "0x76d216cfd5932179d43584a2fec15f7053c5ea95"),
+    reactiveAddress: address(process.env.NEXT_PUBLIC_TESTNET_REACTIVE_ADDRESS, "0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151"),
+    floatPoolAddress: address(process.env.NEXT_PUBLIC_TESTNET_FLOAT_POOL_ADDRESS, "0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F"),
+    primaryAgent: address(process.env.NEXT_PUBLIC_TESTNET_PRIMARY_AGENT, "0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4"),
+    backupAgent: address(process.env.NEXT_PUBLIC_TESTNET_BACKUP_AGENT, "0x0FCbD06cc0675F4baFD920E21d9046498337600E"),
+    agentUrl: (process.env.NEXT_PUBLIC_TESTNET_AGENT_URL || "https://agent-production-3465c7d9.up.railway.app").replace(/\/+$/, ""),
+    baseRpc: process.env.NEXT_PUBLIC_TESTNET_BASE_RPC_URL || "https://sepolia.base.org",
+    reactiveRpc: process.env.NEXT_PUBLIC_TESTNET_REACTIVE_RPC_URL || "https://lasna-rpc.rnk.dev/",
+    basescanUrl: "https://sepolia.basescan.org",
+    reactscanUrl: "https://lasna.reactscan.net",
+    tiers: testnetTiers,
+    budgetPresets: [2, 10, 15],
+    tierIndexForBudget: (usdc) => usdc >= 15 ? 2 : usdc >= 5 ? 1 : 0,
+    canMint: true,
+  },
+};
+
+export const WALLETCONNECT_PROJECT_ID = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || "";
+
+export const USDC_DECIMALS = 6;
+export const MINT_AMOUNT = 1_000_000_000n; // 1,000 USDC
 
 export const TIMER_PRESETS = {
   fast: { label: "Demo Fast-Mode", detail: "60s heartbeat · 120s review", heartbeat: 60, execution: 300, review: 120 },

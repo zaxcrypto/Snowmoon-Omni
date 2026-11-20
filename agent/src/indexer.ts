@@ -85,6 +85,19 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv, escrow: Address, agent
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const usdc = (v: bigint) => formatUnits(v, 6);
 
+function rpcErrorMessage(error: unknown): string {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const value = current as { shortMessage?: unknown; message?: unknown; cause?: unknown };
+    if (typeof value.shortMessage === "string") return value.shortMessage.split("\n")[0] ?? value.shortMessage;
+    if (typeof value.message === "string") return value.message.split("\n")[0] ?? value.message;
+    current = value.cause;
+  }
+  return String(error).split("\n")[0] ?? "Unknown RPC error";
+}
+
 export class EscrowIndexer {
   private readonly base;
   private readonly lasna;
@@ -94,6 +107,7 @@ export class EscrowIndexer {
   cursor = 0n;
   reactiveCursor = 0n;
   reactiveError: string | null = null;
+  error: string | null = null;
   ready = false;
   readonly rateHistory: { agent: string; bps: number; tx: Hex; block: string }[] = [];
   readonly advances = new Map<string, FloatAdvance>();
@@ -283,84 +297,103 @@ export class EscrowIndexer {
     }
   }
 
-  private async scanReactive(live: boolean) {
-    if (!this.cfg.reactive) return;
-    try {
-      const head = await this.lasna.getBlockNumber();
-      if (this.reactiveCursor === 0n) this.reactiveCursor = this.cfg.reactiveDeployBlock || (head > 9000n ? head - 9000n : 0n);
-      while (this.reactiveCursor < head) {
-        const to = head - this.reactiveCursor > 9000n ? this.reactiveCursor + 9000n : head;
-        const logs = await this.lasna.getContractEvents({
-          address: this.cfg.reactive, abi: reactiveEvents, fromBlock: this.reactiveCursor + 1n, toBlock: to,
-        });
-        for (const log of logs) {
-          if (log.eventName === "StrikeRecorded") {
-            const agent = String(log.args.agent).toLowerCase();
-            this.strikes.set(agent, Number(log.args.strikes));
-            if (live) this.push("reactive", `Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
-            continue;
-          }
-          if (log.eventName === "AgentQuarantined") {
-            const agent = String(log.args.agent).toLowerCase();
-            this.quarantined.add(agent);
-            if (live) this.push("alert", `Reactive quarantined ${short(agent)} at ${Number(log.args.strikes)} strikes`);
-            continue;
-          }
-          if (log.eventName === "CircuitBreakerDispatched") {
-            this.breakerTripped = true;
-            if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
-            continue;
-          }
-          if (log.eventName === "EscalationSuppressed") {
-            if (live) this.push("warn", `Escalation #${log.args.taskId} suppressed by the FloatPool circuit breaker`);
-            continue;
-          }
-          const kind = KINDS[Number(log.args.kind)];
-          if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) continue;
-          const reactiveTx = log.transactionHash as Hex;
-          this.rec(log.args.taskId).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash, { size: 32 }), reactiveTx };
-          if (live) {
-            const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
-            const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
-            this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
-          }
-        }
-        this.reactiveCursor = to;
+  private async retryRpc<T>(method: string, range: string, request: () => Promise<T>, log: (message: string) => void): Promise<T> {
+    let backoffMs = 1_000;
+    for (;;) {
+      try {
+        return await request();
+      } catch (error) {
+        const message = rpcErrorMessage(error);
+        this.error = `${method} range ${range}: ${message}`;
+        if (method === "eth_getLogs" && range.startsWith("reactive ")) this.reactiveError = message;
+        this.ready = false;
+        log(`RPC ${method} range ${range} failed: ${message}; retrying in ${backoffMs}ms`);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+        backoffMs = Math.min(backoffMs * 2, 30_000);
       }
-      this.reactiveError = null;
-    } catch (e) {
-      this.reactiveError = e instanceof Error ? (e.message.split("\n")[0] ?? e.message) : String(e);
     }
+  }
+
+  private async scanReactive(live: boolean, log: (message: string) => void) {
+    if (!this.cfg.reactive) return;
+    const head = await this.retryRpc("eth_blockNumber", "reactive latest", () => this.lasna.getBlockNumber(), log);
+    if (this.reactiveCursor === 0n) this.reactiveCursor = this.cfg.reactiveDeployBlock || (head > 9000n ? head - 9000n : 0n);
+    while (this.reactiveCursor < head) {
+      const from = this.reactiveCursor + 1n;
+      const to = head - this.reactiveCursor > 9000n ? this.reactiveCursor + 9000n : head;
+      const logs = await this.retryRpc("eth_getLogs", `reactive ${from}-${to}`, () => this.lasna.getContractEvents({
+        address: this.cfg.reactive!, abi: reactiveEvents, fromBlock: from, toBlock: to,
+      }), log);
+      for (const log of logs) {
+        if (log.eventName === "StrikeRecorded") {
+          const agent = String(log.args.agent).toLowerCase();
+          this.strikes.set(agent, Number(log.args.strikes));
+          if (live) this.push("reactive", `Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
+          continue;
+        }
+        if (log.eventName === "AgentQuarantined") {
+          const agent = String(log.args.agent).toLowerCase();
+          this.quarantined.add(agent);
+          if (live) this.push("alert", `Reactive quarantined ${short(agent)} at ${Number(log.args.strikes)} strikes`);
+          continue;
+        }
+        if (log.eventName === "CircuitBreakerDispatched") {
+          this.breakerTripped = true;
+          if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
+          continue;
+        }
+        if (log.eventName === "EscalationSuppressed") {
+          if (live) this.push("warn", `Escalation #${log.args.taskId} suppressed by the FloatPool circuit breaker`);
+          continue;
+        }
+        const kind = KINDS[Number(log.args.kind)];
+        if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) continue;
+        const reactiveTx = log.transactionHash as Hex;
+        this.rec(log.args.taskId).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash, { size: 32 }), reactiveTx };
+        if (live) {
+          const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
+          const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
+          this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
+        }
+      }
+      this.reactiveCursor = to;
+    }
+    this.reactiveError = null;
   }
 
   /** Backfills from the deployment blocks, then follows the chain heads forever. */
   async run(pollMs: number, log: (m: string) => void) {
-    const head = await this.base.getBlockNumber();
+    const head = await this.retryRpc("eth_blockNumber", "base latest", () => this.base.getBlockNumber(), log);
     const start = this.cfg.deployBlock || (head > 5000n ? head - 5000n : 0n);
     this.cursor = start - 1n;
     while (this.cursor < head) {
+      const from = this.cursor + 1n;
       const to = head - this.cursor > this.cfg.blockRange ? this.cursor + this.cfg.blockRange : head;
-      await this.scanEscrow(this.cursor + 1n, to, false);
+      await this.retryRpc("eth_getLogs", `base ${from}-${to}`, () => this.scanEscrow(from, to, false), log);
       this.cursor = to;
     }
-    await this.scanReactive(false);
+    await this.scanReactive(false, log);
+    this.error = null;
     this.ready = true;
     log(`indexed ${this.tasks.size} audits from block ${start} to ${head}`);
     this.push("info", `Indexer synced: ${this.tasks.size} audit(s) from Base block ${start}${this.cfg.reactive ? " + Reactive" : ""}. Streaming live events...`);
-    let tick = 0;
     for (;;) {
       await new Promise((r) => setTimeout(r, pollMs));
       try {
-        const now = await this.base.getBlockNumber();
+        const now = await this.retryRpc("eth_blockNumber", "base latest", () => this.base.getBlockNumber(), log);
         while (this.cursor < now) {
+          const from = this.cursor + 1n;
           const to = now - this.cursor > this.cfg.blockRange ? this.cursor + this.cfg.blockRange : now;
-          await this.scanEscrow(this.cursor + 1n, to, true);
+          await this.retryRpc("eth_getLogs", `base ${from}-${to}`, () => this.scanEscrow(from, to, true), log);
           this.cursor = to;
         }
-      } catch (e) {
-        log(`escrow poll failed: ${e instanceof Error ? e.message.split("\n")[0] : e}`);
+        await this.scanReactive(true, log);
+        this.error = null;
+        this.ready = true;
+      } catch (error) {
+        this.error = rpcErrorMessage(error);
+        log(`indexer poll failed: ${this.error}`);
       }
-      if (++tick % 2 === 0) await this.scanReactive(true);
     }
   }
 }
