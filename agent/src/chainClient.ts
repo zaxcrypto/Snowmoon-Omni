@@ -8,7 +8,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+import { nonceManager, privateKeyToAccount } from "viem/accounts";
 import { NETWORK_PROFILE, type NetworkName } from "./network.js";
 
 export const escrowAbi = parseAbi([
@@ -117,6 +117,21 @@ function normalizeKey(raw: string, name: string): Hex {
   return key as Hex;
 }
 
+function isNonceConflict(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const value = current as { cause?: unknown; details?: unknown; message?: unknown; shortMessage?: unknown };
+    const message = [value.message, value.shortMessage, value.details]
+      .filter((part): part is string => typeof part === "string")
+      .join(" ");
+    if (/nonce too low|nonce provided.*lower than the current nonce|replacement underpriced/i.test(message)) return true;
+    current = value.cause;
+  }
+  return typeof current === "string" && /nonce too low|nonce provided.*lower than the current nonce|replacement underpriced/i.test(current);
+}
+
 export function loadChainConfig(env: NodeJS.ProcessEnv): ChainConfig {
   const escrow = env.ESCROW_ADDRESS ?? "";
   if (!/^0x[0-9a-fA-F]{40}$/.test(escrow)) throw new Error("ESCROW_ADDRESS is missing or not an address");
@@ -141,14 +156,15 @@ export class ChainClient {
   readonly escrow: Address;
   readonly publicClient;
   private readonly wallets;
+  private readonly writeQueues = new Map<Address, Promise<void>>();
   readonly addresses: Record<Role, Address>;
 
   constructor(cfg: ChainConfig) {
     this.escrow = cfg.escrow;
     const transport = http(cfg.rpcUrl, { retryCount: 3, timeout: 20_000 });
     this.publicClient = createPublicClient({ chain: this.chain, transport });
-    const primary = privateKeyToAccount(cfg.primaryKey);
-    const backup = privateKeyToAccount(cfg.backupKey);
+    const primary = privateKeyToAccount(cfg.primaryKey, { nonceManager });
+    const backup = privateKeyToAccount(cfg.backupKey, { nonceManager });
     if (primary.address === backup.address) throw new Error("Primary and backup agents must be different wallets");
     this.wallets = {
       primary: createWalletClient({ account: primary, chain: this.chain, transport }),
@@ -222,6 +238,32 @@ export class ChainClient {
     return (await this.publicClient.readContract({ address: this.escrow, abi: escrowAbi, functionName: "escalated", args: [taskId] })) as boolean;
   }
 
+  private queueWrite(role: Role, write: () => Promise<Hex>): Promise<Hex> {
+    const address = this.wallets[role].account.address.toLowerCase() as Address;
+    const previous = this.writeQueues.get(address) ?? Promise.resolve();
+    const operation = previous.then(() => this.writeWithRetry(role, write));
+    const tail = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.writeQueues.set(address, tail);
+    void tail.then(() => {
+      if (this.writeQueues.get(address) === tail) this.writeQueues.delete(address);
+    });
+    return operation;
+  }
+
+  private async writeWithRetry(role: Role, write: () => Promise<Hex>): Promise<Hex> {
+    try {
+      return await write();
+    } catch (error) {
+      if (!isNonceConflict(error)) throw error;
+      const account = this.wallets[role].account;
+      nonceManager.reset({ address: account.address, chainId: this.chain.id });
+      return write();
+    }
+  }
+
   async openAdvanceOf(taskId: bigint): Promise<{ principal: bigint; fee: bigint; open: boolean } | null> {
     const pool = await this.floatPool();
     if (!pool) return null;
@@ -250,7 +292,7 @@ export class ChainClient {
       functionName,
       args,
     } as never);
-    const hash = await wallet.writeContract(request as never);
+    const hash = await this.queueWrite(role, () => wallet.writeContract(request as never));
     const receipt = await this.publicClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
     if (receipt.status !== "success") throw new Error(`${functionName} reverted in tx ${hash}`);
     return hash;
