@@ -15,7 +15,7 @@ import {
   type Role,
 } from "./chainClient.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
-import { NearAiRouter, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
+import { NearAiRouter, intakeGate, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
 import { mergeSpecialistReport, Treasury, type SpecialistResult } from "./treasury.js";
 import {
   buildChallenge, decodeB64, encodeB64, settleWithFacilitator, setTokenDomain, tokenMetadataAbi,
@@ -391,8 +391,18 @@ const chatHandler: express.RequestHandler = async (req, res) => {
     const result = await router.routeChat({
       message,
       capability: typeof body.capability === "string" ? body.capability : undefined,
+      target: typeof (body as { target?: unknown }).target === "string" ? (body as { target: string }).target : undefined,
+      chain: typeof (body as { chain?: unknown }).chain === "string" ? (body as { chain: string }).chain : undefined,
+      budget: typeof (body as { budget?: unknown }).budget === "string" ? (body as { budget: string }).budget : undefined,
       history,
     });
+    // Belt-and-suspenders: no path may surface a lock card with missing fields.
+    if (result.intent === "ACTIONABLE_TASK" && result.task) {
+      const gate = intakeGate({ message, capability: result.task.capability, chain: typeof (body as { chain?: unknown }).chain === "string" ? (body as { chain: string }).chain : undefined, budget: typeof (body as { budget?: unknown }).budget === "string" ? (body as { budget: string }).budget : undefined, target: typeof (body as { target?: unknown }).target === "string" ? (body as { target: string }).target : undefined }, result.task.capability);
+      if (gate.missing.length) {
+        Object.assign(result, { intent: "INCOMPLETE", missing: gate.missing, fields: gate.fields });
+      }
+    }
     indexer.push("info", `Chat route · ${result.intent} via ${result.router.provider} ${result.router.model}`);
     res.json(result);
   } catch (e) {

@@ -54,7 +54,7 @@ export default function Page() {
         <Header terminalOpen={drawer} onToggleTerminal={() => setDrawer((d) => !d)} />
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
-            <Workspace key={`${profile.id}-${resetKey}`} onTaskCreated={openTask} onOpenTask={openTask} />
+            <Workspace key={`${profile.id}-${resetKey}`} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />
             <LedgerFold key={`fold-${profile.id}`} onOpenLive={openTask} />
           </div>
           {view !== "new" && (

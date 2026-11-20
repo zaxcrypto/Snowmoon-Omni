@@ -31,9 +31,12 @@ import { NetworkToggle } from "./NetworkToggle";
 type Mode = "chat";
 
 interface ChatResponse {
-  intent: "CHAT" | "ACTIONABLE_TASK";
+  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE";
   reply: string;
   task?: { scope: string; capability: CapabilityId; recommendedBudget: string; plan: string[] };
+  missing?: string[];
+  fields?: { target?: string; chain?: string; budget?: string };
+  invalidReason?: string;
   router: { provider: "near-ai" | "gemini" | "heuristic"; model: string };
 }
 
@@ -88,9 +91,63 @@ function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: 
   );
 }
 
-function AssistantBubble({ m, onLock, budget, busy }: {
+const CHAIN_CHOICES = ["Base", "Ethereum", "Reactive", "Other"];
+
+function IntakeCard({ m, network, onContinue, busy }: {
+  m: Extract<Msg, { role: "assistant" }>;
+  network: string;
+  onContinue: (params: { target?: string; chain?: string; budget?: string }) => void;
+  busy: boolean;
+}) {
+  const missing = m.data.missing ?? [];
+  const fields = m.data.fields ?? {};
+  const presets = network === "mainnet" ? ["0.10", "0.50", "1.00"] : ["1", "2", "5"];
+  const [target, setTarget] = useState(fields.target ?? "");
+  const [chain, setChain] = useState(fields.chain ?? "");
+  const [budget, setBudget] = useState(fields.budget ?? "");
+  const ready = missing.every((f) => (f === "target" ? target.trim() : f === "chain" ? chain.trim() : budget.trim()));
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="text-[13px] font-semibold text-ink">A few details needed</div>
+      {m.data.invalidReason && <p className="mt-1 text-[12px] text-neg">{m.data.invalidReason}</p>}
+      {missing.includes("target") && (
+        <div className="mt-2.5">
+          <div className="text-[11px] text-muted-2">Target · GitHub repo URL, contract address, or paste Solidity</div>
+          <input className="field mt-1 !w-full !text-xs" placeholder="https://github.com/owner/repo · 0x… · or paste code" value={target.startsWith("attached/pasted") ? "" : target} onChange={(e) => setTarget(e.target.value)} />
+        </div>
+      )}
+      {missing.includes("chain") && (
+        <div className="mt-2.5">
+          <div className="text-[11px] text-muted-2">Target chain</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {CHAIN_CHOICES.map((c) => (
+              <button key={c} type="button" className={`pill ${chain === c ? "pill-on" : ""}`} onClick={() => setChain(c)}>{c}</button>
+            ))}
+          </div>
+        </div>
+      )}
+      {missing.includes("budget") && (
+        <div className="mt-2.5">
+          <div className="text-[11px] text-muted-2">Budget</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {presets.map((b) => (
+              <button key={b} type="button" className={`pill ${budget === b ? "pill-on" : ""}`} onClick={() => setBudget(b)}>{b} USDC</button>
+            ))}
+          </div>
+        </div>
+      )}
+      <button className="btn btn-sm btn-snow mt-3" disabled={busy || !ready} onClick={() => onContinue({ target: target.trim() || undefined, chain: chain.trim() || undefined, budget: budget.trim() || undefined })}>
+        Continue
+      </button>
+    </div>
+  );
+}
+
+function AssistantBubble({ m, onLock, onIntake, network, budget, busy }: {
   m: Extract<Msg, { role: "assistant" }>;
   onLock: (draft: Draft) => void;
+  onIntake: (draft: Draft, params: { target?: string; chain?: string; budget?: string }) => void;
+  network: string;
   budget: string;
   busy: boolean;
 }) {
@@ -98,6 +155,9 @@ function AssistantBubble({ m, onLock, budget, busy }: {
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
+      {m.data.intent === "INCOMPLETE" && (
+        <IntakeCard m={m} network={network} busy={busy} onContinue={(params) => onIntake(m.draft, params)} />
+      )}
       {m.data.intent === "ACTIONABLE_TASK" && task && (
         <div className="mt-3 border-t border-line pt-3">
           <div className="text-[13px] font-semibold text-ink">Lock Escrow &amp; Dispatch</div>
@@ -121,7 +181,7 @@ function AssistantBubble({ m, onLock, budget, busy }: {
   );
 }
 
-export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void }) {
+export function Workspace({ onTaskCreated, onOpenTask, onExecuted }: { onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void }) {
   const { isConnected } = useAccount();
   const { profile } = useNetwork();
   const { openConnectModal } = useConnectModal();
@@ -212,7 +272,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     textarea.current?.focus();
   }
 
-  async function runChat(d: Draft) {
+  async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }) {
     setThinking(true);
     try {
       const history = thread.flatMap((m) =>
@@ -224,7 +284,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       const res = await fetch(`${profile.agentUrl}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capability: d.capability, message, history }),
+        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(budgetPicked && validBudget ? { budget } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `agent responded ${res.status}`);
@@ -232,7 +292,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       if (result.intent === "ACTIONABLE_TASK" && result.task) {
         setCapability(result.task.capability);
         setCapPicked(true);
-        setBudgetPicked(false);
+        if (extra?.budget) { setBudget(extra.budget); setBudgetPicked(true); } else setBudgetPicked(false);
       }
       push({ role: "assistant", data: result, draft: d });
     } catch (e) {
@@ -280,6 +340,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
       if (id !== undefined) {
         push({ role: "task", taskId: id, hash, draft: d });
         onTaskCreated(id);
+        onExecuted?.();
       }
     } catch (e) {
       showToast(`Task locked (${hash.slice(0, 10)}…) but its id could not be read: ${errorMessage(e)}`);
@@ -295,6 +356,16 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     setText("");
     setFiles([]);
     await runChat(d);
+  }
+
+  async function intakeContinue(draft: Draft, params: { target?: string; chain?: string; budget?: string }) {
+    if (busy) return;
+    const bits = [params.target && `target: ${params.target}`, params.chain && `chain: ${params.chain}`, params.budget && `budget: ${params.budget} USDC`].filter(Boolean).join(" · ");
+    const d: Draft = { ...draft, text: `${draft.text}
+
+[intake answers] ${bits}`, picked: true };
+    push({ role: "user", draft: d, mode: "chat" });
+    await runChat(d, params);
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -344,7 +415,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} busy={busy} budget={budget} onLock={(d) => void lockTask(d)} />
+              <AssistantBubble key={m.id} m={m} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} />
             ) : m.role === "task" ? (
               <TaskBubble key={m.id} m={m} onOpen={onOpenTask} />
             ) : (
