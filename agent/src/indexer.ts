@@ -194,7 +194,7 @@ export class EscrowIndexer {
     const address = this.cfg.floatPool ? [this.cfg.escrow, this.cfg.floatPool] : this.cfg.escrow;
     const logs = await this.base.getContractEvents({ address, abi: allEvents, fromBlock: from, toBlock: to });
     for (const log of logs) {
-      const a = log.args as Record<string, unknown>;
+      const a = (log.args ?? {}) as Record<string, unknown>;
       const id = a.taskId as bigint | undefined;
       const tx = log.transactionHash as Hex;
       const r = id !== undefined ? this.rec(id) : undefined;
