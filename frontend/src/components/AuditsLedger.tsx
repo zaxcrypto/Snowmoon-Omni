@@ -466,6 +466,12 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
   );
 }
 
+/** Standalone center sheet for opening a task's details from anywhere (e.g. the terminal task list). */
+export function TaskSheet({ task, onClose }: { task: Task; onClose: () => void }) {
+  const [mode, setMode] = useState<SheetMode>(isSettled(task) ? "full" : "preview");
+  return <BottomSheet task={task} mode={mode} setMode={setMode} onClose={onClose} />;
+}
+
 export function useDrawer() {
   const [state, setState] = useState<{ id: bigint; mode: DrawerMode } | null>(null);
   return { state, open: (t: Task, mode: DrawerMode) => setState({ id: t.id, mode }), close: () => setState(null) };

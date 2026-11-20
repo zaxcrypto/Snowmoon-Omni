@@ -8,7 +8,7 @@ import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
-import { Drawer, ReportBody, STATE, useDrawer } from "./AuditsLedger";
+import { Drawer, ReportBody, STATE, TaskSheet, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import { Terminal } from "./Terminal";
@@ -250,8 +250,13 @@ export function TerminalDrawer({
 }: { open: boolean; wide: boolean; onClose: () => void; onToggleWide: () => void; focusId: bigint | null; onFocus: (id: bigint) => void }) {
   const { data } = useTasks();
   const [opsOpen, setOpsOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sheetId, setSheetId] = useState<bigint | null>(null);
   const tasks = data?.tasks ?? [];
   const task = tasks.find((t) => t.id === focusId) ?? tasks[0];
+  const q = query.trim().toLowerCase();
+  const shown = (q ? tasks.filter((t) => t.id.toString().includes(q) || describeSpec(t.targetCodeOrSpec).title.toLowerCase().includes(q)) : tasks).slice(0, 60);
+  const sheetTask = sheetId !== null ? tasks.find((t) => t.id === sheetId) : undefined;
 
   return (
     <aside className={`term-drawer ${open ? "open" : ""} ${wide ? "wide" : ""}`} aria-hidden={!open} aria-label="Live agent terminal">
@@ -264,23 +269,34 @@ export function TerminalDrawer({
       </div>
       <div className="term-drawer-body">
         <Terminal />
-        {tasks.length > 0 && (
-          <div className="ops-card !px-3.5 !py-2.5">
-            <div className="flex items-center gap-2">
-              <span className="ops-k">Task</span>
-              <select id="focus-task" className="field !w-auto flex-1 !rounded-lg !border-0 !bg-transparent !py-1 !text-xs !shadow-none" value={task?.id.toString() ?? ""} onChange={(e) => onFocus(BigInt(e.target.value))}>
-                {tasks.map((t) => <option key={t.id.toString()} value={t.id.toString()}>#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title.slice(0, 44)} · {STATE[t.status]}</option>)}
-              </select>
-            </div>
+        <div className="ops-card !px-0 !pb-1">
+          <div className="flex items-center gap-2 px-3.5 pt-2.5">
+            <span className="ops-k">Tasks</span>
+            <input className="field flex-1 !rounded-lg !py-1 !text-xs" placeholder="Search #id or title…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search tasks" />
           </div>
-        )}
-        {task ? <Deliverable key={task.id.toString()} task={task} /> : <p className="px-1 text-xs text-muted-2">No tasks yet. Create one from the composer.</p>}
+          {tasks.length === 0 ? (
+            <p className="px-3.5 py-2 text-xs text-muted-2">No tasks yet. Create one from the composer.</p>
+          ) : shown.length === 0 ? (
+            <p className="px-3.5 py-2 text-xs text-muted-2">No task matches &ldquo;{query}&rdquo;.</p>
+          ) : (
+            <div className="mini-ledger">
+              {shown.map((t) => (
+                <button key={t.id.toString()} type="button" className="mini-ledger-row" onClick={() => setSheetId(t.id)}>
+                  <span className="truncate text-left">#{t.id.toString()} · {describeSpec(t.targetCodeOrSpec).title}</span>
+                  <span className="mono shrink-0 text-muted-2">{formatUsdc(t.budget)}</span>
+                  <span className="shrink-0 text-muted-2">{STATE[t.status]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <button type="button" className="ops-toggle" onClick={() => setOpsOpen((v) => !v)} aria-expanded={opsOpen}>
           <span>Workforce · controls</span>
           <span className={`chev ${opsOpen ? "is-open" : ""}`}><Icon name="chevron" size={14} /></span>
         </button>
         {opsOpen && <div className="ops-reveal"><WorkforceOps task={task} /></div>}
       </div>
+      {sheetTask && <TaskSheet task={sheetTask} onClose={() => setSheetId(null)} />}
     </aside>
   );
 }
