@@ -20,7 +20,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <script
           dangerouslySetInnerHTML={{
-            __html: `try{document.documentElement.dataset.theme=localStorage.getItem("snowmoon-theme")==="light"?"light":"dark"}catch(_){}`,
+            __html: `try{document.documentElement.dataset.theme=localStorage.getItem("snowmoon-theme")==="dark"?"dark":"light"}catch(_){}`,
           }}
         />
         <Providers>{children}</Providers>

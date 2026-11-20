@@ -462,8 +462,15 @@
 :root:not([data-theme="light"]) {
   --bg: #111113;
   --bg-2: #111113;
-  --body-bg: radial-gradient(ellipse 58% 64% at 50% 58%, rgba(34, 60, 175, 0.62) 0%, rgba(27, 46, 135, 0.46) 30%, rgba(19, 29, 82, 0.24) 55%, rgba(17, 17, 19, 0) 80%), #111113;
+  --body-bg: transparent;
 }
+/* The blue glow only greets a new chat; it fades out once the conversation starts. */
+:root:not([data-theme="light"]) body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(ellipse 58% 64% at 50% 58%, rgba(34, 60, 175, 0.62) 0%, rgba(27, 46, 135, 0.46) 30%, rgba(19, 29, 82, 0.24) 55%, rgba(17, 17, 19, 0) 80%);
+  opacity: 1; transition: opacity 0.9s ease;
+}
+:root:not([data-theme="light"])[data-chat="on"] body::before { opacity: 0; }
 :root:not([data-theme="light"]) .topbar { background: transparent; border-bottom-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root:not([data-theme="light"]) .rail { background: #111113; border-right-color: transparent; }
 :root:not([data-theme="light"]) .rail:hover { background: #151517; border-right-color: rgba(255, 255, 255, 0.06); }
@@ -591,3 +598,14 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .app-toast { position:fixed; top:14px; left:50%; transform:translateX(-50%); z-index:70; max-width:min(560px, 92vw); padding:9px 18px; border-radius:999px; background:var(--neg-soft, #fdecea); color:var(--neg); border:1px solid var(--neg-border, rgba(200,30,30,.25)); font-size:12.5px; font-weight:500; box-shadow:0 6px 24px rgba(0,0,0,.14); animation:toastIn .18s ease, toastOut .3s ease 2.9s forwards; text-align:center; }
 @keyframes toastIn { from { opacity:0; transform:translate(-50%,-8px); } to { opacity:1; transform:translate(-50%,0); } }
 @keyframes toastOut { to { opacity:0; transform:translate(-50%,-8px); } }
+
+/* Flat dark composer (v4): solid surfaces, hairline borders, no glow. */
+:root:not([data-theme="light"]) .composer-shell { background: #1a1a1d; border-color: rgba(255, 255, 255, 0.07); box-shadow: none; }
+:root:not([data-theme="light"]) .composer { background: #242428; border-color: rgba(255, 255, 255, 0.1); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); }
+:root:not([data-theme="light"]) .composer:focus-within { border-color: rgba(255, 255, 255, 0.22); }
+:root:not([data-theme="light"]) .tray-btn { color: #a1a1aa; }
+:root:not([data-theme="light"]) .tray-btn:hover { color: #fafafa; }
+:root:not([data-theme="light"]) .tray-hint { color: #71717a; }
+:root:not([data-theme="light"]) .send-btn { background: #fafafa; color: #18181b; }
+:root:not([data-theme="light"]) .send-btn:disabled { background: #3f3f46; color: #a1a1aa; }
+:root:not([data-theme="light"]) .has-thread .composer-wrap { background: transparent; }

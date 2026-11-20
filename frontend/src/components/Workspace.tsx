@@ -399,6 +399,10 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   }
 
   const empty = thread.length === 0;
+  useEffect(() => {
+    document.documentElement.dataset.chat = empty ? "off" : "on";
+    return () => { document.documentElement.dataset.chat = "off"; };
+  }, [empty]);
   const caps = CAPABILITIES.filter((c) => !capFilter || c.label.toLowerCase().includes(capFilter.toLowerCase()) || c.id.includes(capFilter.toLowerCase()));
   const sendLabel = "Chat with SnowMoon Omni — USDC locks only when you confirm";
 
@@ -516,7 +520,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
           <div className="composer-tray">
             <div className="relative">
               <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
-                <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Job type"}
+                <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Select Job Type"}
               </button>
               {pop.open === "cap" && (
                 <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
@@ -532,7 +536,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             </div>
             <div className="relative">
               <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
-                <Icon name="gear" size={14} /> Worker routing
+                <Icon name="gear" size={14} /> Select Worker Routing
               </button>
               {pop.open === "settings" && (
                 <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
