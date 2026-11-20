@@ -45,9 +45,12 @@ const KINDS: LoopKind[] = ["failover", "autoRelease", "refund", "escalation"];
 export type LineLevel = "info" | "ok" | "warn" | "alert" | "reactive";
 export interface TerminalLine { seq: number; ts: number; level: LineLevel; text: string }
 export interface ProofLoop { kind: LoopKind; originTx?: Hex; reactiveTx?: Hex; callbackTx?: Hex }
+export interface PrimaryExecution { engine: string; model: string; attested: boolean }
+export interface SpecialistFallback { model: string; reason: string }
 export interface EscalationProof {
   reason?: string; requestTx?: Hex; advanceTx?: Hex; agent?: string; principal?: string; fee?: string; declined?: boolean;
   specialistTx?: Hex; specialistAmount?: string; repaid?: string; agentNet?: string; repayTx?: Hex;
+  specialistModel?: string; specialistProvider?: string; specialistFallbacks?: SpecialistFallback[];
 }
 export interface FloatAdvance {
   taskId: string; agent: string; principal: string; fee: string; rateBps: number; status: "open" | "repaid" | "written_off";
@@ -55,10 +58,12 @@ export interface FloatAdvance {
 }
 export interface Proof {
   escalation?: EscalationProof;
+  execution?: PrimaryExecution;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; loops: ProofLoop[]; reactiveLookupFailed: boolean;
 }
 interface TaskRecord {
   escalation?: EscalationProof;
+  execution?: PrimaryExecution;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number;
   callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>>;
 }
@@ -157,7 +162,7 @@ export class EscrowIndexer {
   proof(id: bigint): Proof {
     const r = this.tasks.get(id.toString());
     const proof: Proof = { heartbeats: r?.heartbeats ?? 0, loops: [], reactiveLookupFailed: !!this.reactiveError,
-      escalation: r?.escalation, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
+      escalation: r?.escalation, execution: r?.execution, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
     for (const kind of KINDS) {
       const d = r?.dispatched[kind];
       const cb = r?.callbacks[kind];
@@ -166,9 +171,20 @@ export class EscrowIndexer {
     return proof;
   }
 
-  noteSpecialist(id: bigint, tx: Hex, amount: string) {
+  noteExecution(id: bigint, execution: PrimaryExecution) {
+    this.rec(id).execution = execution;
+  }
+
+  noteSpecialist(id: bigint, tx: Hex, amount: string, model?: string, provider?: string, fallbacks: SpecialistFallback[] = []) {
     const r = this.rec(id);
-    r.escalation = { ...r.escalation, specialistTx: tx, specialistAmount: amount };
+    r.escalation = {
+      ...r.escalation,
+      specialistTx: tx,
+      specialistAmount: amount,
+      specialistModel: model,
+      specialistProvider: provider,
+      specialistFallbacks: fallbacks,
+    };
   }
 
   floatData() {

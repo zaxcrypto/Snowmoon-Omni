@@ -16,7 +16,7 @@ import {
 } from "./chainClient.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
 import { NearAiRouter, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
-import { Treasury, type SpecialistResult } from "./treasury.js";
+import { mergeSpecialistReport, Treasury, type SpecialistResult } from "./treasury.js";
 import {
   buildChallenge, decodeB64, encodeB64, settleWithFacilitator, setTokenDomain, tokenMetadataAbi,
   verifyWithFacilitator, type PaymentPayload,
@@ -45,6 +45,7 @@ interface Job {
   submitTx: string | null;
   model: string | null;
   engine: string | null;
+  attested: boolean | null;
   error: string | null;
   abort: AbortController;
   timer: NodeJS.Timeout | null;
@@ -150,7 +151,7 @@ async function runJob(role: Role, task: OnchainTask) {
 
   const job: Job = {
     taskId: task.id, role, phase: "auditing", startedAt: Date.now(), heartbeats: 0, lastHeartbeatAt: null,
-    lastHeartbeatTx: null, submitTx: null, model: null, engine: null, error: null,
+    lastHeartbeatTx: null, submitTx: null, model: null, engine: null, attested: null, error: null,
     abort: new AbortController(), timer: null,
   };
   jobs.set(key, job);
@@ -176,6 +177,8 @@ async function runJob(role: Role, task: OnchainTask) {
     if (!alive[role] || job.phase !== "auditing") return;
     job.model = result.model;
     job.engine = result.engine;
+    job.attested = result.attested;
+    indexer.noteExecution(task.id, { engine: result.engine, model: result.model, attested: result.attested });
     let markdown = result.markdown;
     let digest = result.sha256;
     const reason = escalationReason(task.id, result);
@@ -228,28 +231,18 @@ async function escalateAndHire(role: Role, task: OnchainTask, job: Job, reason: 
   if (external) {
     indexer.push("info", `ERC-8004: agent #${external.agentId} "${external.name}" discovered at ${external.endpoint}`);
     try {
-      spec = await treasury.hireSpecialist(role, task.id, {}, AbortSignal.timeout(20_000), external.endpoint);
+      spec = await treasury.hireSpecialist(role, task.id, { primaryReport: base }, AbortSignal.timeout(20_000), external.endpoint);
     } catch {
       indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
     }
   } else {
     indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
   }
-  if (!spec) spec = await treasury.hireSpecialist(role, task.id, {}, job.abort.signal);
+  if (!spec) spec = await treasury.hireSpecialist(role, task.id, { primaryReport: base }, job.abort.signal);
   if (!spec) return null;
-  indexer.noteSpecialist(task.id, spec.settleTx, spec.amount);
+  indexer.noteSpecialist(task.id, spec.settleTx, spec.amount, spec.model, spec.provider, spec.fallbacks);
   indexer.push("info", `#${task.id} merging specialist review into the deliverable...`);
-  return [
-    base.trim(), "", "---", "", "## Escalation: x402 Specialist Review", "",
-    "| | |", "|---|---|",
-    `| **Trigger** | ${reason} |`,
-    `| **Reactive escalation tx** | \`${rec.escalationTx ?? "n/a"}\` |`,
-    `| **FloatPool advance** | ${fmt(rec.principal)} USDC (fee ${fmt(rec.fee)} USDC, repaid first at settlement) |`,
-    `| **Specialist** | \`${spec.payTo}\` |`,
-    `| **x402 payment** | ${fmt(spec.amount)} USDC via EIP-3009 · tx \`${spec.settleTx}\` |`,
-    `| **Model** | \`${spec.model}\` |`, "",
-    spec.markdown.trim(), "",
-  ].join("\n");
+  return mergeSpecialistReport(base, spec, { reason, escalationTx: rec.escalationTx, principal: rec.principal, fee: rec.fee });
 }
 
 /** Starts work on a task if this role is its active agent and the task is still workable. */
@@ -340,7 +333,7 @@ function serializeJob(j: Job) {
   return {
     taskId: j.taskId.toString(), role: j.role, phase: j.phase, startedAt: j.startedAt, heartbeats: j.heartbeats,
     lastHeartbeatAt: j.lastHeartbeatAt, lastHeartbeatTx: j.lastHeartbeatTx, submitTx: j.submitTx,
-    model: j.model, engine: j.engine, error: j.error,
+    model: j.model, engine: j.engine, attested: j.attested, error: j.error,
   };
 }
 
@@ -379,26 +372,33 @@ app.get("/.well-known/agent-registration.json", (_req, res) => {
 });
 app.post("/kill-primary", (_req, res) => { killPrimary(); res.json(statusBody()); });
 app.post("/revive-primary", async (_req, res) => { await revivePrimary(); res.json(statusBody()); });
-app.post("/preflight", async (req, res) => {
-  const body = (req.body ?? {}) as { capability?: unknown; input?: unknown; budgetUsdc?: unknown; history?: unknown };
-  const input = typeof body.input === "string" ? body.input : "";
-  if (!input.trim()) { res.status(400).json({ error: "input is required" }); return; }
-  if (input.length > 300_000) { res.status(413).json({ error: "input too large" }); return; }
+const chatHandler: express.RequestHandler = async (req, res) => {
+  const body = (req.body ?? {}) as { capability?: unknown; message?: unknown; history?: unknown };
+  const message = typeof body.message === "string" ? body.message : "";
+  if (!message.trim()) { res.status(400).json({ error: "message is required" }); return; }
+  if (message.length > 300_000) { res.status(413).json({ error: "message too large" }); return; }
   const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
-  if (!preflightAllowed(ip)) { res.status(429).json({ error: "Preflight limit reached (30 per 10 minutes). Try again shortly." }); return; }
+  if (!preflightAllowed(ip)) { res.status(429).json({ error: "Chat limit reached (30 per 10 minutes). Try again shortly." }); return; }
   try {
     const history = Array.isArray(body.history)
       ? (body.history as { role?: unknown; content?: unknown }[])
           .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-          .map((m) => ({ role: m.role as "user" | "assistant", content: m.content as string }))
+          .slice(-6)
+          .map((m) => ({ role: m.role as "user" | "assistant", content: (m.content as string).slice(-4000) }))
       : [];
-    const result = await router.preflight({ capability: String(body.capability ?? ""), input, budgetUsdc: Number(body.budgetUsdc), history });
-    indexer.push("info", `Chat preflight · ${result.capabilityLabel}: ${result.verdict.replace("_", " ")} (${result.detected}) via ${result.engine === "near-ai" ? `NEAR AI ${result.model}` : "heuristic check"}`);
+    const result = await router.routeChat({
+      message,
+      capability: typeof body.capability === "string" ? body.capability : undefined,
+      history,
+    });
+    indexer.push("info", `Chat route · ${result.intent} via ${result.router.provider} ${result.router.model}`);
     res.json(result);
   } catch (e) {
     res.status(500).json({ error: errMsg(e) });
   }
-});
+};
+app.post("/chat", chatHandler);
+app.post("/preflight", chatHandler);
 function setForceMode(req: express.Request, res: express.Response) {
   const body = (req.body ?? {}) as { enabled?: unknown; taskId?: unknown };
   if (typeof body.enabled === "boolean") forceSpecialist = body.enabled;
@@ -466,11 +466,15 @@ app.post("/specialist/audit", async (req, res) => {
     const from = payment.payload.authorization.from;
     indexer.push("info", `x402 specialist ${specialistAccount.address.slice(0, 6)}…${specialistAccount.address.slice(-4)}: authorization from ${from.slice(0, 6)}…${from.slice(-4)} verified -> settling ${fmt(price)} USDC via self-facilitator...`);
     const settleTx = await settleWithFacilitator(specialistWallet, chain.publicClient as never, USDC_ADDRESS, payment, accept);
-    const result = await router.audit({
+    const review = await router.specialistReview({
       taskId, tier: 2, budget: task.budget, target: task.targetCodeOrSpec, agentLabel: `x402 Specialist ${specialistAccount.address}`,
+      primaryReport: typeof req.body?.primaryReport === "string" ? req.body.primaryReport.slice(0, 60_000) : "",
       onStep: (level, text) => indexer.push(level, `[specialist] ${text}`),
     });
-    const out: SpecialistResult = { markdown: result.markdown, model: result.model, settleTx, payTo: specialistAccount.address, amount: price.toString() };
+    const out: SpecialistResult = {
+      markdown: review.markdown, model: review.model, provider: review.provider, fallbacks: review.fallbacks,
+      settleTx, payTo: specialistAccount.address, amount: price.toString(),
+    };
     settledNonces.set(nonce, out);
     const paymentResponse = encodeB64({ x402Version: payment.x402Version, success: true, transaction: settleTx });
     res.setHeader("payment-response", paymentResponse);
@@ -542,7 +546,11 @@ async function main() {
     setTokenDomain(name, version);
   }
   await treasury.load();
-  for (const r of treasury.all()) if (r.specialistTx && r.specialistPrice) indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice);
+  for (const r of treasury.all()) {
+    if (r.specialistTx && r.specialistPrice) {
+      indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice, r.specialistModel, r.specialistProvider, r.specialistFallbacks);
+    }
+  }
   await watch();
 }
 

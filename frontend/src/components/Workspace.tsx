@@ -30,30 +30,18 @@ import { NetworkToggle } from "./NetworkToggle";
 
 type Mode = "chat";
 
-interface Preflight {
-  engine: "near-ai" | "heuristic";
-  model: string | null;
-  capability: CapabilityId;
-  capabilityLabel: string;
-  tier: string;
-  tierModel: string;
-  verdict: "ready" | "needs_input" | "mismatch";
-  suggestedCapability: CapabilityId | null;
-  detected: string;
-  summary: string;
-  plan: string[];
-  missing: string[];
+interface ChatResponse {
+  intent: "CHAT" | "ACTIONABLE_TASK";
   reply: string;
-  sources: { name: string; lines: number; origin: string }[];
-  notes: string[];
-  latencyMs: number;
+  task?: { scope: string; capability: CapabilityId; recommendedBudget: string; plan: string[] };
+  router: { provider: "near-ai" | "gemini" | "heuristic"; model: string };
 }
 
 interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string }
 
 type Msg =
   | { id: number; role: "user"; draft: Draft; mode: Mode }
-  | { id: number; role: "preflight"; data: Preflight; draft: Draft }
+  | { id: number; role: "assistant"; data: ChatResponse; draft: Draft }
   | { id: number; role: "task"; taskId: bigint; hash: string; draft: Draft }
   | { id: number; role: "error"; text: string };
 
@@ -78,12 +66,6 @@ function usePopover() {
   return { open, setOpen, ref };
 }
 
-function VerdictBadge({ p }: { p: Preflight }) {
-  if (p.verdict === "ready") return <span className="badge badge-pos">Ready to run</span>;
-  if (p.verdict === "mismatch") return <span className="badge badge-amber">Better as {p.suggestedCapability ? capabilityById(p.suggestedCapability).label : "another capability"}</span>;
-  return <span className="badge badge-amber">Needs more input</span>;
-}
-
 function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: (id: bigint) => void }) {
   const { profile } = useNetwork();
   const { data } = useTasks();
@@ -106,42 +88,36 @@ function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: 
   );
 }
 
-function PreflightBubble({ m, onRun, onSwitch, busy }: { m: Extract<Msg, { role: "preflight" }>; onRun: (d: Draft) => void; onSwitch: (c: CapabilityId) => void; busy: boolean }) {
-  const p = m.data;
+function AssistantBubble({ m, onLock, budget, busy }: {
+  m: Extract<Msg, { role: "assistant" }>;
+  onLock: (draft: Draft) => void;
+  budget: string;
+  busy: boolean;
+}) {
+  const task = m.data.task;
   return (
     <div className="ai-card">
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <span className="ai-avatar"><Icon name="moon" size={13} /></span>
-        <span className="text-[13px] font-semibold text-ink">Preflight · {p.capabilityLabel}</span>
-        <VerdictBadge p={p} />
-      </div>
-      <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{p.reply}</ReactMarkdown></div>
-      {p.plan.length > 0 && (
-        <div className="mt-3">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-2">Execution plan</div>
-          <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-[13px] text-ink-2">{p.plan.map((s, i) => <li key={i}>{s}</li>)}</ol>
+      <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
+      <div className="mt-2 text-[11px] text-muted-2">Routed by {m.data.router.model}</div>
+      {m.data.intent === "ACTIONABLE_TASK" && task && (
+        <div className="mt-3 border-t border-line pt-3">
+          <div className="text-[13px] font-semibold text-ink">Lock Escrow &amp; Dispatch</div>
+          <div className="mt-2 text-[11px] text-muted-2">Scope</div>
+          <div className="mt-0.5 whitespace-pre-wrap break-words text-[13px] text-ink-2">{task.scope}</div>
+          <div className="mt-2 text-[12px] text-muted">Capability: {capabilityById(task.capability).label}</div>
+          <div className="mt-1 text-[12px] text-muted">Budget: {budget} USDC · change in the existing budget selector</div>
+          {task.plan.length > 0 && (
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-[12px] text-muted">{task.plan.map((step, index) => <li key={index}>{step}</li>)}</ol>
+          )}
+          <button
+            className="btn btn-sm btn-snow mt-3"
+            disabled={busy}
+            onClick={() => onLock({ ...m.draft, capability: task.capability, budget })}
+          >
+            Lock {budget} USDC &amp; Dispatch
+          </button>
         </div>
       )}
-      {p.missing.length > 0 && (
-        <ul className="mt-3 space-y-1 text-[13px] text-[color:var(--amber)]">{p.missing.map((s, i) => <li key={i}>• {s}</li>)}</ul>
-      )}
-      {(p.sources.length > 0 || p.notes.length > 0) && (
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {p.sources.map((s) => <span key={s.name} className="badge mono !font-normal">{s.name.split("/").slice(-2).join("/")} · {s.lines} lines</span>)}
-          {p.notes.filter((n) => /^Could not|unavailable/.test(n)).map((n) => <span key={n} className="badge badge-amber !font-normal">{n.slice(0, 90)}</span>)}
-        </div>
-      )}
-      <div className="mt-3.5 flex flex-wrap items-center gap-2">
-        {p.verdict === "mismatch" && p.suggestedCapability && (
-          <button className="btn btn-sm" onClick={() => onSwitch(p.suggestedCapability!)}>Switch to {capabilityById(p.suggestedCapability).label}</button>
-        )}
-        <button className="btn btn-sm btn-snow" disabled={busy} onClick={() => onRun(m.draft)}>
-          Lock {m.draft.budget} USDC &amp; Run
-        </button>
-        <span className="text-[11px] text-muted-2">
-          {p.engine === "near-ai" ? `NEAR AI ${p.model}` : "Heuristic check"} · {(p.latencyMs / 1000).toFixed(1)}s · {p.detected} · executes on {p.tierModel}
-        </span>
-      </div>
     </div>
   );
 }
@@ -160,7 +136,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
   const [capFilter, setCapFilter] = useState("");
-  const [budget, setBudget] = useState(String(profile.budgetPresets[0]));
+  const [budget, setBudget] = useState(profile.id === "mainnet" ? profile.budgetPresets[0]!.toFixed(2) : String(profile.budgetPresets[0]));
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
@@ -173,7 +149,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const budgets = profile.budgetPresets.map((value, index) => ({
-    v: String(value),
+    v: profile.id === "mainnet" ? value.toFixed(2) : String(value),
     label: `${profile.id === "mainnet" ? value.toFixed(2) : value} USDC · ${["Fast", "Standard", "Deep"][index]}`,
   }));
 
@@ -192,6 +168,9 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   }, [text]);
+  useEffect(() => {
+    setBudget(profile.id === "mainnet" ? profile.budgetPresets[0]!.toFixed(2) : String(profile.budgetPresets[0]));
+  }, [profile.id, profile.budgetPresets]);
 
   const push = (m: NewMsg) => setThread((t) => [...t, { ...m, id: nextId++ } as Msg]);
 
@@ -222,22 +201,30 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     textarea.current?.focus();
   }
 
-  async function runPreflight(d: Draft) {
+  async function runChat(d: Draft) {
     setThinking(true);
     try {
       const history = thread.flatMap((m) =>
-        m.role === "user" ? [{ role: "user", content: m.draft.text || m.draft.files.map((f) => f.name).join(", ") }] : m.role === "preflight" ? [{ role: "assistant", content: m.data.reply }] : [],
-      );
-      const res = await fetch(`${profile.agentUrl}/preflight`, {
+        m.role === "user"
+          ? [{ role: "user", content: m.draft.text || m.draft.files.map((f) => f.name).join(", ") }]
+          : m.role === "assistant" ? [{ role: "assistant", content: m.data.reply }] : [],
+      ).slice(-6);
+      const message = encodeSpec(d.capability, d.text, d.files).replace(/^\[snowmoon:[^\]]+\]\s*/, "");
+      const res = await fetch(`${profile.agentUrl}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capability: d.capability, input: encodeSpec(d.capability, d.text, d.files).replace(/^\[snowmoon:[^\]]+\]\s*/, ""), budgetUsdc: Number(d.budget), history }),
+        body: JSON.stringify({ capability: d.capability, message, history }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `agent responded ${res.status}`);
-      push({ role: "preflight", data: body as Preflight, draft: d });
+      const result = body as ChatResponse;
+      if (result.intent === "ACTIONABLE_TASK" && result.task) {
+        setCapability(result.task.capability);
+        setBudget(result.task.recommendedBudget);
+      }
+      push({ role: "assistant", data: result, draft: d });
     } catch (e) {
-      push({ role: "error", text: `Preflight failed: ${errorMessage(e)}` });
+      push({ role: "error", text: `Chat failed: ${errorMessage(e)}` });
     } finally {
       setThinking(false);
     }
@@ -295,7 +282,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
     push({ role: "user", draft: d, mode: "chat" });
     setText("");
     setFiles([]);
-    await runPreflight(d);
+    await runChat(d);
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -319,7 +306,7 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
 
   const empty = thread.length === 0;
   const caps = CAPABILITIES.filter((c) => !capFilter || c.label.toLowerCase().includes(capFilter.toLowerCase()) || c.id.includes(capFilter.toLowerCase()));
-  const sendLabel = "Free NEAR AI check first — USDC locks only when you confirm";
+  const sendLabel = "Chat with SnowMoon Omni — USDC locks only when you confirm";
 
   return (
     <div className={`canvas ${empty ? "is-empty" : "has-thread"}`}>
@@ -343,8 +330,8 @@ export function Workspace({ onTaskCreated, onOpenTask }: { onTaskCreated: (id: b
                   <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">{m.draft.files.map((f) => <span key={f.name} className="badge mono !font-normal"><Icon name="clip" size={11} /> {f.name}</span>)}</div>
                 )}
               </div>
-            ) : m.role === "preflight" ? (
-              <PreflightBubble key={m.id} m={m} busy={busy} onSwitch={(c) => setCapability(c)} onRun={(d) => void lockTask(d)} />
+            ) : m.role === "assistant" ? (
+              <AssistantBubble key={m.id} m={m} busy={busy} budget={budget} onLock={(d) => void lockTask(d)} />
             ) : m.role === "task" ? (
               <TaskBubble key={m.id} m={m} onOpen={onOpenTask} />
             ) : (

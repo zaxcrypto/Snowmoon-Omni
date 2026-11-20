@@ -106,6 +106,18 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
           <span className="num">Heartbeats: {proof.heartbeats}</span>
           {proof.submittedTx && <span>Submitted: <TxLink hash={proof.submittedTx} base={profile.basescanUrl} /></span>}
           {proof.reactiveLookupFailed && <span className="text-muted-2">Reactive RPC lookup failed; use the contract link.</span>}
+          {proof.execution && (
+            <span>
+              Primary: {proof.execution.engine === "near-ai" ? "NEAR AI" : proof.execution.engine === "gemini-fallback" ? "Gemini fallback" : "Local fallback"}
+              {" · "}{proof.execution.model}{" · "}{proof.execution.attested ? "attested" : "not attested"}
+            </span>
+          )}
+          {proof.escalation?.specialistModel && (
+            <span>Specialist: {proof.escalation.specialistProvider ?? "provider unavailable"} · {proof.escalation.specialistModel}</span>
+          )}
+          {!!proof.escalation?.specialistFallbacks?.length && (
+            <span>Specialist fallbacks: {proof.escalation.specialistFallbacks.map((item) => `${item.model}: ${item.reason}`).join("; ")}</span>
+          )}
         </div>
       )}
     </div>

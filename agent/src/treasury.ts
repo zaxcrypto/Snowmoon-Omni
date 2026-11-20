@@ -26,6 +26,9 @@ export interface TreasuryRecord {
   specialistPrice: string | null;
   specialistTx: Hex | null;
   specialist: string | null;
+  specialistModel?: string;
+  specialistProvider?: "near-ai" | "gemini" | "external";
+  specialistFallbacks?: { model: string; reason: string }[];
   error: string | null;
   updatedAt: number;
 }
@@ -33,9 +36,35 @@ export interface TreasuryRecord {
 export interface SpecialistResult {
   markdown: string;
   model: string;
+  provider: "near-ai" | "gemini" | "external";
+  fallbacks: { model: string; reason: string }[];
   settleTx: Hex;
   payTo: string;
   amount: string;
+}
+
+export function mergeSpecialistReport(
+  primaryReport: string,
+  specialist: SpecialistResult,
+  context: { reason: string; escalationTx?: Hex | null; principal?: string | null; fee?: string | null },
+): string {
+  const amount = (value?: string | null) => value == null ? "?" : usdc(value);
+  const fallbacks = specialist.fallbacks.length
+    ? specialist.fallbacks.map((item) => `\`${item.model}\` (${item.reason})`).join("; ")
+    : "none";
+  return [
+    primaryReport.trim(), "", "---", "", "## Escalation: x402 Specialist Review", "",
+    "| | |", "|---|---|",
+    `| **Trigger** | ${context.reason} |`,
+    `| **Reactive escalation tx** | \`${context.escalationTx ?? "n/a"}\` |`,
+    `| **FloatPool advance** | ${amount(context.principal)} USDC (fee ${amount(context.fee)} USDC, repaid first at settlement) |`,
+    `| **Specialist** | \`${specialist.payTo}\` |`,
+    `| **x402 payment** | ${amount(specialist.amount)} USDC via EIP-3009 · tx \`${specialist.settleTx}\` |`,
+    `| **Provider** | ${specialist.provider} |`,
+    `| **Model** | \`${specialist.model}\` |`,
+    `| **Fallbacks** | ${fallbacks} |`, "",
+    specialist.markdown.trim(), "",
+  ].join("\n");
 }
 
 type Push = (level: "info" | "ok" | "warn", text: string) => void;
@@ -162,8 +191,28 @@ export class Treasury {
     const paymentHeader = challenge!.x402Version === 2 ? "payment-signature" : "x-payment";
     const paid = await fetch(url, { ...init, headers: { ...init.headers, [paymentHeader]: encodeB64(payment) } });
     if (!paid.ok) throw new Error(`specialist rejected payment (HTTP ${paid.status}: ${(await paid.text()).slice(0, 160)})`);
-    const out = (await paid.json()) as SpecialistResult;
-    await this.save(r, { state: "specialist_paid", specialistTx: out.settleTx, specialistPrice: accept.amount, specialist: accept.payTo });
+    const raw = await paid.json() as Partial<SpecialistResult>;
+    if (typeof raw.markdown !== "string" || typeof raw.model !== "string" || typeof raw.settleTx !== "string") {
+      throw new Error("specialist response is missing model or report metadata");
+    }
+    const out: SpecialistResult = {
+      markdown: raw.markdown,
+      model: raw.model,
+      provider: raw.provider === "near-ai" || raw.provider === "gemini" || raw.provider === "external" ? raw.provider : "external",
+      fallbacks: Array.isArray(raw.fallbacks) ? raw.fallbacks.filter((item) => item && typeof item.model === "string" && typeof item.reason === "string") : [],
+      settleTx: raw.settleTx,
+      payTo: typeof raw.payTo === "string" ? raw.payTo : accept.payTo,
+      amount: typeof raw.amount === "string" ? raw.amount : accept.amount,
+    };
+    await this.save(r, {
+      state: "specialist_paid",
+      specialistTx: out.settleTx,
+      specialistPrice: accept.amount,
+      specialist: accept.payTo,
+      specialistModel: out.model,
+      specialistProvider: out.provider,
+      specialistFallbacks: out.fallbacks,
+    });
     this.push("ok", `x402: payment settled on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${out.settleTx}) -> specialist delivered ${out.model} review`);
     return out;
   }

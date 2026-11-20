@@ -10,6 +10,8 @@
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "register:erc8004": "tsx scripts/register-erc8004.ts",
+    "test:ai": "tsx scripts/test-ai.ts",
+    "test:x402-local": "tsx scripts/test-x402-local.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "engines": {

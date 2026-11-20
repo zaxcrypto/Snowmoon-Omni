@@ -87,6 +87,7 @@ export interface AgentJob {
   heartbeats: number;
   model: string | null;
   engine: string | null;
+  attested: boolean | null;
   error: string | null;
 }
 export interface AgentStatus {
@@ -100,7 +101,7 @@ export interface AgentStatus {
     backup: { address: Address; strikes: number; quarantined: boolean };
   };
   circuitBreaker?: { tripped: boolean; paused: boolean };
-  ai?: { engine: string; models: Record<string, string> };
+  ai?: { engine: string; models: Record<string, string>; specialistModel?: string; geminiModel?: string };
   forceSpecialist?: boolean;
   specialist?: Address | null;
   floatPool?: Address | null;
@@ -195,7 +196,9 @@ export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
 export interface EscalationProof {
   reason?: string; requestTx?: Hex; advanceTx?: Hex; agent?: string; principal?: string; fee?: string; declined?: boolean;
   specialistTx?: Hex; specialistAmount?: string; repaid?: string; agentNet?: string; repayTx?: Hex;
+  specialistModel?: string; specialistProvider?: string; specialistFallbacks?: { model: string; reason: string }[];
 }
+export interface PrimaryExecution { engine: string; model: string; attested: boolean }
 export interface ProofLoop {
   kind: LoopKind;
   originTx?: Hex;
@@ -204,6 +207,7 @@ export interface ProofLoop {
 }
 export interface Proof {
   escalation?: EscalationProof;
+  execution?: PrimaryExecution;
   createdTx?: Hex;
   submittedTx?: Hex;
   settledTx?: Hex;

@@ -135,6 +135,14 @@ function EscalationProofView({ proof }: { proof: Proof }) {
         <TxLink hash={e.advanceTx ?? loop?.callbackTx} base={profile.basescanUrl} />
       </Kv>
       <Kv k="x402 hire"><span className="text-ink-2">{usdc(e.specialistAmount)} </span><TxLink hash={e.specialistTx} base={profile.basescanUrl} /></Kv>
+      {e.specialistModel && <Kv k="Specialist model"><span className="text-ink-2">{e.specialistProvider ?? "provider unavailable"} · {e.specialistModel}</span></Kv>}
+      {!!e.specialistFallbacks?.length && (
+        <Kv k="Specialist fallbacks">
+          <span className="text-muted">
+            {e.specialistFallbacks.map((fallback) => `${fallback.model}: ${fallback.reason}`).join("; ")}
+          </span>
+        </Kv>
+      )}
       <Kv k="Waterfall">
         {e.repaid ? (
           <span className="text-ink-2">pool repaid {usdc(e.repaid)} first · worker net {usdc(e.agentNet)} </span>
@@ -158,7 +166,8 @@ function Deliverable({ task }: { task: Task }) {
   const spec = describeSpec(task.targetCodeOrSpec);
   const cap = capabilityById(spec.capability);
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
-  const job = agent?.activeTasks?.find((j) => j.taskId === task.id.toString());
+  const job = [...(agent?.activeTasks ?? []), ...(agent?.recentTasks ?? [])].find((j) => j.taskId === task.id.toString());
+  const execution = proof?.execution ?? (job?.engine && job.model ? { engine: job.engine, model: job.model, attested: job.attested === true } : undefined);
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
   const tier = profile.tiers[task.tier] ?? profile.tiers[0];
 
@@ -183,6 +192,13 @@ function Deliverable({ task }: { task: Task }) {
           </span>
           <span className="mono text-muted-2">{shortAddr(failedOver ? task.backupAgent : task.primaryAgent)}</span>
           {job && <span className="text-[11px] text-ink-2">{job.phase === "submitting" ? "submitting on-chain" : `executing · ${job.heartbeats} heartbeat${job.heartbeats === 1 ? "" : "s"}`}</span>}
+        </span>
+      </Kv>
+      <Kv k="Primary engine">
+        <span className="text-ink-2">
+          {execution
+            ? `${execution.engine === "near-ai" ? "NEAR AI" : execution.engine === "gemini-fallback" ? "Gemini fallback" : "Local fallback"} · ${execution.model} · ${execution.attested ? "attested" : "not attested"}`
+            : "pending"}
         </span>
       </Kv>
       <Countdown task={task} now={now} />
