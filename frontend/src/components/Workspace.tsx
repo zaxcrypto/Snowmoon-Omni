@@ -27,7 +27,7 @@ import { useAgentStatus, useTasks, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { STATE } from "./AuditsLedger";
 import { Icon } from "./Icons";
-import { NetworkToggle } from "./NetworkToggle";
+import { loadChat, saveChat } from "@/lib/chats";
 
 type Mode = "chat";
 
@@ -182,7 +182,7 @@ function AssistantBubble({ m, onLock, onIntake, network, budget, busy }: {
   );
 }
 
-export function Workspace({ onTaskCreated, onOpenTask, onExecuted }: { onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void }) {
+export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { chatId: string; onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void }) {
   const { isConnected } = useAccount();
   const { profile } = useNetwork();
   const { openConnectModal } = useConnectModal();
@@ -202,7 +202,16 @@ export function Workspace({ onTaskCreated, onOpenTask, onExecuted }: { onTaskCre
   const [preset, setPreset] = useState<TimerPreset>("fast");
   const [primaryInput, setPrimaryInput] = useState<string | null>(null);
   const [backupInput, setBackupInput] = useState<string | null>(null);
-  const [thread, setThread] = useState<Msg[]>([]);
+  const [thread, setThread] = useState<Msg[]>(() => {
+    const saved = loadChat<Msg>(profile.id, chatId);
+    nextId = Math.max(nextId, ...saved.map((m) => m.id + 1));
+    return saved;
+  });
+  useEffect(() => {
+    const first = thread.find((m): m is Extract<Msg, { role: "user" }> => m.role === "user");
+    const title = first ? (first.draft.text || first.draft.files[0]?.name || "New chat").split("\n")[0]! : "New chat";
+    saveChat(profile.id, chatId, title, thread);
+  }, [thread, profile.id, chatId]);
   const [thinking, setThinking] = useState(false);
   const [notice, setNotice] = useState("");
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
@@ -527,10 +536,6 @@ export function Workspace({ onTaskCreated, onOpenTask, onExecuted }: { onTaskCre
               </button>
               {pop.open === "settings" && (
                 <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
-                  <div className="mb-2 flex items-center justify-between gap-4">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-2">Settings</span>
-                    <NetworkToggle />
-                  </div>
                   <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
                   <label className="label" htmlFor="wr-primary">Primary worker</label>
                   <input id="wr-primary" className="field mono !text-xs" value={primary} onChange={(e) => setPrimaryInput(e.target.value.trim())} />

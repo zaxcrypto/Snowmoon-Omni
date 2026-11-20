@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentControl } from "@/components/AgentControl";
-import { AuditsLedger, LedgerFold } from "@/components/AuditsLedger";
+import { AuditsLedger } from "@/components/AuditsLedger";
 import { Header } from "@/components/Header";
 import { FloatView } from "@/components/FloatView";
 import { ProofLedgerView } from "@/components/ProofLedgerView";
@@ -12,6 +12,7 @@ import { ReactiveStatus } from "@/components/ReactiveStatus";
 import { TerminalDrawer } from "@/components/TerminalDrawer";
 import { Workspace } from "@/components/Workspace";
 import { useTasks } from "@/lib/hooks";
+import { newChatId } from "@/lib/chats";
 import { useNetwork } from "@/lib/network-provider";
 
 const TITLES: Record<Exclude<View, "new">, { title: string; sub: string }> = {
@@ -25,7 +26,7 @@ export default function Page() {
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(false);
   const [focusId, setFocusId] = useState<bigint | null>(null);
-  const [resetKey, setResetKey] = useState(0);
+  const [chatId, setChatId] = useState(() => newChatId());
   const restoredProfile = useRef<string | null>(null);
   const { profile } = useNetwork();
   const queryClient = useQueryClient();
@@ -41,9 +42,13 @@ export default function Page() {
     setDrawer(false);
     setWide(false);
     setFocusId(null);
-    setResetKey((key) => key + 1);
+    setChatId(window.localStorage.getItem(`snowmoon:activeChat:${profile.id}`) || newChatId());
     queryClient.clear();
   }, [profile.id, queryClient]);
+
+  useEffect(() => {
+    window.localStorage.setItem(`snowmoon:activeChat:${profile.id}`, chatId);
+  }, [chatId, profile.id]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);
@@ -62,17 +67,20 @@ export default function Page() {
       <Rail
         view={view}
         count={data?.count}
+        chatId={chatId}
+        terminalOpen={drawer}
+        onToggleTerminal={() => setDrawer((d) => !d)}
+        onOpenChat={(id) => { setChatId(id); setView("new"); }}
         onSelect={(v) => {
-          if (v === "new" && view === "new") setResetKey((k) => k + 1);
+          if (v === "new") setChatId(newChatId());
           setView(v);
         }}
       />
       <div className="shell-main">
-        <Header terminalOpen={drawer} onToggleTerminal={() => setDrawer((d) => !d)} />
+        <Header />
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
-            <Workspace key={`${profile.id}-${resetKey}`} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />
-            <LedgerFold key={`fold-${profile.id}`} onOpenLive={openTask} />
+            <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />
           </div>
           {view !== "new" && (
             <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">

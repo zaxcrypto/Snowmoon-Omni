@@ -5,10 +5,7 @@ import { useAccount, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
 import { formatUsdc } from "@/lib/format";
-import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
-import { Icon } from "./Icons";
-import { NetworkToggle } from "./NetworkToggle";
-import { ThemeToggle } from "./ThemeToggle";
+import { useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 
 function Wordmark() {
@@ -33,9 +30,7 @@ function Wordmark() {
   );
 }
 
-export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boolean; onToggleTerminal: () => void }) {
-  const { data: agent } = useAgentStatus();
-  const running = agent?.activeTasks?.length ?? 0;
+export function Header() {
   const { address, isConnected, chainId } = useAccount();
   const { switchChain, isPending: switching } = useSwitchChain();
   const { data: usdc } = useUsdc();
@@ -51,7 +46,6 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
           <span className="badge badge-accent">OMNI</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          <span className="badge hidden md:inline-flex">{profile.baseLabel}</span>
           {isConnected && !wrongChain && (
             <span className="badge mono !text-xs !text-ink" title="USDC balance">
               USDC · {formatUsdc(usdc?.balance)}
@@ -73,13 +67,7 @@ export function Header({ terminalOpen, onToggleTerminal }: { terminalOpen: boole
               {tx.pending ? "Minting…" : "Mint 1,000 Test USDC"}
             </button>
           ) : null}
-          <NetworkToggle />
-          <ThemeToggle />
           <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
-          <button className={`term-toggle ${terminalOpen ? "on" : ""}`} aria-pressed={terminalOpen} onClick={onToggleTerminal} title="Toggle the live agent terminal">
-            <Icon name="terminal" size={15} /> Terminal
-            {running > 0 && <span className="term-count">{running}</span>}
-          </button>
         </div>
       </div>
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
