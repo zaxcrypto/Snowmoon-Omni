@@ -213,11 +213,39 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     const el = scroller.current;
     if (el && stick.current) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [contentKey, open]);
+  useEffect(() => {
+    const card = ref.current;
+    if (!isLast || !card) return;
+    const box = scrollParent(card);
+    const target: HTMLElement | Window = box === document.scrollingElement ? window : box;
+    let follow = true;
+    const gap = () => box.scrollHeight - box.scrollTop - box.clientHeight;
+    const onScroll = () => { if (gap() < 80) follow = true; };
+    const onWheel = (e: WheelEvent) => { if (e.deltaY < 0 && !scroller.current?.contains(e.target as Node)) follow = false; };
+    const onTouch = () => { if (gap() > 80) follow = false; };
+    const onKey = (e: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(e.key)) follow = false; };
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (!follow) return;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => box.scrollTo({ top: box.scrollHeight, behavior: "smooth" }));
+    });
+    ro.observe(card);
+    target.addEventListener("scroll", onScroll, { passive: true });
+    target.addEventListener("wheel", onWheel as EventListener, { passive: true });
+    target.addEventListener("touchmove", onTouch, { passive: true });
+    window.addEventListener("keydown", onKey);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(raf);
+      target.removeEventListener("scroll", onScroll);
+      target.removeEventListener("wheel", onWheel as EventListener);
+      target.removeEventListener("touchmove", onTouch);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [isLast]);
   const stage = steps.filter((x) => x.state === "done").length + "/" + steps.length;
   const headline = refunded ? "Refunded" : settled ? "Complete" : dispute ? "Rejected" : s === 3 ? "Ready for your review" : "In progress";
-  useEffect(() => {
-    if (isLast) ref.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [isLast, s, !!pv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function reject() {
     const text = reason.trim().slice(0, 500);
@@ -285,7 +313,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       <div
         ref={scroller}
         className="jr-scroll"
-        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
+        onScroll={(e) => { const el = e.currentTarget; if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) stick.current = true; }}
+        onWheel={(e) => { if (e.deltaY < 0) stick.current = false; }}
+        onTouchMove={(e) => { const el = e.currentTarget; if (el.scrollHeight - el.scrollTop - el.clientHeight > 40) stick.current = false; }}
       >
       <ol className="jr-steps">
         {visible.map((x) => (
@@ -385,4 +415,12 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       {sheet && <TaskSheet task={task} initial={sheet} onClose={() => setSheet(null)} />}
     </div>
   );
+}
+
+function scrollParent(node: HTMLElement): HTMLElement {
+  for (let el = node.parentElement; el; el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if (oy === "auto" || oy === "scroll") return el;
+  }
+  return (document.scrollingElement as HTMLElement) ?? document.documentElement;
 }
