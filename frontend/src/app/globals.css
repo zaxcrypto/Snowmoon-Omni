@@ -407,7 +407,11 @@
   .jr-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.32s ease, opacity 0.25s ease; }
   .jr-collapse.is-open { grid-template-rows: 1fr; opacity: 1; }
   .jr-collapse > div { min-height: 0; overflow: hidden; }
-  .jr-scroll { max-height: 440px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-right: 6px; }
+  .jr-scroll { max-height: max(380px, calc(100vh - 240px)); overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; padding-right: 8px; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color 0.2s; }
+  .jr-scroll:hover { scrollbar-color: var(--border-2) transparent; }
+  .jr-scroll::-webkit-scrollbar { width: 6px; }
+  .jr-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+  .jr-scroll:hover::-webkit-scrollbar-thumb { background: var(--border-2); }
   .jr-steps { position: relative; list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; }
   .jr-steps::before { content: ""; position: absolute; left: 9px; top: 4px; bottom: 14px; width: 1.5px; background: var(--border); }
   .jr-step { animation: act-in 0.3s ease-out; }

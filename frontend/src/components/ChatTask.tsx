@@ -345,7 +345,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      {(delivered || refunded) && <div className="mt-3 flex flex-wrap items-center gap-2">
         {s === 3 && !dispute && (
           <>
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => setSheet("preview")}>Preview</button>
@@ -362,7 +362,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
           </>
         )}
         <button className="btn btn-sm" onClick={() => setSheet("trace")}>Proof</button>
-      </div>
+      </div>}
       {s === 3 && !isClient && !dispute && <p className="mt-2 text-[11px] text-muted-2">Connect the wallet that locked this task to accept or reject.</p>}
       {tx.pending && <p className="mt-2 text-xs text-muted">Confirm in your wallet. Settling pays the FloatPool back first, then the agent…</p>}
 
