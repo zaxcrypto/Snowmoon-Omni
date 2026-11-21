@@ -151,7 +151,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       detail: settled
         ? esc?.repaid && esc.agentNet
           ? `Paid in one transaction: FloatPool repaid ${usdc(esc.repaid)} USDC first, agent got ${usdc(esc.agentNet)} USDC.`
-          : `The agent received ${formatUsdc(task.budget)} USDC.`
+          : esc?.advanceTx && !esc.declined
+            ? "Paid in one transaction: FloatPool is repaid first, then the agent. Loading the split…"
+            : `The agent received ${formatUsdc(task.budget)} USDC.`
         : dispute
           ? `Reason: ${dispute.reason || "none"}. ${refundInfo?.state === "paid" ? "Refund sent." : "Refund pending until the escrow releases."}`
           : s === 3

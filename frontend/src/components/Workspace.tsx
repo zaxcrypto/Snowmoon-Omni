@@ -70,6 +70,14 @@ function usePopover() {
   return { open, setOpen, ref };
 }
 
+function lockedTaskFor(thread: Msg[], id: number): bigint | undefined {
+  for (const x of thread.slice(thread.findIndex((y) => y.id === id) + 1)) {
+    if (x.role === "assistant") return undefined;
+    if (x.role === "task") return BigInt(x.taskId);
+  }
+  return undefined;
+}
+
 const CHAIN_CHOICES = ["Base", "Ethereum", "Reactive", "Other"];
 
 function IntakeCard({ m, network, onContinue, busy }: {
@@ -122,8 +130,9 @@ function IntakeCard({ m, network, onContinue, busy }: {
   );
 }
 
-function AssistantBubble({ m, onLock, onIntake, network, budget, busy }: {
+function AssistantBubble({ m, onLock, onIntake, network, budget, busy, lockedTask }: {
   m: Extract<Msg, { role: "assistant" }>;
+  lockedTask?: bigint;
   onLock: (draft: Draft) => void;
   onIntake: (draft: Draft, params: { target?: string; chain?: string; budget?: string }) => void;
   network: string;
@@ -147,13 +156,20 @@ function AssistantBubble({ m, onLock, onIntake, network, budget, busy }: {
           {task.plan.length > 0 && (
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-[12px] text-muted">{task.plan.map((step, index) => <li key={index}>{step}</li>)}</ol>
           )}
-          <button
-            className="btn btn-sm btn-snow mt-3"
-            disabled={busy}
-            onClick={() => onLock({ ...m.draft, capability: task.capability, budget: budget || task.recommendedBudget, picked: true })}
-          >
-            Lock {budget || task.recommendedBudget} USDC &amp; Dispatch
-          </button>
+          {lockedTask !== undefined ? (
+            <div className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
+          ) : (
+            <>
+              <button
+                className="btn btn-sm btn-snow mt-3"
+                disabled={busy}
+                onClick={() => onLock({ ...m.draft, capability: task.capability, budget: budget || task.recommendedBudget, picked: true })}
+              >
+                Lock {budget || task.recommendedBudget} USDC &amp; Dispatch
+              </button>
+              <p className="mt-1.5 text-[11px] text-muted-2">Your wallet asks you to approve the USDC, then to lock it. Nothing moves until you confirm.</p>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -420,7 +436,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} />
+              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} />
             ) : m.role === "task" ? (
               <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} />
             ) : (
