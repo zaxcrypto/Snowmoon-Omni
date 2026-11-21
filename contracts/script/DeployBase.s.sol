@@ -43,6 +43,8 @@ contract DeployBase is Script {
         );
         pool.wireEscrow(address(escrow));
         escrow.wireFloatPool(address(pool));
+        uint256 firstTaskId = vm.envOr("FIRST_TASK_ID", uint256(0));
+        if (firstTaskId > 1) escrow.setFirstTaskId(firstTaskId);
         pool.setAgentAllowed(primary, true);
         pool.setAgentAllowed(backup, true);
         if (seed != 0) {

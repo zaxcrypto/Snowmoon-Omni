@@ -104,6 +104,96 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         usdc.approve(address(escrow), type(uint256).max);
     }
 
+    function test_Reactive_CallbackSkippedHealsStaleMirror() public {
+        vm.recordLogs();
+        uint256 id = _create(backup);
+        _relayLogs();
+        assertEq(reactive.activeTaskCount(), 1);
+
+        // Reactive misses delivery and settlement (e.g. it was in debt).
+        vm.prank(primary);
+        escrow.submitWork(id, "r");
+        vm.prank(client);
+        escrow.approveWork(id);
+        vm.getRecordedLogs();
+
+        vm.warp(block.timestamp + EXECUTION + 1);
+        vm.recordLogs();
+        escrow.triggerTick();
+        _relayLogs();
+        assertEq(system.callbackCount(), 1);
+
+        vm.recordLogs();
+        _deliverCallbacks();
+        _relayLogs();
+        assertEq(reactive.activeTaskCount(), 0);
+        assertFalse(reactive.wakeUpSubscribed());
+
+        vm.warp(block.timestamp + 60);
+        vm.recordLogs();
+        escrow.triggerTick();
+        _relayLogs();
+        assertEq(system.callbackCount(), 1);
+    }
+
+    function test_Reactive_MissedSubmitHealsToReviewTimeout() public {
+        vm.recordLogs();
+        uint256 id = _create(backup);
+        _relayLogs();
+        vm.prank(primary);
+        escrow.submitWork(id, "r");
+        vm.getRecordedLogs();
+
+        vm.warp(block.timestamp + HEARTBEAT + 1);
+        vm.recordLogs();
+        escrow.triggerTick();
+        _relayLogs();
+        vm.recordLogs();
+        _deliverCallbacks();
+        _relayLogs();
+        (MirrorStatusView st,,,,,,) = _mirror(id);
+        assertEq(uint8(st), 3);
+        assertEq(uint8(_status(id)), uint8(TaskStatus.SUBMITTED));
+
+        vm.warp(block.timestamp + REVIEW + reactive.SKIP_BACKOFF());
+        vm.recordLogs();
+        escrow.triggerTick();
+        _relayLogs();
+        vm.recordLogs();
+        _deliverCallbacks();
+        _relayLogs();
+        assertEq(uint8(_status(id)), uint8(TaskStatus.AUTO_RELEASED));
+        assertEq(reactive.activeTaskCount(), 0);
+    }
+
+    function test_Reactive_ForgetTask_OnlyOwner() public {
+        vm.recordLogs();
+        uint256 id = _create(backup);
+        _relayLogs();
+        vm.prank(client);
+        vm.expectRevert(SnowMoonReactive.NotOwner.selector);
+        reactive.forgetTask(id);
+        reactive.forgetTask(id);
+        assertEq(reactive.activeTaskCount(), 0);
+        assertFalse(reactive.wakeUpSubscribed());
+    }
+
+    function test_Escrow_SetFirstTaskId_Once() public {
+        SnowMoonEscrow fresh = new SnowMoonEscrow(address(proxy), address(reactive), address(usdc), 5e6, 15e6, 1_000e6);
+        vm.prank(client);
+        vm.expectRevert(SnowMoonEscrow.NotAdmin.selector);
+        fresh.setFirstTaskId(101);
+        fresh.setFirstTaskId(101);
+        assertEq(fresh.taskCount(), 100);
+        vm.expectRevert(SnowMoonEscrow.InvalidParams.selector);
+        fresh.setFirstTaskId(201);
+    }
+
+    function _mirror(uint256 id) internal view returns (MirrorStatusView, uint64, uint64, uint64, uint64, uint64, bool) {
+        (SnowMoonReactive.MirrorStatus st, uint64 a, uint64 b, uint64 c, uint64 d, uint64 e, bool f) = reactive.tasks(id);
+        return (MirrorStatusView(uint8(st)), a, b, c, d, e, f);
+    }
+
     // ───────────────────────────── helpers ─────────────────────────────
 
     function _create(address backup_) internal returns (uint256) {
@@ -634,7 +724,7 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
     // ─────────────────── reactive contract ───────────────────
 
     function test_Reactive_SubscribesToEscrowEvents() public view {
-        assertEq(system.subCount(), 10);
+        assertEq(system.subCount(), 11);
         (uint256 chainId, address target, uint256 topic0) = system.subs(0);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, address(escrow));
@@ -660,13 +750,13 @@ contract SnowMoonOmniTest is Test, ISnowMoonEscrowEvents {
         uint256 id = _create(backup);
         _relayLogs();
         // Sync + Swap V2 + Swap V3 on the wake-up pool, plus Cron
-        assertEq(system.subCount(), 14);
+        assertEq(system.subCount(), 15);
         assertTrue(reactive.wakeUpSubscribed());
-        (uint256 chainId, address target, uint256 topic0) = system.subs(10);
+        (uint256 chainId, address target, uint256 topic0) = system.subs(11);
         assertEq(chainId, BASE_SEPOLIA);
         assertEq(target, wakePool);
         assertEq(bytes32(topic0), keccak256("Sync(uint112,uint112)"));
-        (chainId, target, topic0) = system.subs(13);
+        (chainId, target, topic0) = system.subs(14);
         assertEq(chainId, block.chainid);
         assertEq(topic0, CRON10);
 
@@ -861,3 +951,5 @@ contract ReentrantERC20 {
         callbackEnabled = true;
     }
 }
+
+enum MirrorStatusView { NONE, ACTIVE, REASSIGNED, SUBMITTED, FINAL }

@@ -97,6 +97,13 @@ contract SnowMoonEscrow is AbstractCallback, ISnowMoonEscrowEvents {
         floatPool = IFloatPool(pool);
     }
 
+    /// @notice One-time, before the first task: start ids at `firstId` so a redeploy never reuses old task ids.
+    function setFirstTaskId(uint256 firstId) external {
+        if (msg.sender != admin) revert NotAdmin();
+        if (taskCount != 0 || firstId < 2) revert InvalidParams();
+        taskCount = firstId - 1;
+    }
+
     // ───────────────────────────── Views ─────────────────────────────
 
     function getTask(uint256 taskId) external view returns (Task memory) {

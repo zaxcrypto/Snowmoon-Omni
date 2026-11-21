@@ -47,7 +47,7 @@ export async function mcpCall(name: string, args: Record<string, unknown>, timeo
 
 export const SNOWMOON_RC: Record<RnkNetwork, `0x${string}`> = {
   mainnet: (process.env.REACTIVE_MAINNET_ADDRESS || "0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4") as `0x${string}`,
-  lasna: (process.env.REACTIVE_LASNA_ADDRESS || "0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151") as `0x${string}`,
+  lasna: (process.env.REACTIVE_LASNA_ADDRESS || "0x1E125Da78b8AC9eCbdA814B94f6BB2572E4b7D50") as `0x${string}`,
 };
 
 export interface RcHealth {

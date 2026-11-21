@@ -38,10 +38,10 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
 | `SnowMoonEscrow` | Base mainnet (8453) | [`0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db`](https://basescan.org/address/0xfd3b02772afcaa74023c90e8c3a6aca4dfcf21db) |
 | `SnowMoonFloatPool` | Base mainnet (8453) | [`0xf00150705188661fcd03d0dd35a97ad09e133bf6`](https://basescan.org/address/0xf00150705188661fcd03d0dd35a97ad09e133bf6) |
 | `SnowMoonReactive` | Reactive mainnet (1597) | [`0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4`](https://reactscan.net/address/0x9d620fd3be140f1c227876ccf208c8bd5e11d5a4) |
-| `SnowMoonEscrow` | Base Sepolia (84532) | [`0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41`](https://sepolia.basescan.org/address/0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41) |
-| `SnowMoonFloatPool` | Base Sepolia (84532) | [`0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F`](https://sepolia.basescan.org/address/0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F) |
+| `SnowMoonEscrow` | Base Sepolia (84532) | [`0xbDcb0Fb51346c34F0a31B8c026a9A9ad40a8F83F`](https://sepolia.basescan.org/address/0xbDcb0Fb51346c34F0a31B8c026a9A9ad40a8F83F) |
+| `SnowMoonFloatPool` | Base Sepolia (84532) | [`0x9F9F39beBF57CDbAce6e66dC43D45888926c9179`](https://sepolia.basescan.org/address/0x9F9F39beBF57CDbAce6e66dC43D45888926c9179) |
 | `MockUSDC (EIP-3009)` | Base Sepolia (84532) | [`0x76d216cfd5932179d43584a2fec15f7053c5ea95`](https://sepolia.basescan.org/address/0x76d216cfd5932179d43584a2fec15f7053c5ea95) |
-| `SnowMoonReactive` | Reactive Lasna (5318007) | [`0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151`](https://lasna.reactscan.net/address/0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151) |
+| `SnowMoonReactive` | Reactive Lasna (5318007) | [`0x1E125Da78b8AC9eCbdA814B94f6BB2572E4b7D50`](https://lasna.reactscan.net/address/0x1E125Da78b8AC9eCbdA814B94f6BB2572E4b7D50) |
 
 Mainnet five-act proof hashes (task #3): see [Mainnet proof run](#mainnet-proof-run-task-3-050-usdc-all-five-acts).
 
@@ -157,9 +157,9 @@ forge script script/DeployReactive.s.sol:WireReactive --rpc-url "$REACTIVE_RPC_U
 
 ### Current Base Sepolia / Lasna v5 deployment
 
-- Base Sepolia (chain 84532): Escrow `0x1175E7F8da7f8Ad26C0279ED58d26AC6C2858a41`, FloatPool `0xDfC8e33518F5FE330E917C45E2708b1BB1678F0F`, MockUSDC `0x76d216cfd5932179d43584a2fec15f7053c5ea95`.
-- Reactive Lasna (chain 5318007): `SnowMoonReactive` `0xF7b89b7eBB2198369D5BE8430ACc25969D8B1151`.
-- Base contracts were deployed at block `61057786`; the Reactive contract was deployed at block `8769523`.
+- Base Sepolia (chain 84532): Escrow `0xbDcb0Fb51346c34F0a31B8c026a9A9ad40a8F83F`, FloatPool `0x9F9F39beBF57CDbAce6e66dC43D45888926c9179`, MockUSDC `0x76d216cfd5932179d43584a2fec15f7053c5ea95`.
+- Reactive Lasna (chain 5318007): `SnowMoonReactive` `0x1E125Da78b8AC9eCbdA814B94f6BB2572E4b7D50`.
+- Base contracts were deployed at block `61747433`; the Reactive contract was deployed at block `8899438`. Testnet task ids start at #101 on this deployment.
 - Configured primary and backup agents: `0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4` and `0x0FCbD06cc0675F4baFD920E21d9046498337600E`.
 - Testnet agent: https://agent-production-3465c7d9.up.railway.app
 

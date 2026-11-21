@@ -4,7 +4,7 @@ pragma solidity ^0.8.29;
 import {ISystemContract} from "@reactive/src/interfaces/ISystemContract.sol";
 import {IReactive} from "@reactive/src/interfaces/IReactive.sol";
 import {AbstractReactive} from "@reactive/src/base/AbstractReactive.sol";
-import {ISnowMoonEscrowEvents} from "./SnowMoonTypes.sol";
+import {ISnowMoonEscrowEvents, TaskStatus} from "./SnowMoonTypes.sol";
 
 interface ISnowMoonPoolEvents {
     event CircuitBreakerReset();
@@ -51,6 +51,8 @@ contract SnowMoonReactive is AbstractReactive {
     uint64 public constant CALLBACK_GAS_LIMIT = 1_000_000;
     /// @notice Seconds to wait for a requested callback to confirm before requesting it again.
     uint64 public constant CALLBACK_COOLDOWN = 20;
+    /// @notice Back-off after the escrow skips a timer callback, so a stale mirror cannot spam callbacks.
+    uint64 public constant SKIP_BACKOFF = 120;
     uint64 public constant CB_WINDOW = 600;
     uint256 public constant CB_THRESHOLD = 3;
     uint256 public constant QUARANTINE_STRIKES = 2;
@@ -58,6 +60,7 @@ contract SnowMoonReactive is AbstractReactive {
     uint256 public constant MAX_SCAN_PER_REACT = 12;
     uint256 public constant MAX_CALLBACKS_PER_REACT = 3;
 
+    bytes4 internal constant ESCALATION_SELECTOR = bytes4(keccak256("onEscalationApproved(address,uint256)"));
     address internal constant LEGACY_SYSTEM_ADDR = 0x0000000000000000000000000000000000fffFfF;
     uint256 internal constant SYNC_TOPIC_0 = uint256(keccak256("Sync(uint112,uint112)"));
     uint256 internal constant SWAP_V2_TOPIC_0 =
@@ -141,6 +144,7 @@ contract SnowMoonReactive is AbstractReactive {
         _escrowSubscription(ISnowMoonEscrowEvents.HeartbeatTick.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.EscalationRequested.selector);
         _escrowSubscription(ISnowMoonEscrowEvents.AgentRevived.selector);
+        _escrowSubscription(ISnowMoonEscrowEvents.CallbackSkipped.selector);
         SYSTEM.subscribe(
             ORIGIN_CHAIN_ID,
             floatPool,
@@ -151,6 +155,16 @@ contract SnowMoonReactive is AbstractReactive {
         );
         emit EscrowSet(escrow_);
         emit Wired(escrow_, floatPool_);
+    }
+
+    /// @notice Escape hatch: stop watching a task whose escrow events were missed (e.g. while in debt).
+    function forgetTask(uint256 taskId) external onlyOwner {
+        MirroredTask storage t = tasks[taskId];
+        if (t.status == MirrorStatus.NONE || t.status == MirrorStatus.FINAL) return;
+        t.status = MirrorStatus.FINAL;
+        _removeActive(taskId);
+        _syncWakeUp();
+        emit TaskMirrored(taskId, MirrorStatus.FINAL, 0, 0);
     }
 
     /// @notice Pausing drops the paid wake-up subscriptions and stops callback requests; mirroring continues.
@@ -286,6 +300,22 @@ contract SnowMoonReactive is AbstractReactive {
         ) {
             t.status = MirrorStatus.FINAL;
             _removeActive(taskId);
+        } else if (topic0 == ISnowMoonEscrowEvents.CallbackSkipped.selector) {
+            // The escrow refused a callback: its state is the source of truth, so heal the mirror from it.
+            TaskStatus escrowStatus = TaskStatus(uint8(uint256(bytes32(log_.data[0:32]))));
+            if (escrowStatus >= TaskStatus.APPROVED) {
+                t.status = MirrorStatus.FINAL;
+                _removeActive(taskId);
+            } else if (bytes4(bytes32(log_.topic2)) == ESCALATION_SELECTOR) {
+                return;
+            } else {
+                if (escrowStatus == TaskStatus.SUBMITTED && t.status != MirrorStatus.SUBMITTED) {
+                    // WorkSubmitted was missed; the escrow re-checks the real review deadline on every timeout.
+                    t.status = MirrorStatus.SUBMITTED;
+                    t.reviewDeadline = 0;
+                }
+                t.pendingCallbackUntil = uint64(block.timestamp) + SKIP_BACKOFF;
+            }
         } else {
             return;
         }
