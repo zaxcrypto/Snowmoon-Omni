@@ -4,10 +4,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { usePublicClient, useAccount, useSignMessage } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
-import { capabilityById } from "@/lib/capabilities";
+import { capabilityById, isCctpSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
-import { useChainNow, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
+import { useCctpCheckpoint, useChainNow, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
 import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./AgentActivity";
@@ -35,6 +35,10 @@ function useChatTask(id: bigint) {
 
 const LIVE: Record<string, string> = {
   work: "Agent is working",
+  burn: "Burning USDC on the source chain",
+  attest: "Waiting for Circle's attestation",
+  mint: "Minting on the destination chain",
+  payout: "Sending USDC to the recipient",
   watch: "Watching heartbeats and deadlines",
   esc: "Hiring a specialist",
   deliver: "Writing the report",
@@ -102,6 +106,8 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const acts = useTaskActivity(task.id);
   const live = s <= 3 && !dispute;
   const state = useTaskState(task.id.toString(), s <= 2);
+  const isCctp = isCctpSpec(task.targetCodeOrSpec);
+  const { data: cp } = useCctpCheckpoint(task.id.toString(), isCctp, s <= 2);
   useEffect(() => {
     if (!live) return;
     const t = setInterval(() => setTick(Date.now()), 1_000);
@@ -129,6 +135,30 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       state: s <= 2 ? "active" : "done",
     },
   ];
+  if (isCctp) {
+    const sp = cp?.spec;
+    const SRC = cp?.explorers.src ?? B, DST = cp?.explorers.dst ?? B;
+    const lbl = (id?: string) => ({ "base-sepolia": "Base Sepolia", "unichain-sepolia": "Unichain Sepolia", "arc-testnet": "Arc Testnet" } as Record<string, string>)[id ?? ""] ?? id ?? "";
+    const by = (x?: { by?: string }) => (x?.by ? ` · by ${x.by.split(" ")[0]} agent` : "");
+    const burnOk = !!cp?.burn?.verified, attOk = !!cp?.attestation, mintOk = !!cp?.mint?.verified, delOk = !!cp?.delivery?.verified;
+    const work = steps.findIndex((x) => x.key === "work");
+    steps.splice(work + 1, 0,
+      { key: "burn", title: burnOk ? `Burned ${cp!.quote.burnAmount} USDC on ${lbl(sp?.src)}` : cp?.burn?.tx ? "Burn submitted, verifying on the official RPC" : "Burning USDC via CCTP V2",
+        detail: burnOk ? `depositForBurn confirmed with status 1 in block ${cp!.burn!.block}${by(cp!.burn)}. Checkpoint BURN_SUBMITTED saved.` : "The agent's Circle wallet signs depositForBurn. No wallet pop-up for you.",
+        state: burnOk ? "done" : cp ? "active" : "todo", tx: cp?.burn?.tx ? [{ hash: cp.burn.tx, base: SRC, label: "burn" }] : undefined },
+      ...(cp?.failover?.callbackTx ? [{ key: "rfail", title: "Reactive failed the bridge over to the backup agent", detail: "The primary stopped after the burn. Reactive saw the missed heartbeat on-chain, recorded a strike and reassigned the job; the backup resumed from the saved checkpoint.", state: "done" as const,
+        tx: [{ hash: cp.failover.callbackTx, base: B, label: "failover" }, ...(cp.failover.reactiveTx ? [{ hash: cp.failover.reactiveTx, base: R, label: "reactive" }] : [])] }] : []),
+      { key: "attest", title: attOk ? "Circle attestation verified" : "Waiting for Circle's attestation", detail: attOk ? `Iris V2 message matches the burn; ${cp!.attestation!.signers.length} signature(s) from enabled attesters${by(cp!.attestation)}. Checkpoint ATTESTATION_READY.` : "Circle's Iris service signs the burn so it can be minted on the other chain.",
+        state: attOk ? "done" : burnOk ? "active" : "todo" },
+      { key: "mint", title: mintOk ? `Minted on ${lbl(sp?.dst)}` : `Minting on ${lbl(sp?.dst)}`, detail: mintOk ? `receiveMessage confirmed with status 1${cp!.mint!.block ? ` in block ${cp!.mint!.block}` : ""}${by(cp!.mint)}. Checkpoint MINT_SUBMITTED.` : "MessageTransmitterV2.receiveMessage mints the USDC to the agent's Circle wallet.",
+        state: mintOk ? "done" : attOk ? "active" : "todo", tx: cp?.mint?.tx ? [{ hash: cp.mint.tx, base: DST, label: "mint" }] : undefined },
+      { key: "payout", title: delOk ? `Delivered ${sp!.amount} USDC to ${sp!.recipient.slice(0, 6)}…${sp!.recipient.slice(-4)}` : `Sending ${sp?.amount ?? ""} USDC to the recipient`, detail: delOk ? `Exact USDC Transfer verified on ${lbl(sp?.dst)}'s official RPC${by(cp!.delivery)}. Checkpoint TRANSFER_DELIVERED.` : "Exact amount, checked against the official RPC before the task is marked done.",
+        state: delOk ? "done" : mintOk ? "active" : "todo", tx: cp?.delivery?.tx ? [{ hash: cp.delivery.tx, base: DST, label: "delivery" }] : undefined },
+    );
+    const w = steps[work]!;
+    if (!failover) w.title = delivered || refunded ? "Agent finished the bridge" : beats ? "Agent is running the bridge" : "Waking up the agent";
+    if (cp || delivered) w.state = "done";
+  }
   if (esc?.requestTx) {
     steps.push({
       key: "esc",
@@ -154,7 +184,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   } else {
     steps.push({
       key: "deliver",
-      title: delivered ? "Report delivered and fingerprinted on-chain" : "Report on its way",
+      title: isCctp ? (delivered ? "Proof report fingerprinted on-chain" : "Proof report on its way") : delivered ? "Report delivered and fingerprinted on-chain" : "Report on its way",
       detail: delivered
         ? "The report's SHA-256 fingerprint is stored on-chain, so nobody can swap it later."
         : "When the agent finishes, its report fingerprint is written on-chain.",
@@ -288,7 +318,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-[13.5px] font-semibold text-ink">Task #{task.id.toString()} · {headline}</span>
-          <span className="jr-cap">{capabilityById(capability).label}</span>
+          <span className="jr-cap">{isCctp ? "Cross-chain USDC" : capabilityById(capability).label}</span>
           <span className="mono text-[11px] text-muted-2">{stage}</span>
         </div>
         <button className="btn btn-sm" onClick={() => onOpenTerminal(task.id)}><Icon name="terminal" size={14} /> Live terminal</button>
@@ -344,6 +374,14 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
           </div>
           <button className="btn btn-sm mt-2" disabled={restarting || !isClient} title={!isClient ? "Connect the wallet that locked this task" : undefined} onClick={() => void restart()}>
             {restarting ? "Resuming…" : "Resume task"}
+          </button>
+        </div>
+      )}
+      {isCctp && s <= 2 && state.data?.actionRequired && (
+        <div className="jr-stall">
+          <div><b>Action required.</b> {state.data.reason} Your fee is safe in escrow and is refunded if the deadline passes ({formatDuration(Math.max(0, execLeft))} left).</div>
+          <button className="btn btn-sm mt-2" disabled={restarting || !isClient} title={!isClient ? "Connect the wallet that locked this task" : undefined} onClick={() => void restart()}>
+            {restarting ? "Checking…" : "Re-run pre-flight"}
           </button>
         </div>
       )}

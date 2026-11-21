@@ -108,6 +108,7 @@ export interface AgentStatus {
   circuitBreaker?: { tripped: boolean; paused: boolean };
   ai?: { engine: string; models: Record<string, string>; specialistModel?: string; geminiModel?: string };
   forceSpecialist?: boolean;
+  cctp?: { enabled: boolean; crashAfterBurn: boolean; missingEnv: string[] };
   specialist?: Address | null;
   floatPool?: Address | null;
   indexer?: { ready: boolean; baseBlock?: string; reactiveBlock?: string; error: string | null; reactiveError: string | null };
@@ -133,7 +134,7 @@ export function useAgentControl() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const call = useCallback(
-    async (action: "kill-primary" | "revive-primary" | "force-specialist" | "demo/escalate", body?: Record<string, unknown>) => {
+    async (action: "kill-primary" | "revive-primary" | "force-specialist" | "demo/escalate" | "demo/crash-after-burn", body?: Record<string, unknown>) => {
       setPending(true);
       setError("");
       try {
@@ -423,6 +424,55 @@ export interface TaskState {
   refund: RefundStatus | null;
   job?: { role: "primary" | "backup"; phase: string; error: string | null; lastHeartbeatAt: number | null } | null;
   agentOnline?: boolean;
+}
+
+export interface ChainBalance { chain: string; label: string; usdc: string; gas: string; gasSymbol: string; error?: string }
+export interface CircleWalletInfo {
+  enabled: boolean; configured?: boolean; missing?: string[]; error?: string; address?: Address;
+  balances?: ChainBalance[]; explorers?: Record<string, string>; checkedAt?: string;
+}
+
+/** The agent's Circle developer-controlled EOA with live balances read from each chain's official RPC. */
+export function useCircleWallet(enabled = true) {
+  const { profile } = useNetwork();
+  return useQuery({
+    queryKey: ["circle-wallet", profile.id],
+    enabled: enabled && profile.id !== "mainnet",
+    refetchInterval: 20_000,
+    retry: false,
+    queryFn: async (): Promise<CircleWalletInfo> => {
+      const res = await fetch(`${profile.agentUrl}/circle/wallet`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
+    },
+  });
+}
+
+export interface CctpTxStep { circleId?: string; tx?: string; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
+export interface CctpCheckpoint {
+  taskId: string; stage: "NEW" | "BURN_SUBMITTED" | "ATTESTATION_READY" | "MINT_SUBMITTED" | "TRANSFER_DELIVERED";
+  spec: { src: string; dst: string; amount: string; recipient: Address }; wallet: Address;
+  quote: { feeBps: number; maxFee: string; burnAmount: string; finality: number };
+  approve?: CctpTxStep; burn?: CctpTxStep; mint?: CctpTxStep; delivery?: CctpTxStep;
+  attestation?: { nonce: string; signers: string[]; threshold: number | null; at: string; by: string };
+  failover?: { reactiveTx?: string; callbackTx?: string };
+  history: { stage: string; at: string; by: string }[];
+  explorers: { src: string; dst: string };
+}
+
+export function useCctpCheckpoint(taskId: string, enabled: boolean, live: boolean) {
+  const { profile } = useNetwork();
+  return useQuery({
+    queryKey: ["cctp", profile.id, taskId],
+    enabled,
+    refetchInterval: enabled && live ? 4_000 : false,
+    retry: false,
+    queryFn: async (): Promise<CctpCheckpoint | null> => {
+      const res = await fetch(`${profile.agentUrl}/tasks/${taskId}/cctp`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return ((await res.json()) as { checkpoint: CctpCheckpoint | null }).checkpoint;
+    },
+  });
 }
 
 export function useTaskState(taskId: string, enabled: boolean) {

@@ -28,6 +28,11 @@ import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
+import { circleMissingEnv, walletOverview } from "./circle.js";
+import {
+  AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
+  parseCctpSpec, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
+} from "./cctp.js";
 import { REACTIVE_MCP_URL, describeHealth, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 
 const RNK_NETWORK: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
@@ -71,6 +76,8 @@ const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"
   Number(process.env.ESCALATION_TIMEOUT_MS) || 300_000);
 let forceSpecialist = process.env.FORCE_SPECIALIST === "true";
 const forcedTasks = new Set<string>();
+const CCTP_ENABLED = NETWORK_PROFILE.name !== "base";
+let crashAfterBurn = false;
 const USDC_ADDRESS = (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc) as Address;
 const SPECIALIST_PRICE_USDC = process.env.SPECIALIST_PRICE_USDC || (chain.network === "base" ? "0.03" : "0.6");
 const SPECIALIST_PRICE = parseUnits(SPECIALIST_PRICE_USDC, 6);
@@ -246,12 +253,14 @@ async function startJob(role: Role, task: OnchainTask, key: string) {
   };
   jobs.set(key, job);
   const tier = TIER_NAMES[task.tier] ?? "FAST_SCAN";
+  const cctpSpec = CCTP_ENABLED ? parseCctpSpec(task.targetCodeOrSpec) : null;
   if (cancelRequested) {
     log(role, `task #${task.id} cancelled by client; heartbeat hold until execution deadline`);
   } else {
     log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
     void rcHealth(RNK_NETWORK).then((h) => indexer.push(h.error ? "warn" : "reactive", `#${task.id} ${describeHealth(h)}`));
-    indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
+    if (cctpSpec) indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing cross-chain USDC job #${task.id}: ${cctpSpec.amount} USDC ${cctpSpec.src} -> ${cctpSpec.dst} -> ${cctpSpec.recipient}`);
+    else indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
   }
 
   try {
@@ -259,6 +268,7 @@ async function startJob(role: Role, task: OnchainTask, key: string) {
     job.timer = setInterval(() => void heartbeat(job), everySec * 1000);
     await heartbeat(job);
     if (job.phase === "cancelled" || job.phase !== "auditing") return;
+    if (cctpSpec) { await runCctpJob(role, task, job, cctpSpec); return; }
 
     const [result] = await Promise.all([
       router.audit({
@@ -324,6 +334,60 @@ async function startJob(role: Role, task: OnchainTask, key: string) {
     stopJob(job, lost ? "lost" : "failed", msg);
     log(role, `task #${task.id} ${lost ? "lost to failover" : "failed"}: ${msg}`);
     indexer.push("warn", `${agentName(role)} ${lost ? "lost audit #" + task.id + " to failover" : "failed audit #" + task.id + ": " + msg.slice(0, 140)}`);
+  }
+}
+
+async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpec) {
+  const id = task.id;
+  const live = () => alive[role] && job.phase === "auditing";
+  try {
+    if (role === "backup") {
+      const loop = indexer.proof(id).loops.find((l) => l.kind === "failover");
+      await noteFailover(id.toString(), { reactiveTx: loop?.reactiveTx, callbackTx: loop?.callbackTx });
+      indexer.push("reactive", `#${id} Reactive failover -> ${agentName("backup")} takes over the bridge${loop?.callbackTx ? ` (Reactive Failover Tx: ${loop.callbackTx})` : ""}`);
+      const h = await rcHealth(RNK_NETWORK, true);
+      indexer.push(h.error ? "warn" : "reactive", `#${id} Backup checked Reactive MCP get_rc_health before resuming: ${describeHealth(h)}`);
+    }
+    const result = await runCctp({
+      taskId: id, role, agentLabel: agentName(role), spec, signal: job.abort.signal, active: live,
+      push: (level, text) => { if (live()) indexer.push(level, text); },
+      afterBurnVerified: () => {
+        if (role !== "primary" || !crashAfterBurn) return;
+        crashAfterBurn = false;
+        indexer.push("alert", `#${id} SIMULATED MID-BRIDGE CRASH: ${agentName("primary")} halts after the verified burn, before minting. The burned USDC is safe in CCTP; Reactive will see the missed heartbeat on-chain and fail over to the Backup Agent`);
+        killPrimary();
+      },
+    });
+    if (!live()) return;
+    await mkdir(REPORT_DIR, { recursive: true });
+    await writeFile(path.join(REPORT_DIR, `${id}.md`), result.markdown, "utf8");
+    await kvSet(`report:${id}`, result.markdown);
+    await kvSet(`pause:${id}`, "");
+    const uri = `${PUBLIC_URL}/reports/${id}#sha256=${result.sha256}`;
+    indexer.push("info", `#${id} cross-chain proof report hashed (sha256:${result.sha256.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
+    job.phase = "submitting";
+    if (job.timer) clearInterval(job.timer);
+    job.timer = null;
+    job.submitTx = await chain.submitWork(role, id, uri);
+    job.phase = "submitted";
+    log(role, `task #${id} cross-chain delivery submitted ${job.submitTx}`);
+  } catch (e) {
+    if (e instanceof AgentHalted || ["halted", "lost", "cancelled"].includes(job.phase)) return;
+    if (e instanceof PreflightBlocked) {
+      const reason = `Pre-flight blocked, no funds moved: ${e.message}`;
+      await kvSet(`pause:${id}`, JSON.stringify({ reason, urls: [], since: new Date().toISOString(), executionDeadline: job.executionDeadline, kind: "cctp-preflight" }));
+      job.phase = "awaiting_source";
+      job.error = reason;
+      indexer.push("alert", `#${id} Action Required · ${reason.slice(0, 400)} — fix it and press Re-run pre-flight, or the escrow refunds you at the deadline`);
+      return;
+    }
+    const msg = errMsg(e);
+    const lost = /NotActiveAgent|InvalidStatus/.test(msg);
+    stopJob(job, lost ? "lost" : "failed", msg);
+    const cp = await loadCheckpoint(id.toString());
+    indexer.push(lost ? "warn" : "alert", lost
+      ? `${agentName(role)} lost cross-chain job #${id} to failover`
+      : `#${id} cross-chain step failed at ${cp?.stage ?? "NEW"}: ${msg.slice(0, 200)} — checkpoint kept, nothing is repeated; Resume retries from here, or Reactive hands it to the backup`);
   }
 }
 
@@ -448,6 +512,7 @@ function statusBody() {
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     forceSpecialist,
     forcedTasks: [...forcedTasks],
+    cctp: { enabled: CCTP_ENABLED, crashAfterBurn, missingEnv: CCTP_ENABLED ? circleMissingEnv() : [] },
     specialist: specialistAccount?.address ?? null,
     floatPool: process.env.FLOAT_POOL_ADDRESS ?? null,
     usdc: USDC_ADDRESS || null,
@@ -507,6 +572,23 @@ const chatHandler: express.RequestHandler = async (req, res) => {
   const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
   if (!preflightAllowed(ip)) { res.status(429).json({ error: "Chat limit reached (30 per 10 minutes). Try again shortly." }); return; }
   try {
+    const cctpOverride = (body as { cctp?: unknown }).cctp;
+    const overrides: CctpFields = cctpOverride && typeof cctpOverride === "object"
+      ? Object.fromEntries(Object.entries(cctpOverride as Record<string, unknown>).filter(([k, v]) => ["src", "dst", "amount", "recipient"].includes(k) && typeof v === "string")) as CctpFields
+      : {};
+    if (CCTP_ENABLED && (Object.keys(overrides).length || looksCrossChain(message))) {
+      const parsed = await parseCctpIntent(message, overrides);
+      const pf = await runPreflight(parsed.fields, parsed.ambiguous);
+      const fails = pf.checks.filter((c) => c.status === "fail");
+      const reply = pf.ok && pf.spec
+        ? `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. The agent's Circle wallet signs every step, so you won't get wallet pop-ups after locking the fee.`
+        : pf.missing.length || pf.ambiguous.length
+          ? "Action required: I need a few details before anything moves. Nothing has been locked or sent."
+          : `Pre-flight blocked: ${fails.map((c) => c.label).join(", ")}. Nothing has been locked or sent.`;
+      indexer.push("info", `Chat route · CROSS_CHAIN via ${parsed.router} · pre-flight ${pf.ok ? "passed" : "blocked"} (${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks)`);
+      res.json({ intent: "CROSS_CHAIN", reply, crossChain: { ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null }, router: { provider: parsed.router.startsWith("gemini") ? "gemini" : "heuristic", model: parsed.router } });
+      return;
+    }
     const history = Array.isArray(body.history)
       ? (body.history as { role?: unknown; content?: unknown }[])
           .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
@@ -555,6 +637,45 @@ const chatHandler: express.RequestHandler = async (req, res) => {
   }
 };
 app.post("/chat", chatHandler);
+let walletCache: { at: number; body: Awaited<ReturnType<typeof walletOverview>> } | null = null;
+app.get("/circle/wallet", async (req, res) => {
+  if (!CCTP_ENABLED) { res.json({ enabled: false }); return; }
+  if (!walletCache || Date.now() - walletCache.at > 15_000 || req.query.fresh) walletCache = { at: Date.now(), body: await walletOverview() };
+  res.json({ enabled: true, checkedAt: new Date(walletCache.at).toISOString(), ...walletCache.body });
+});
+app.post("/cctp/preflight", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "cross-chain tasks are testnet-only" }); return; }
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  const fields: CctpFields = {};
+  for (const k of ["src", "dst", "amount", "recipient"] as const) if (typeof b[k] === "string" && (b[k] as string).trim()) fields[k] = (b[k] as string).trim();
+  try {
+    const pf = await runPreflight(fields);
+    res.json({ ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null });
+  } catch (e) { res.status(500).json({ error: errMsg(e) }); }
+});
+app.get("/tasks/:taskId/cctp", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const cp = await loadCheckpoint(id);
+  if (!cp) { res.json({ checkpoint: null }); return; }
+  const loop = indexer.proof(BigInt(id)).loops.find((l) => l.kind === "failover");
+  const { attestation, ...rest } = cp;
+  res.json({
+    checkpoint: {
+      ...rest,
+      failover: cp.failover ?? (loop?.callbackTx ? { reactiveTx: loop.reactiveTx, callbackTx: loop.callbackTx } : undefined),
+      attestation: attestation ? { nonce: attestation.nonce, signers: attestation.signers, threshold: attestation.threshold, at: attestation.at, by: attestation.by } : undefined,
+    },
+  });
+});
+app.post("/demo/crash-after-burn", (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "testnet only" }); return; }
+  crashAfterBurn = (req.body ?? {}).enabled !== false;
+  indexer.push(crashAfterBurn ? "warn" : "info", crashAfterBurn
+    ? "Workforce control armed: Simulate Mid-Bridge Crash (Post-Burn) -> the Primary Agent will halt right after its next verified CCTP burn"
+    : "Workforce control disarmed: mid-bridge crash simulation off");
+  res.json(statusBody());
+});
 app.post("/preflight", chatHandler);
 function setForceMode(req: express.Request, res: express.Response) {
   const body = (req.body ?? {}) as { enabled?: unknown; taskId?: unknown };
@@ -894,9 +1015,11 @@ app.post("/tasks/:taskId/restart", async (req, res) => {
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   const role: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
   const job = jobs.get(jobKey(role, task.id));
-  if (job && ["auditing", "awaiting_source", "submitting", "submitted"].includes(job.phase)) { res.json({ restarted: false, running: true, phase: job.phase }); return; }
+  const cctpBlocked = !!job && job.phase === "awaiting_source" && !!parseCctpSpec(task.targetCodeOrSpec);
+  if (job && !cctpBlocked && ["auditing", "awaiting_source", "submitting", "submitted"].includes(job.phase)) { res.json({ restarted: false, running: true, phase: job.phase }); return; }
   if (!alive[role]) { res.status(409).json({ error: `the ${role} agent is offline; Reactive hands the job to the backup automatically` }); return; }
   log(role, `task #${id} restart requested by the client`);
+  if (cctpBlocked && job) { await kvSet(`pause:${id}`, ""); stopJob(job, "halted", "re-running pre-flight"); }
   await consider(task.id);
   res.json({ restarted: true });
 });
@@ -1077,6 +1200,7 @@ async function main() {
       indexer.noteSpecialist(BigInt(r.taskId), r.specialistTx, r.specialistPrice, r.specialistModel, r.specialistProvider, r.specialistFallbacks);
     }
   }
+  setCheckpointNamespace(chain.escrow);
   await watch();
 }
 

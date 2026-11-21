@@ -23,7 +23,11 @@ export function encodeSpec(capability: CapabilityId, text: string, files: Attach
   return [`[snowmoon:capability=${capability}]`, base, ...blocks].filter(Boolean).join("\n\n");
 }
 
-export function describeSpec(spec: string): { capability: CapabilityId; title: string } {
+export const CCTP_TAG = "[snowmoon:cctp]";
+export const isCctpSpec = (spec: string) => spec.startsWith(CCTP_TAG);
+
+export function describeSpec(spec: string): { capability: CapabilityId; title: string; cctp?: boolean } {
+  if (isCctpSpec(spec)) return { capability: "analysis", title: (spec.split("\n")[1] ?? "Cross-chain USDC transfer").slice(0, 80), cctp: true };
   const m = /^\[snowmoon:capability=([a-z-]+)\]\s*/.exec(spec);
   const capability = (m ? capabilityById(m[1]!).id : "security-audit") as CapabilityId;
   const body = m ? spec.slice(m[0].length) : spec;

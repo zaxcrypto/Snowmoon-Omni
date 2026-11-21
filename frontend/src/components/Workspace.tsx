@@ -31,8 +31,17 @@ import { loadChat, saveChat } from "@/lib/chats";
 
 type Mode = "chat";
 
+type CctpFields = { src?: string; dst?: string; amount?: string; recipient?: string };
+interface PreflightCheck { id: string; label: string; status: "pass" | "fail" | "warn" | "skip"; detail: string }
+interface CrossChainPreflight {
+  ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; checks: PreflightCheck[];
+  spec: { src: string; dst: string; amount: string; recipient: string } | null; specText: string | null;
+  quote: { feeBps: number; maxFee: string; burnAmount: string } | null; wallet: string | null; checkedAt: string;
+}
+
 interface ChatResponse {
-  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE";
+  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE" | "CROSS_CHAIN";
+  crossChain?: CrossChainPreflight;
   reply: string;
   task?: { scope: string; capability: CapabilityId; recommendedBudget: string; plan: string[] };
   missing?: string[];
@@ -41,7 +50,7 @@ interface ChatResponse {
   router: { provider: "near-ai" | "gemini" | "heuristic"; model: string };
 }
 
-interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string; picked?: boolean }
+interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string; picked?: boolean; spec?: string }
 
 type Msg =
   | { id: number; role: "user"; draft: Draft; mode: Mode }
@@ -130,7 +139,83 @@ function IntakeCard({ m, network, onContinue, busy }: {
   );
 }
 
-function AssistantBubble({ m, onLock, onIntake, network, budget, busy, lockedTask }: {
+const CCTP_CHAINS = [
+  { id: "base-sepolia", label: "Base Sepolia" },
+  { id: "unichain-sepolia", label: "Unichain Sepolia" },
+  { id: "arc-testnet", label: "Arc Testnet" },
+];
+const chainLabel = (id?: string) => CCTP_CHAINS.find((c) => c.id === id)?.label ?? id ?? "?";
+const MARK: Record<PreflightCheck["status"], string> = { pass: "✓", fail: "✕", warn: "!", skip: "–" };
+
+/** Pre-Flight Rules Board: every rule is checked by the agent against official RPCs and Circle before anything is locked or moved. */
+function CrossChainCard({ m, busy, lockedTask, onRecheck, onLock }: {
+  m: Extract<Msg, { role: "assistant" }>;
+  busy: boolean;
+  lockedTask?: bigint;
+  onRecheck: (fields: CctpFields) => void;
+  onLock: (fee: string, fields: CctpFields) => void;
+}) {
+  const pf = m.data.crossChain!;
+  const rc = useReactiveMcp().data?.current;
+  const rcDown = reactiveOffline(rc);
+  const [src, setSrc] = useState(pf.fields.src ?? "");
+  const [dst, setDst] = useState(pf.fields.dst ?? "");
+  const [amount, setAmount] = useState(pf.fields.amount ?? "");
+  const [recipient, setRecipient] = useState(pf.fields.recipient ?? "");
+  const [fee, setFee] = useState("1");
+  const fieldIssue = pf.missing.length > 0 || pf.ambiguous.length > 0 || pf.checks.some((c) => c.status === "fail" && ["fields", "chains", "amount", "recipient", "bytecode"].includes(c.id));
+  const fields = { src: src || undefined, dst: dst || undefined, amount: amount.trim() || undefined, recipient: recipient.trim() || undefined };
+  const status = pf.ok ? "Ready" : fieldIssue ? "Action required" : "Blocked";
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-semibold text-ink">Pre-Flight Rules Board</span>
+        <span className={`text-[11.5px] font-medium ${pf.ok ? "text-pos" : "text-neg"}`}>{status}</span>
+        <span className="text-[11px] text-muted-2">checked {new Date(pf.checkedAt).toLocaleTimeString()}</span>
+      </div>
+      <ul className="pf-list mt-2">
+        {pf.checks.map((c) => (
+          <li key={c.id} className={`pf-row is-${c.status}`}>
+            <span className="pf-mark" aria-hidden="true">{MARK[c.status]}</span>
+            <span className="min-w-0"><span className="text-ink-2">{c.label}</span><span className="pf-detail">{c.detail}</span></span>
+          </li>
+        ))}
+      </ul>
+      {lockedTask === undefined && fieldIssue && (
+        <div className="mt-3">
+          <div className="text-[11px] text-muted-2">From</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${src === c.id ? "pill-on" : ""}`} onClick={() => setSrc(c.id)}>{c.label}</button>)}</div>
+          <div className="mt-2 text-[11px] text-muted-2">To</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${dst === c.id ? "pill-on" : ""}`} onClick={() => setDst(c.id)}>{c.label}</button>)}</div>
+          <div className="mt-2 grid gap-2 sm:grid-cols-[120px_1fr]">
+            <label className="text-[11px] text-muted-2">Amount (USDC)<input className="field mt-1 !w-full !text-xs" inputMode="decimal" placeholder="10" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+            <label className="text-[11px] text-muted-2">Recipient (full 0x address)<input className="field mono mt-1 !w-full !text-xs" placeholder="0x…" value={recipient} onChange={(e) => setRecipient(e.target.value)} /></label>
+          </div>
+          <button className="btn btn-sm mt-3" disabled={busy || !src || !dst || !amount.trim() || !recipient.trim()} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
+        </div>
+      )}
+      {lockedTask !== undefined ? (
+        <div className="mt-3 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
+      ) : pf.ok && pf.spec ? (
+        <div className="mt-3">
+          <div className="text-[12px] text-muted">
+            Route: {pf.spec.amount} USDC · {chainLabel(pf.spec.src)} → {chainLabel(pf.spec.dst)} → <span className="mono">{pf.spec.recipient.slice(0, 6)}…{pf.spec.recipient.slice(-4)}</span>
+            {pf.quote && <> · CCTP fee ≤ {pf.quote.maxFee} USDC, paid by the agent wallet</>}
+          </div>
+          <div className="mt-2 text-[11px] text-muted-2">Agent fee, held in escrow until you accept</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">{["1", "2", "5"].map((f) => <button key={f} type="button" className={`pill ${fee === f ? "pill-on" : ""}`} onClick={() => setFee(f)}>{f} USDC</button>)}</div>
+          {rcDown && <div className="jr-warn mt-3"><b>Locking is paused: the Reactive watchdog is offline.</b> It could not fail the bridge over to the backup agent. Nothing was sent.</div>}
+          <button className="btn btn-sm btn-snow mt-3" disabled={busy || rcDown} onClick={() => onLock(fee, pf.fields)}>Lock {fee} USDC &amp; Start Bridge</button>
+          <p className="mt-1.5 text-[11px] text-muted-2">Your wallet only approves and locks the fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops.</p>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, network, budget, busy, lockedTask }: {
+  onCctpRecheck: (draft: Draft, fields: CctpFields) => void;
+  onCctpLock: (draft: Draft, fee: string, fields: CctpFields) => void;
   m: Extract<Msg, { role: "assistant" }>;
   lockedTask?: bigint;
   onLock: (draft: Draft) => void;
@@ -145,6 +230,9 @@ function AssistantBubble({ m, onLock, onIntake, network, budget, busy, lockedTas
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
+      {m.data.intent === "CROSS_CHAIN" && m.data.crossChain && (
+        <CrossChainCard m={m} busy={busy} lockedTask={lockedTask} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
+      )}
       {m.data.intent === "INCOMPLETE" && (
         <IntakeCard m={m} network={network} busy={busy} onContinue={(params) => onIntake(m.draft, params)} />
       )}
@@ -290,7 +378,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     textarea.current?.focus();
   }
 
-  async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }) {
+  async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }, cctp?: CctpFields) {
     setThinking(true);
     try {
       const history = thread.flatMap((m) =>
@@ -302,7 +390,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
       const res = await fetch(`${profile.agentUrl}/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(budgetPicked && validBudget ? { budget } : {}) }),
+        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(budgetPicked && validBudget ? { budget } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `agent responded ${res.status}`);
@@ -322,7 +410,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
 
   function taskProblem(d: Draft): string {
     const amount = Number(d.budget);
-    const spec = encodeSpec(d.capability, d.text, d.files);
+    const spec = d.spec ?? encodeSpec(d.capability, d.text, d.files);
     if (!profile.escrowAddress || !profile.usdcAddress) return "Contract addresses are not configured.";
     if (!isConnected) return "connect";
     if (!isAddress(primary)) return "Primary worker address is invalid (Settings → Worker routing).";
@@ -349,7 +437,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
       address: profile.escrowAddress!,
       abi: escrowAbi,
       functionName: "createTask",
-      args: [primary as Address, (backup || zeroAddress) as Address, amount, BigInt(timers.heartbeat), BigInt(timers.execution), BigInt(timers.review), encodeSpec(d.capability, d.text, d.files)],
+      args: [primary as Address, (backup || zeroAddress) as Address, amount, BigInt(timers.heartbeat), BigInt(d.spec ? Math.max(timers.execution, 1800) : timers.execution), BigInt(timers.review), d.spec ?? encodeSpec(d.capability, d.text, d.files)],
     });
     if (!hash) { showToast("The escrow transaction did not go through. Check your wallet and try again."); return; }
     try {
@@ -363,6 +451,26 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
       }
     } catch (e) {
       showToast(`Task locked (${hash.slice(0, 10)}…) but its id could not be read: ${errorMessage(e)}`);
+    }
+  }
+
+  async function lockCctp(d: Draft, fee: string, fields: CctpFields) {
+    setThinking(true);
+    try {
+      const res = await fetch(`${profile.agentUrl}/cctp/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) });
+      const pf = (await res.json().catch(() => ({}))) as CrossChainPreflight & { error?: string };
+      if (!res.ok) throw new Error(pf.error ?? `agent responded ${res.status}`);
+      if (!pf.ok || !pf.specText) {
+        const fail = pf.checks?.find((c) => c.status === "fail");
+        showToast(`Pre-flight changed and now blocks this: ${fail ? `${fail.label}: ${fail.detail}` : "re-run it"}. Nothing was locked.`);
+        return;
+      }
+      setThinking(false);
+      await lockTask({ ...d, budget: fee, spec: pf.specText, picked: true });
+    } catch (e) {
+      showToast(`Pre-flight failed: ${errorMessage(e)}`);
+    } finally {
+      setThinking(false);
     }
   }
 
@@ -447,7 +555,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} />
+              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f)} />
             ) : m.role === "task" ? (
               <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} />
             ) : (

@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleWalletPanel } from "./CircleWallet";
 import { useState } from "react";
 
 import { useAccount } from "wagmi";
@@ -33,6 +34,7 @@ function WorkforceOps({ task }: { task?: Task }) {
   const { data, isError } = useAgentStatus();
   const control = useAgentControl();
   const force = useAgentControl();
+  const crash = useAgentControl();
   const { isConnected } = useAccount();
   const tick = useTx();
   const mcp = useReactiveMcp();
@@ -85,6 +87,11 @@ function WorkforceOps({ task }: { task?: Task }) {
           )}
         </span>
       </Kv>
+      {data?.cctp?.enabled && (
+        <Kv k="Circle wallet">
+          <CircleWalletPanel compact />
+        </Kv>
+      )}
       <Kv k="Circuit breaker">
         <span className={data?.circuitBreaker?.tripped ? "text-neg" : "text-pos"}>
           {data?.circuitBreaker?.tripped ? "Tripped" : "Armed"}
@@ -113,6 +120,17 @@ function WorkforceOps({ task }: { task?: Task }) {
         >
           {force.pending ? "Updating…" : data?.forceSpecialist ? "Force Specialist: On" : "Trigger Escalation / Force Specialist"}
         </button>
+        {data?.cctp?.enabled && (
+          <button
+            className={`ops-btn ${data.cctp.crashAfterBurn ? "armed" : ""}`}
+            disabled={!reachable || crash.pending}
+            aria-pressed={data.cctp.crashAfterBurn}
+            title="The Primary Agent halts right after its next verified CCTP burn, before minting. Reactive detects the missed heartbeat and fails over to the Backup Agent, which finishes from the checkpoint."
+            onClick={() => crash.call("demo/crash-after-burn", { enabled: !data.cctp!.crashAfterBurn })}
+          >
+            {crash.pending ? "Updating…" : data.cctp.crashAfterBurn ? "Mid-Bridge Crash: Armed" : "Simulate Mid-Bridge Crash (Post-Burn)"}
+          </button>
+        )}
         <button
           className="ops-btn"
           disabled={!profile.escrowAddress || !isConnected || !!tick.pending}
@@ -121,7 +139,7 @@ function WorkforceOps({ task }: { task?: Task }) {
         >
           {tick.pending ? "Sending tick…" : "Send Wake-Up Tick"}
         </button>
-        {(control.error || force.error || tick.error) && <span className="text-[11px] text-neg">{control.error || force.error || tick.error}</span>}
+        {(control.error || force.error || crash.error || tick.error) && <span className="text-[11px] text-neg">{control.error || force.error || crash.error || tick.error}</span>}
       </div>
     </section>
   );
