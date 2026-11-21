@@ -10,7 +10,7 @@ import { formatDuration, formatUsdc } from "@/lib/format";
 import { useChainNow, useProof, useReportPreview, useTx, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
-import { AgentActivity } from "./AgentActivity";
+import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./AgentActivity";
 import { Icon } from "./Icons";
 import { TxLink } from "./TaskBoard";
 
@@ -92,6 +92,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const B = profile.basescanUrl;
   const R = profile.reactscanUrl;
 
+  const acts = useTaskActivity(task.id);
   const steps: Step[] = [
     { key: "lock", title: `${formatUsdc(task.budget)} USDC locked in escrow`, detail: "Your money sits in the SnowMoonEscrow contract. Nobody can touch it until you accept or it is refunded.", state: "done", tx: [{ hash: proof?.createdTx ?? lockHash, base: B }] },
     {
@@ -165,6 +166,12 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     });
   }
 
+  const has = new Set(steps.map((x) => x.key));
+  const subs: Partial<Record<string, ActivityItem[]>> = {};
+  for (const [k, list] of Object.entries(acts) as [StepKey, ActivityItem[]][]) {
+    const target = has.has(k) ? k : k === "deliver" || k === "review" ? (has.has("refund") ? "refund" : "work") : "work";
+    subs[target] = [...(subs[target] ?? []), ...list].sort((a, b) => a.ts - b.ts);
+  }
   const stage = steps.filter((x) => x.state === "done").length + "/" + steps.length;
   const headline = refunded ? "Refunded" : settled ? "Complete" : dispute ? "Rejected" : s === 3 ? "Ready for your review" : "In progress";
   useEffect(() => {
@@ -222,12 +229,11 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
                   ))}
                 </div>
               )}
+              <SubSteps items={subs[x.key] ?? []} live={x.state === "active"} />
             </div>
           </li>
         ))}
       </ol>
-
-      <AgentActivity taskId={task.id} active={s <= 2} settled={s >= 4} />
 
       {mcp && (
         <div className="jr-note">Reactive MCP trace · <b>{mcp.verdict}</b> · {mcp.label ?? mcp.tool}</div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLogStream, type TerminalLine } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { TxLink } from "./TaskBoard";
@@ -100,73 +100,70 @@ const ago = (ts: number, now: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 };
 
-export function AgentActivity({ taskId, active, settled }: { taskId: bigint; active: boolean; settled: boolean }) {
-  const { profile } = useNetwork();
-  const raw = useTaskLines(taskId);
-  const [open, setOpen] = useState(!settled);
-  const [all, setAll] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  const list = useRef<HTMLOListElement>(null);
-  useEffect(() => { setOpen(!settled); }, [settled]);
-  useEffect(() => {
-    if (!active) return;
-    const t = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(t);
-  }, [active]);
+export type StepKey = "lock" | "work" | "watch" | "esc" | "deliver" | "review";
 
-  const items = useMemo(() => {
-    const out: Item[] = [];
+function stepOf(it: Item): StepKey {
+  const l = it.label;
+  if (/^Job assigned/.test(l)) return "lock";
+  if (/^(Report fingerprinted|Report delivered)/.test(l)) return "deliver";
+  if (/^(Paid out|Work accepted|You rejected|Reactive auto-released)/.test(l)) return "review";
+  if (/^(Checked the Reactive watchdog|Review window ended)|reassigned|takes over|failed audit|lost audit|standing down/.test(l)) return "watch";
+  if (it.kind === "market" || it.kind === "pay" || /escalation|working capital|Reactive callback|Reactive MCP traced|FloatPool declined|specialist review/i.test(l)) return "esc";
+  return "work";
+}
+
+/** The task's real agent log lines, humanized and grouped under the chat card's main steps. */
+export function useTaskActivity(taskId: bigint): Record<StepKey, Item[]> {
+  const raw = useTaskLines(taskId);
+  return useMemo(() => {
+    const out: Record<StepKey, Item[]> = { lock: [], work: [], watch: [], esc: [], deliver: [], review: [] };
     for (const l of raw) {
       const it = humanize(l, taskId.toString());
       if (!it) continue;
-      const prev = out.at(-1);
-      if (prev && prev.label.startsWith("Heartbeat #") && it.label.startsWith("Heartbeat #")) out[out.length - 1] = it;
+      const list = out[stepOf(it)];
+      const prev = list.at(-1);
+      if (prev && prev.label.startsWith("Heartbeat #") && it.label.startsWith("Heartbeat #")) list[list.length - 1] = it;
       else if (prev && prev.label === it.label && prev.meta === it.meta) continue;
-      else out.push(it);
+      else list.push(it);
     }
     return out;
   }, [raw, taskId]);
+}
 
+export type ActivityItem = Item;
+
+/** Sub-steps under one main step: Main step → └ what the agent actually did. */
+export function SubSteps({ items, live }: { items: Item[]; live: boolean }) {
+  const { profile } = useNetwork();
+  const [all, setAll] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const el = list.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [items.length, open, all]);
-
-  if (!items.length) {
-    return active ? <div className="act-head"><span className="act-live" /> Waiting for the agent&apos;s first update…</div> : null;
-  }
-  const shown = all ? items : items.slice(-6);
-  const last = items.at(-1)!;
-  const doing = [...items].reverse().find((it) => !it.label.startsWith("Heartbeat #")) ?? last;
+    if (!live) return;
+    const t = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [live]);
+  if (!items.length) return null;
+  const shown = all ? items : items.slice(-4);
   return (
-    <div className="act">
-      <button className="act-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        {active ? <span className="act-live" /> : <span className="act-done" />}
-        <span className="min-w-0 truncate">{active ? doing.label : `Agent activity · ${items.length} steps`}</span>
-        <span className="ml-auto flex-none text-muted-2">{open ? "Hide" : "Show"}</span>
-      </button>
-      <div className={`act-body ${open ? "is-open" : ""}`} aria-hidden={!open}><div>
-        <ol ref={list} className={`act-list ${all ? "is-all" : ""}`}>
-          {!all && items.length > shown.length && (
-            <li><button className="act-more" onClick={() => setAll(true)}>Show {items.length - shown.length} earlier steps</button></li>
-          )}
-          {shown.map((it, i) => (
-            <li key={it.key} className={`act-item k-${it.kind} ${active && it === last ? "is-now" : ""}`}>
-              <span className="act-ic" aria-hidden />
-              <div className="min-w-0 flex-1">
-                <div className="act-label">{it.label}{active && i === shown.length - 1 && <span className="act-dots"><i /><i /><i /></span>}</div>
-                {(it.meta || it.tx || it.short) && (
-                  <div className="act-meta">
-                    {it.meta && <span className="truncate">{it.meta}</span>}
-                    {it.tx ? <TxLink hash={it.tx} base={profile.basescanUrl} /> : it.short ? <span className="mono">{it.short}</span> : null}
-                  </div>
-                )}
-              </div>
-              <span className="act-time">{ago(it.ts, now)}</span>
-            </li>
-          ))}
-        </ol>
-      </div></div>
-    </div>
+    <ul className="jr-sub">
+      {items.length > shown.length && (
+        <li className="jr-sub-more"><button onClick={() => setAll(true)}>+{items.length - shown.length} earlier</button></li>
+      )}
+      {shown.map((it, i) => (
+        <li key={it.key} className="jr-sub-item">
+          <div className="min-w-0 flex-1">
+            <span className="jr-sub-label">{it.label}</span>
+            {live && i === shown.length - 1 && <span className="act-dots"><i /><i /><i /></span>}
+            {(it.meta || it.tx || it.short) && (
+              <span className="jr-sub-meta">
+                {it.meta && <span>{it.meta}</span>}
+                {it.tx ? <TxLink hash={it.tx} base={profile.basescanUrl} /> : it.short ? <span className="mono">{it.short}</span> : null}
+              </span>
+            )}
+          </div>
+          <span className="act-time">{ago(it.ts, now)}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
