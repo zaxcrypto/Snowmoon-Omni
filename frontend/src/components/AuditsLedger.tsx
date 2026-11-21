@@ -33,8 +33,17 @@ export function ReportBody({ uri }: { uri: string }) {
           {data.verified ? "SHA-256 matches on-chain URI" : "SHA-256 mismatch: report differs from on-chain hash"}
         </span>
       )}
+      {data.markdown.includes("## Reactive MCP Verification") && <div className="mb-3"><ReactiveMcpBadge issues={Number(/·\s*(\d+) issue\(s\) flagged/.exec(data.markdown)?.[1] ?? 0)} /></div>}
       <div className="report"><ReactMarkdown remarkPlugins={[remarkGfm]}>{data.markdown}</ReactMarkdown></div>
     </>
+  );
+}
+
+export function ReactiveMcpBadge({ issues, checks }: { issues: number; checks?: number }) {
+  return (
+    <a className={`badge ${issues ? "badge-neg" : "badge-pos"}`} href="https://mcp.rnk.dev/mcp" target="_blank" rel="noreferrer" title="Official Reactive Network MCP diagnostics: check_rc_source + validate_subscription">
+      Verified via Reactive MCP{checks ? ` · ${checks} check${checks === 1 ? "" : "s"}` : ""} · {issues ? `${issues} issue${issues === 1 ? "" : "s"} flagged` : "no issues"}
+    </a>
   );
 }
 
@@ -185,6 +194,7 @@ function PreviewBody({ task, onSettle, onViewFull }: { task: Task; onSettle?: ()
           SHA-256 {data.sha256.slice(0, 10)}…{data.sha256.slice(-8)} · {match === null ? "no on-chain hash" : match ? "matches on-chain URI" : "does not match on-chain URI"}
         </span>
       </div>
+      {data.reactiveMcp && <ReactiveMcpBadge issues={data.reactiveMcp.issues} checks={data.reactiveMcp.checks.length} />}
       <section>
         <div className="sheet-label">Executive summary</div>
         <div className="report"><ReactMarkdown remarkPlugins={[remarkGfm]}>{data.summary || "_This deliverable has no executive summary section._"}</ReactMarkdown></div>

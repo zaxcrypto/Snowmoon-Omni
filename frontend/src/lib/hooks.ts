@@ -219,6 +219,29 @@ export interface Proof {
   heartbeats: number;
   loops: ProofLoop[];
   reactiveLookupFailed: boolean;
+  mcp?: McpTrace[];
+}
+export interface McpTrace { tool: string; verdict: string; summary: string; at: number; label?: string }
+
+export interface RcHealth {
+  network: "mainnet" | "lasna"; chainId: number; rc: string; verdict: string; summary: string;
+  balanceReact: string | null; debtReact: string | null; inDebt: boolean | null;
+  activeSubscriptions: number | null; totalSubscriptions: number | null; checkedAt: number; error?: string;
+}
+export interface ReactiveMcpHealth { endpoint: string; connected: boolean; network: "mainnet" | "lasna"; current: RcHealth; networks: Record<"mainnet" | "lasna", RcHealth> }
+
+export function useReactiveMcp() {
+  const { profile } = useNetwork();
+  return useQuery({
+    queryKey: ["reactive-mcp", profile.id],
+    refetchInterval: 60_000,
+    retry: 1,
+    queryFn: async (): Promise<ReactiveMcpHealth> => {
+      const res = await fetch(`${profile.agentUrl}/api/reactive-mcp/health`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
+    },
+  });
 }
 
 
@@ -349,6 +372,7 @@ export interface ReportPreview {
   words: number;
   dispute: { client: string; reason: string; at: string } | null;
   refund?: RefundStatus | null;
+  reactiveMcp?: { verified: boolean; issues: number; checks: { tool: string; target: string; verdict: string }[] } | null;
 }
 
 export interface RefundStatus {

@@ -28,6 +28,7 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
         ▲ frontend/  Next.js dashboard (RainbowKit + wagmi + viem)
 ```
 
+
 ## Live deployment (for judges)
 
 **Dashboard:** https://snowmoon-omni.vercel.app (opens on Mainnet; switch to Testnet in the header for free test USDC).
@@ -51,6 +52,18 @@ Mainnet five-act proof hashes (task #3): see [Mainnet proof run](#mainnet-proof-
 4. Use **Preview** (gated teaser), then **Accept & Settle** (pool repaid first, agent paid net) or **Reject & Refund** (reason required). Walk away at any point: Reactive enforces every timer on-chain.
 
 Older testnet sets (v1–v4) are retired; their settled tasks stay on-chain. The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active.
+
+## Reactive MCP Integration (`https://mcp.rnk.dev/mcp`)
+
+The workforce calls the official **Reactive Network MCP server** (public, zero-auth, streamable HTTP; client in [`agent/src/reactiveMcp.ts`](agent/src/reactiveMcp.ts)) at three points:
+
+| Touchpoint | MCP tools | What the user sees |
+|---|---|---|
+| **Audit verification** — any audited file using `IReactive`, `AbstractReactive`, `subscribe(`, `REACTIVE_IGNORE` or `react(` | `check_rc_source`, `validate_subscription` (each `*_TOPIC_0` constant checked against the declared event, e.g. `uint` vs `uint256`) | A **Reactive MCP Verification** section merged into the report *before* it is hashed on-chain, and a **Verified via Reactive MCP** badge in the gated Preview and the full report |
+| **Live watchdog health** — `GET /api/reactive-mcp/health` on each agent | `get_rc_health`, `list_subscriptions` for `SnowMoonReactive` on Reactive Mainnet `1597` and Lasna `5318007` | Balance, `inDebt`, active subscriptions logged in the Live Terminal when every task starts; **Reactive MCP · Connected** in the Workforce panel |
+| **Callback & error tracing** — every Reactive dispatch (failover, refund, auto-release, escalation), circuit-breaker trip, declined advance, or escalation with no reaction after 120 s | `trace_reactive_tx`, `explain_error`, `trace_origin_event` | Decoded official diagnostics streamed into the Live Terminal and listed under the task's Five-Act Proof Ledger |
+
+All MCP calls are read-only. `SnowMoonReactive` inherits `AbstractPayer.pay()`, so `get_rc_health`'s `LOW_RESERVES` note (system-contract reserves are 0) is expected: the contract's own REACT balance settles debt.
 
 ## Five acts: one watchdog for liveness and liquidity
 

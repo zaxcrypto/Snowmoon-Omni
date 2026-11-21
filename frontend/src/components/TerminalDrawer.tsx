@@ -6,7 +6,7 @@ import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr } from "@/lib/format";
-import { useAgentControl, useAgentStatus, useChainNow, useProof, useTasks, useTx, type Proof } from "@/lib/hooks";
+import { useAgentControl, useAgentStatus, useChainNow, useProof, useReactiveMcp, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Drawer, ReportBody, STATE, TaskSheet, useDrawer } from "./AuditsLedger";
 import { Icon } from "./Icons";
@@ -35,6 +35,8 @@ function WorkforceOps({ task }: { task?: Task }) {
   const force = useAgentControl();
   const { isConnected } = useAccount();
   const tick = useTx();
+  const mcp = useReactiveMcp();
+  const rc = mcp.data?.current;
   const reachable = !!data && !isError;
   const working = (role: string) => (data?.activeTasks ?? []).filter((j) => j.role === role).map((j) => j.taskId);
   const row = (name: string, addr: string | undefined, alive: boolean | null) => (
@@ -68,6 +70,19 @@ function WorkforceOps({ task }: { task?: Task }) {
         <span className="ops-stack">
           <span className="mono text-ink-2">{data?.specialist ? shortAddr(data.specialist) : "not configured"}</span>
           <span className="text-muted-2">Deep reasoning · paid per hire in USDC (EIP-3009) · {data?.forceSpecialist ? <span className="text-pos">force on</span> : "auto on failed verification"}</span>
+        </span>
+      </Kv>
+      <Kv k="Reactive MCP">
+        <span className="ops-stack">
+          <span className="ops-status">
+            <Dot tone={mcp.isLoading ? "muted" : rc && !rc.error ? (rc.inDebt ? "amber" : "pos") : "neg"} />
+            <span className="text-ink-2">Reactive MCP · {mcp.isLoading ? "Checking…" : rc && !rc.error ? "Connected" : "Unreachable"}</span>
+          </span>
+          {rc && !rc.error && (
+            <span className="text-muted-2">
+              {rc.balanceReact} REACT · {rc.inDebt ? <span className="text-neg">in debt</span> : "no debt"} · {rc.activeSubscriptions}/{rc.totalSubscriptions} subscriptions active · {rc.network === "mainnet" ? "Reactive 1597" : "Lasna 5318007"}
+            </span>
+          )}
         </span>
       </Kv>
       <Kv k="Circuit breaker">

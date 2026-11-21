@@ -18,6 +18,7 @@ import {
 import { resolveSources } from "./sources.js";
 import { generateGeminiText, loadGeminiConfig, ProviderCallError, type GeminiConfig } from "./gemini.js";
 import { NETWORK_PROFILE, type NetworkName } from "./network.js";
+import { reactiveVerificationMarkdown, verifyReactiveSources } from "./reactiveMcp.js";
 
 export interface RouterConfig {
   apiKey: string;
@@ -28,7 +29,7 @@ export interface RouterConfig {
   timeoutMs: number;
 }
 
-export type StepLevel = "info" | "ok" | "warn";
+export type StepLevel = "info" | "ok" | "warn" | "reactive";
 
 export interface AuditRequest {
   taskId: bigint;
@@ -585,6 +586,13 @@ export class NearAiRouter {
       if (!verification.ok) body += verificationNotes(verification);
     }
 
+    const rcCheck = await verifyReactiveSources(files, (text) => step("reactive", `${id} ${text}`)).catch(() => null);
+    if (rcCheck) {
+      body = `${body.trim()}\n${reactiveVerificationMarkdown(rcCheck)}`;
+      const flagged = rcCheck.files.filter((f) => f.verdict !== "OK_SOURCE").length + rcCheck.subscriptions.filter((s) => !/^OK|NO_RECENT|TOPIC0_UNKNOWN/.test(s.verdict)).length;
+      step(flagged ? "warn" : "ok", `${id} Verified via Reactive MCP: ${rcCheck.files.map((f) => `check_rc_source ${f.verdict}`).join(", ")}${rcCheck.subscriptions.length ? ` · validate_subscription ${rcCheck.subscriptions.map((x) => x.verdict).join(", ")}` : ""} -> merged into the report`);
+    }
+
     const engineLabel = engine === "near-ai"
       ? `NEAR AI · ${model} · attested`
       : engine === "gemini-fallback"
@@ -604,6 +612,7 @@ export class NearAiRouter {
       `| **Worker** | ${req.agentLabel} |`,
       `| **Sources** | ${files.length ? files.map((f) => `\`${shortName(f.name)}\` (${lineCount(f.content)} lines)`).join(", ") : "instructions only"} |`,
       `| **Verification** | ${verification ? (verification.ok ? "Passed" : "Flagged (see notes)") : "n/a (local engine)"} |`,
+      ...(rcCheck ? [`| **Reactive MCP** | Verified via Reactive MCP (\`check_rc_source\`, \`validate_subscription\`) |`] : []),
       `| **Input hash** | \`sha256:${sha256(req.target)}\` |`,
       "",
     ].join("\n");

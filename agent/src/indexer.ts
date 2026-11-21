@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { createPublicClient, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
+import { createPublicClient, decodeErrorResult, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
+import { explainError, traceOriginEvent, traceReactiveTx, type McpTrace, type RnkNetwork } from "./reactiveMcp.js";
 import { NETWORK_PROFILE } from "./network.js";
 
 /** Every SnowMoonEscrow event, so one poller can drive the workers, the proof ledger and the live terminal. */
@@ -61,11 +62,12 @@ export interface Proof {
   escalation?: EscalationProof;
   execution?: PrimaryExecution;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; loops: ProofLoop[]; reactiveLookupFailed: boolean;
+  mcp?: McpTrace[];
 }
 interface TaskRecord {
   escalation?: EscalationProof;
   execution?: PrimaryExecution;
-  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number;
+  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; mcp?: McpTrace[];
   callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>>;
 }
 
@@ -103,6 +105,13 @@ function rpcErrorMessage(error: unknown): string {
   }
   return String(error).split("\n")[0] ?? "Unknown RPC error";
 }
+
+const poolErrors = parseAbi([
+  "error AdvanceTooLarge()", "error AdvancesPaused()", "error AgentNotAllowed()", "error CapExceeded()", "error CapNotSet()",
+  "error DuplicateAdvance()", "error ExposureCapExceeded()", "error InsufficientLiquidity()", "error NotEscrow()", "error PoolWipedOut()",
+  "error ZeroAddress()", "error ZeroAmount()",
+]);
+const RNK_NET: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
 
 export class EscrowIndexer {
   private readonly base;
@@ -155,6 +164,16 @@ export class EscrowIndexer {
     if (this.lines.length > 400) this.lines.splice(0, this.lines.length - 400);
   }
 
+  /** Stream an official Reactive MCP diagnostic into the terminal and the task's proof ledger. */
+  private mcpTrace(id: bigint | undefined, label: string, run: () => Promise<McpTrace>) {
+    void run().then((t) => {
+      const trace: McpTrace = { ...t, label };
+      if (id !== undefined) { const r = this.rec(id); r.mcp = [...(r.mcp ?? []), trace].slice(-12); }
+      this.push(/OK|REACTED|DELIVERED/.test(t.verdict) ? "reactive" : "warn",
+        `Reactive MCP · ${t.tool}${id !== undefined ? ` #${id}` : ""} (${label}): ${t.verdict} — ${t.summary.slice(0, 260)}`);
+    }).catch((e) => this.push("warn", `Reactive MCP ${label} trace unavailable: ${String(e instanceof Error ? e.message : e).slice(0, 140)}`));
+  }
+
   linesAfter(after: number): { lines: TerminalLine[]; lastSeq: number } {
     return { lines: this.lines.filter((l) => l.seq > after), lastSeq: this.seq };
   }
@@ -174,7 +193,7 @@ export class EscrowIndexer {
   proof(id: bigint): Proof {
     const r = this.tasks.get(id.toString());
     const proof: Proof = { heartbeats: r?.heartbeats ?? 0, loops: [], reactiveLookupFailed: !!this.reactiveError,
-      escalation: r?.escalation, execution: r?.execution, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
+      escalation: r?.escalation, execution: r?.execution, mcp: r?.mcp, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
     for (const kind of KINDS) {
       const d = r?.dispatched[kind];
       const cb = r?.callbacks[kind];
@@ -265,6 +284,12 @@ export class EscrowIndexer {
           break;
         case "EscalationRequested":
           r!.escalation = { ...r!.escalation, reason: a.reason as string, requestTx: tx };
+          if (live) {
+            const rec = r!;
+            setTimeout(() => {
+              if (!rec.dispatched.escalation) this.mcpTrace(id, "escalation callback delayed", () => traceOriginEvent(NETWORK_PROFILE.chainId, tx, RNK_NET));
+            }, 120_000).unref?.();
+          }
           break;
         case "AgentQuarantined":
           this.quarantined.add(String(a.agent).toLowerCase());
@@ -293,7 +318,18 @@ export class EscrowIndexer {
         case "EscalationDeclined":
           r!.callbacks.escalation = tx;
           r!.escalation = { ...r!.escalation, advanceTx: tx, declined: true };
-          if (live) this.push("warn", `Escalation callback for #${id} landed but FloatPool declined the advance (tx: ${short(tx)})`);
+          if (live) {
+            const data = a.reason as Hex;
+            let name: string | undefined;
+            try { name = decodeErrorResult({ abi: poolErrors, data }).errorName; } catch { /* not a FloatPool error */ }
+            this.push("warn", `Escalation callback for #${id} landed but FloatPool declined the advance${name ? ` (${name})` : ""} (tx: ${short(tx)})`);
+            this.mcpTrace(id, `advance declined${name ? `: ${name}` : ""}`, async () => {
+              const t = await explainError(data && data !== "0x" ? { data } : { name: name ?? "unknown" });
+              return name && t.verdict === "UNKNOWN_ERROR"
+                ? { ...t, verdict: name, summary: `SnowMoonFloatPool.${name}() (decoded from the pool ABI; not a Reactive platform error per explain_error) — the Reactive callback itself was delivered.` }
+                : t;
+            });
+          }
           break;
         case "AdvanceSettled":
           r!.escalation = { ...r!.escalation, repaid: (a.advanceRepaid as bigint).toString(), agentNet: (a.agentNet as bigint).toString(), repayTx: tx };
@@ -368,6 +404,7 @@ export class EscrowIndexer {
         if (log.eventName === "CircuitBreakerDispatched") {
           this.breakerTripped = true;
           if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
+          if (live) this.mcpTrace(undefined, "circuit breaker", () => traceReactiveTx(log.transactionHash as Hex, RNK_NET));
           continue;
         }
         if (log.eventName === "EscalationSuppressed") {
@@ -382,6 +419,7 @@ export class EscrowIndexer {
           const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
           const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
           this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
+          this.mcpTrace(log.args.taskId, `${kind} reaction`, () => traceReactiveTx(reactiveTx, RNK_NET));
         }
       }
       this.reactiveCursor = to;

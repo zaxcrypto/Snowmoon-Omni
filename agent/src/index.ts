@@ -28,6 +28,9 @@ import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
+import { REACTIVE_MCP_URL, describeHealth, parseReactiveVerification, rcHealth, SNOWMOON_RC, type RnkNetwork } from "./reactiveMcp.js";
+
+const RNK_NETWORK: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
 
 const PORT = Number(process.env.PORT) || 8787;
 const PUBLIC_URL = (process.env.AGENT_PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
@@ -240,6 +243,7 @@ async function runJob(role: Role, task: OnchainTask) {
     log(role, `task #${task.id} cancelled by client; heartbeat hold until execution deadline`);
   } else {
     log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
+    void rcHealth(RNK_NETWORK).then((h) => indexer.push(h.error ? "warn" : "reactive", `#${task.id} ${describeHealth(h)}`));
     indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
   }
 
@@ -656,6 +660,14 @@ app.get("/float", async (_req, res) => {
     res.status(502).json({ error: errMsg(e).slice(0, 200) });
   }
 });
+app.get("/api/reactive-mcp/health", async (req, res) => {
+  const force = req.query.refresh === "1";
+  const [mainnet, lasna] = await Promise.all([rcHealth("mainnet", force), rcHealth("lasna", force)]);
+  res.json({
+    endpoint: REACTIVE_MCP_URL, connected: !mainnet.error || !lasna.error, network: RNK_NETWORK,
+    contracts: SNOWMOON_RC, networks: { mainnet, lasna }, current: RNK_NETWORK === "mainnet" ? mainnet : lasna,
+  });
+});
 app.get("/capabilities", (_req, res) => { res.json(router.describe().capabilities); });
 app.get("/logs", (req, res) => { res.json(indexer.linesAfter(Number(req.query.after) || 0)); });
 app.get("/proof", (_req, res) => { res.json({ ready: indexer.ready, proofs: indexer.allProofs() }); });
@@ -823,7 +835,7 @@ function buildPreview(md: string) {
     firstFinding = { severity: first.severity, title: first.title, snippet: body.join("\n").trim().slice(0, 600) };
   }
   const lockedSections = [...md.matchAll(/^##\s+(.+)$/gm)].map((m) => m[1]!.trim()).filter((h) => !/executive summary/i.test(h));
-  return { summary: reportSection(md, /executive summary/i).slice(0, 1200), severity, findingCount: findings.length, firstFinding, lockedSections, words: md.split(/\s+/).length };
+  return { reactiveMcp: parseReactiveVerification(md), summary: reportSection(md, /executive summary/i).slice(0, 1200), severity, findingCount: findings.length, firstFinding, lockedSections, words: md.split(/\s+/).length };
 }
 
 async function taskStatus(id: string): Promise<number | null> {

@@ -105,6 +105,15 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
           <span>Created: <TxLink hash={proof.createdTx} base={profile.basescanUrl} /></span>
           <span className="num">Heartbeats: {proof.heartbeats}</span>
           {proof.submittedTx && <span>Submitted: <TxLink hash={proof.submittedTx} base={profile.basescanUrl} /></span>}
+          {!!proof.mcp?.length && (
+            <span className="basis-full">
+              {proof.mcp.map((t) => (
+                <span key={`${t.tool}-${t.at}`} className="block">
+                  Reactive MCP · {t.tool}{t.label ? ` (${t.label})` : ""}: <span className={/OK|REACTED|DELIVERED/.test(t.verdict) ? "text-pos" : "text-neg"}>{t.verdict}</span> — {t.summary}
+                </span>
+              ))}
+            </span>
+          )}
           {proof.reactiveLookupFailed && <span className="text-muted-2">Reactive RPC lookup failed; use the contract link.</span>}
           {proof.execution && (
             <span>
