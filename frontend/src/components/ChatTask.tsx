@@ -7,7 +7,7 @@ import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
-import { useChainNow, useProof, useReportPreview, useTx, type RefundStatus } from "@/lib/hooks";
+import { useChainNow, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
 import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./AgentActivity";
@@ -80,6 +80,12 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const [err, setErr] = useState("");
   const [refund, setRefund] = useState<RefundStatus | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [open, setOpen] = useState(true);
+  const [tick, setTick] = useState(() => Date.now());
+  const [restarting, setRestarting] = useState(false);
+  const [note, setNote] = useState("");
 
   const s = task.status;
   const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
@@ -102,6 +108,13 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const R = profile.reactscanUrl;
 
   const acts = useTaskActivity(task.id);
+  const live = s <= 3 && !dispute;
+  const state = useTaskState(task.id.toString(), s <= 2);
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => setTick(Date.now()), 1_000);
+    return () => clearInterval(t);
+  }, [live]);
   const steps: Step[] = [
     { key: "lock", title: `${formatUsdc(task.budget)} USDC locked in escrow`, detail: "Your money sits in the SnowMoonEscrow contract. Nobody can touch it until you accept or it is refunded.", state: "done", tx: [{ hash: proof?.createdTx ?? lockHash, base: B }] },
     {
@@ -182,11 +195,29 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     const target = has.has(k) ? k : k === "deliver" || k === "review" ? (has.has("refund") ? "refund" : "work") : "work";
     subs[target] = [...(subs[target] ?? []), ...list].sort((a, b) => a.ts - b.ts);
   }
+  const visible = steps.filter((x) => x.state !== "todo");
+  const allItems = Object.values(subs).flat() as ActivityItem[];
+  const lastTs = allItems.reduce((m, it) => Math.max(m, it.ts), 0);
+  const deliverTs = (subs.deliver ?? []).reduce((m, it) => Math.max(m, it.ts), 0);
+  const started = Number(task.createdAt) * 1000;
+  const endMs = s <= 2 ? tick : s === 3 ? deliverTs || lastTs || tick : lastTs || tick;
+  const elapsed = formatDuration(Math.max(0, Math.round((endMs - started) / 1000)));
+  const timer = s <= 2 ? `Working for ${elapsed}` : `Worked for ${elapsed}`;
+  const quietFor = (tick - Math.max(lastTs, started)) / 1000;
+  const job = state.data?.job;
+  const stalled = s <= 2 && execLeft > 0 && quietFor > 60 && !state.data?.actionRequired && !state.data?.cancelled
+    && (state.isError || (!!state.data && (!job || ["halted", "failed", "lost"].includes(job.phase))));
+  const footLabel = refunded ? "Refunded" : settled ? "Done" : dispute ? "Rejected" : stalled ? "Stopped" : cur ? `${LIVE[cur] ?? "Working"}…` : "Working…";
+  const contentKey = `${visible.length}:${allItems.length}:${s}:${!!pv}`;
+  useEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [contentKey, open]);
   const stage = steps.filter((x) => x.state === "done").length + "/" + steps.length;
   const headline = refunded ? "Refunded" : settled ? "Complete" : dispute ? "Rejected" : s === 3 ? "Ready for your review" : "In progress";
   useEffect(() => {
-    if (isLast) ref.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [isLast, s, steps.length, !!pv]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (isLast) ref.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [isLast, s, !!pv]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function reject() {
     const text = reason.trim().slice(0, 500);
@@ -208,6 +239,24 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     }
   }
 
+  async function restart() {
+    setRestarting(true);
+    setErr("");
+    setNote("");
+    try {
+      const signature = await signMessageAsync({ message: `SnowMoon Omni: restart task #${task.id}` });
+      const res = await fetch(`${profile.agentUrl}/tasks/${task.id}/restart`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `agent responded ${res.status}`);
+      setNote(body.running ? "The agent is already working on it." : "Resumed. The agent picked the job up again.");
+      await state.refetch();
+    } catch (e) {
+      setErr((e as Error).message.split("\n")[0] ?? "Resume failed");
+    } finally {
+      setRestarting(false);
+    }
+  }
+
   async function accept() {
     setErr("");
     const ok = await tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] });
@@ -215,18 +264,31 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   }
 
   return (
-    <div ref={ref} className="ai-card jr">
+    <div ref={ref} className="jr">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-[13.5px] font-semibold text-ink">Task #{task.id.toString()} · {headline}</span>
-          <span className="badge">{capabilityById(capability).label}</span>
+          <span className="jr-cap">{capabilityById(capability).label}</span>
           <span className="mono text-[11px] text-muted-2">{stage}</span>
         </div>
         <button className="btn btn-sm" onClick={() => onOpenTerminal(task.id)}><Icon name="terminal" size={14} /> Live terminal</button>
       </div>
 
+      <button className="jr-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <svg className={`jr-chev ${open ? "is-open" : ""}`} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <span className={live && s <= 2 ? "jr-shimmer !flex-none" : ""}>{timer}</span>
+        <span className="text-muted-2">· {visible.length} step{visible.length === 1 ? "" : "s"}</span>
+      </button>
+
+      <div className={`jr-collapse ${open ? "is-open" : ""}`}>
+        <div>
+      <div
+        ref={scroller}
+        className="jr-scroll"
+        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
+      >
       <ol className="jr-steps">
-        {steps.map((x) => (
+        {visible.map((x) => (
           <li key={x.key} className={`jr-step is-${x.state}`}>
             <StepIcon state={x.state} current={x.key === cur} />
             <div className="min-w-0 flex-1">
@@ -239,11 +301,32 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
                   ))}
                 </div>
               )}
-              <SubSteps items={subs[x.key] ?? []} live={x.key === cur} liveLabel={LIVE[x.key]} />
+              <SubSteps items={subs[x.key] ?? []} live={false} />
             </div>
           </li>
         ))}
+        <li className={`jr-step jr-foot ${live && !stalled ? "is-live" : ""}`} aria-live="polite">
+          <img src="/favicon.svg" alt="" width={20} height={20} className="jr-logo" />
+          <span className={live && !stalled ? "jr-shimmer" : "jr-foot-label"}>{footLabel}</span>
+          {live && !stalled && lastTs > 0 && <span className="act-time">{formatDuration(Math.max(0, Math.round((tick - lastTs) / 1000)))} since last step</span>}
+        </li>
       </ol>
+      </div>
+        </div>
+      </div>
+
+      {stalled && (
+        <div className="jr-stall">
+          <div>
+            <b>{state.isError ? "Can't reach the agent right now." : "The agent stopped working on this task."}</b>{" "}
+            Your USDC is safe in escrow: Reactive hands the job to the backup agent, or refunds you when the window ends ({formatDuration(Math.max(0, execLeft))} left).
+          </div>
+          <button className="btn btn-sm mt-2" disabled={restarting || !isClient} title={!isClient ? "Connect the wallet that locked this task" : undefined} onClick={() => void restart()}>
+            {restarting ? "Resuming…" : "Resume task"}
+          </button>
+        </div>
+      )}
+      {note && <p className="mt-2 text-xs text-muted">{note}</p>}
 
       {mcp && (
         <div className="jr-note">Reactive MCP trace · <b>{mcp.verdict}</b> · {mcp.label ?? mcp.tool}</div>

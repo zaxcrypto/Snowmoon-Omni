@@ -421,6 +421,8 @@ export interface TaskState {
   cancelled: boolean;
   resumed: boolean;
   refund: RefundStatus | null;
+  job?: { role: "primary" | "backup"; phase: string; error: string | null; lastHeartbeatAt: number | null } | null;
+  agentOnline?: boolean;
 }
 
 export function useTaskState(taskId: string, enabled: boolean) {

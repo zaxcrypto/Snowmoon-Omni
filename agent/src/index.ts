@@ -861,7 +861,8 @@ app.get("/tasks/:taskId/state", async (req, res) => {
   const pause = parseJson<PauseRecord>(await kvGet(`pause:${id}`));
   const resumed = !!(await kvGet(`resume:${id}`));
   const cancelled = !!(await kvGet(`cancel:${id}`));
-  const job = [...jobs.values()].find((candidate) => candidate.taskId.toString() === id);
+  const activeRole: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
+  const job = jobs.get(jobKey(activeRole, task.id)) ?? [...jobs.values()].find((candidate) => candidate.taskId.toString() === id);
   const executionDeadline = pause?.executionDeadline ?? Number(task.executionDeadline);
   const actionRequired = Number(task.status) <= TaskStatus.REASSIGNED
     && Date.now() / 1000 <= executionDeadline
@@ -875,7 +876,29 @@ app.get("/tasks/:taskId/state", async (req, res) => {
     cancelled,
     resumed,
     refund: await loadRefund(id),
+    job: job ? { role: job.role, phase: job.phase, error: job.error ?? null, lastHeartbeatAt: job.lastHeartbeatAt ?? null } : null,
+    agentOnline: alive[activeRole],
   });
+});
+
+app.post("/tasks/:taskId/restart", async (req, res) => {
+  const id = req.params.taskId;
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
+  const signature = (req.body ?? {}).signature;
+  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(signature)) { res.status(400).json({ error: "signature required" }); return; }
+  const task = await chain.getTask(BigInt(id)).catch(() => null);
+  if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
+  if (task.status > TaskStatus.REASSIGNED) { res.status(409).json({ error: "this task is already delivered or closed" }); return; }
+  if (Date.now() / 1000 > Number(task.executionDeadline)) { res.status(409).json({ error: "the execution window has ended; Reactive refunds you automatically" }); return; }
+  const valid = await verifyMessage({ address: task.client, message: `SnowMoon Omni: restart task #${id}`, signature: signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
+  const role: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
+  const job = jobs.get(jobKey(role, task.id));
+  if (job && ["auditing", "awaiting_source", "submitting", "submitted"].includes(job.phase)) { res.json({ restarted: false, running: true, phase: job.phase }); return; }
+  if (!alive[role]) { res.status(409).json({ error: `the ${role} agent is offline; Reactive hands the job to the backup automatically` }); return; }
+  log(role, `task #${id} restart requested by the client`);
+  await consider(task.id);
+  res.json({ restarted: true });
 });
 
 app.post("/tasks/:taskId/resume", async (req, res) => {
