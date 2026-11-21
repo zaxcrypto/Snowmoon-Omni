@@ -52,6 +52,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][]
   [/auto-released by Reactive callback: ([\d.]+) USDC/, (m) => ["reactive", "Reactive auto-released the payment", `${m[1]} USDC to the agent`]],
   [/Review window expired/, () => ["reactive", "Review window ended", "Reactive triggers the auto-release"]],
   [/rejected by the client/, () => ["warn", "You rejected the delivery", "signed dispute recorded"]],
+  [/refund paid to client \(([\d.]+) USDC/, (m) => ["pay", "Refund sent to you", `${m[1]} USDC from the agent`]],
 ];
 
 function humanize(l: Stored, id: string): Item | null {
@@ -106,7 +107,7 @@ function stepOf(it: Item): StepKey {
   const l = it.label;
   if (/^Job assigned/.test(l)) return "lock";
   if (/^(Report fingerprinted|Report delivered)/.test(l)) return "deliver";
-  if (/^(Paid out|Work accepted|You rejected|Reactive auto-released)/.test(l)) return "review";
+  if (/^(Paid out|Work accepted|You rejected|Refund sent|Reactive auto-released)/.test(l)) return "review";
   if (/^(Checked the Reactive watchdog|Review window ended)|reassigned|takes over|failed audit|lost audit|standing down/.test(l)) return "watch";
   if (it.kind === "market" || it.kind === "pay" || /escalation|working capital|Reactive callback|Reactive MCP traced|FloatPool declined|specialist review/i.test(l)) return "esc";
   return "work";

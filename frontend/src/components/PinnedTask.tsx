@@ -247,7 +247,7 @@ export function PinnedTask({ task }: { task: Task }) {
         </div>
       )}
 
-      {task.status === 3 && isClient && (
+      {task.status === 3 && isClient && !preview.data?.dispute && (
         <div className="mt-3 flex items-center gap-2 overflow-x-auto whitespace-nowrap">
           <button
             className="btn btn-sm btn-pos"

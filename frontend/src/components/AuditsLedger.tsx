@@ -413,7 +413,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {task.status === 3 && (
+        {task.status === 3 && !preview.data?.dispute && (
           <>
             <button className="btn btn-sm btn-pos" disabled={!isClient || !!tx.pending} title={!isClient ? "Only the client who locked this task can settle it" : undefined} onClick={async () => { if (await settle()) onSheet("full"); }}>
               {tx.pending ? "Settling…" : "Accept & Settle"}
@@ -446,7 +446,7 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
   const title = describeSpec(task.targetCodeOrSpec).title;
   const state = ledgerState(task, !!preview.data?.dispute);
   let action: React.ReactNode = null;
-  if (task.status === 3) {
+  if (task.status === 3 && !preview.data?.dispute) {
     action = (
       <button className="btn btn-sm btn-pos" disabled={!isClient || !!tx.pending} title={!isClient ? "Only the client who locked this task can settle it" : undefined} onClick={async () => { if (await settle()) onSheet(task, "full"); }}>
         {tx.pending ? "Settling…" : "Accept & Settle"}
