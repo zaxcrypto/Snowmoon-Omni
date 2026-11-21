@@ -413,9 +413,9 @@
   .jr-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
   .jr-scroll:hover::-webkit-scrollbar-thumb { background: var(--border-2); }
   .jr-steps { position: relative; list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; }
-  .jr-steps::before { content: ""; position: absolute; left: 9px; top: 4px; bottom: 14px; width: 1.5px; background: var(--border); }
+  .jr-steps::before { content: ""; position: absolute; left: 9px; top: 6px; bottom: 22px; width: 1px; background: var(--border-2); }
   .jr-step { animation: act-in 0.3s ease-out; }
-  .jr-foot { align-items: center; padding-bottom: 2px !important; }
+  .jr-foot { align-items: center; padding: 0 0 2px 0 !important; }
   .jr-logo { position: relative; flex: none; width: 20px; height: 20px; border-radius: 999px; }
   .jr-foot.is-live .jr-logo { animation: jr-breathe 1.6s ease-in-out infinite; }
   @keyframes jr-breathe { 0%, 100% { transform: scale(0.86) rotate(0deg); opacity: 0.75; } 50% { transform: scale(1) rotate(180deg); opacity: 1; } }
