@@ -724,3 +724,15 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .addr-copy { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; width:22px; height:22px; border-radius:6px; border:none; background:transparent; color:var(--muted, #8a8a93); cursor:pointer; padding:0; }
 .addr-copy:hover { color:var(--ink, #e8e8ea); background:rgba(255,255,255,.06); }
 [data-theme="light"] .addr-copy:hover { color:var(--ink, #1a1a1d); background:rgba(0,0,0,.06); }
+
+/* Slim Gemini-style composer once a chat has messages; expands again on focus or typing. */
+:root .composer-wrap .composer-shell, :root .composer-wrap .composer { transition: padding 0.25s ease, border-radius 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease; }
+:root .composer-wrap .composer-tray { max-height: 60px; overflow: hidden; transition: max-height 0.25s ease, opacity 0.2s ease, padding 0.25s ease; }
+:root .composer-wrap.is-compact .composer-shell { padding: 0; border-radius: 999px; }
+:root .composer-wrap.is-compact .composer { display: flex; align-items: center; gap: 6px; padding: 6px 7px 6px 8px; border-radius: 999px; cursor: text; }
+:root .composer-wrap.is-compact .composer textarea { order: 1; flex: 1; min-width: 0; min-height: 24px; height: 24px !important; padding: 0 4px; font-size: 15px; overflow: hidden; white-space: nowrap; }
+:root .composer-wrap.is-compact .composer-bar { display: contents; }
+:root .composer-wrap.is-compact .composer-bar > .icon-btn { order: 0; }
+:root .composer-wrap.is-compact .composer-bar > .ml-auto { order: 2; margin-left: 0; }
+:root .composer-wrap.is-compact .send-btn { width: 34px; height: 34px; }
+:root .composer-wrap.is-compact .composer-tray { max-height: 0; opacity: 0; padding-top: 0; padding-bottom: 0; pointer-events: none; }

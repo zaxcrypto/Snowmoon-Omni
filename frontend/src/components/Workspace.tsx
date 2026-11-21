@@ -220,6 +220,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     saveChat(profile.id, chatId, title, thread);
   }, [thread, profile.id, chatId]);
   const [thinking, setThinking] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState("");
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -415,6 +416,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   }
 
   const empty = thread.length === 0;
+  const compact = !empty && !focused && !text.trim() && !files.length && !pop.open && !dragging;
   useEffect(() => {
     document.documentElement.dataset.chat = empty ? "off" : "on";
     return () => { document.documentElement.dataset.chat = "off"; };
@@ -462,8 +464,14 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
         </div>
       )}
 
-      <div className="composer-wrap">
-        <div className="composer-shell" ref={pop.ref}>
+      <div className={`composer-wrap ${compact ? "is-compact" : ""}`}>
+        <div
+          className="composer-shell"
+          ref={pop.ref}
+          onFocus={() => setFocused(true)}
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
+          onMouseDown={(e) => { if (compact && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); textarea.current?.focus(); } }}
+        >
           <div
             className={`composer ${dragging ? "dragging" : ""}`}
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
