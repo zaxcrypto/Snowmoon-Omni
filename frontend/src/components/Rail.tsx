@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./Icons";
-import { deleteChat, useChatList } from "@/lib/chats";
+import { deleteChat, pinChat, useChatList, type ChatSummary } from "@/lib/chats";
 import { useAgentStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { useTheme } from "@/lib/theme";
@@ -17,13 +18,14 @@ const ITEMS: { id: View; label: string; icon: string }[] = [
 ];
 
 export function Rail({
-  view, onSelect, count, chatId, onOpenChat, terminalOpen, onToggleTerminal,
+  view, onSelect, count, chatId, onOpenChat, onChatDeleted, terminalOpen, onToggleTerminal,
 }: {
   view: View;
   onSelect: (v: View) => void;
   count?: number;
   chatId: string;
   onOpenChat: (id: string) => void;
+  onChatDeleted: (id: string) => void;
   terminalOpen: boolean;
   onToggleTerminal: () => void;
 }) {
@@ -34,6 +36,59 @@ export function Rail({
   const chats = useChatList(profile.id);
   const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const [chatMenu, setChatMenu] = useState<{ chat: ChatSummary; x: number; y: number } | null>(null);
+  const [confirm, setConfirm] = useState<ChatSummary | null>(null);
+  const chatMenuRef = useRef<HTMLDivElement>(null);
+  const pinned = chats.filter((c) => c.pinned);
+  const recent = chats.filter((c) => !c.pinned);
+
+  useEffect(() => {
+    if (!chatMenu && !confirm) return;
+    const onDoc = (e: MouseEvent) => {
+      if (chatMenu && chatMenuRef.current && !chatMenuRef.current.contains(e.target as Node)) setChatMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setChatMenu(null); setConfirm(null); } };
+    const onScroll = () => setChatMenu(null);
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [chatMenu, confirm]);
+
+  const openChatMenu = (c: ChatSummary, el: HTMLElement) => {
+    if (chatMenu?.chat.id === c.id) { setChatMenu(null); return; }
+    const r = el.getBoundingClientRect();
+    setChatMenu({ chat: c, x: r.right - 150, y: Math.min(r.bottom + 4, window.innerHeight - 100) });
+  };
+  const removeChat = (c: ChatSummary) => {
+    deleteChat(profile.id, c.id);
+    setConfirm(null);
+    onChatDeleted(c.id);
+  };
+  const row = (c: ChatSummary) => (
+    <div key={c.id} className={`rail-chat ${view === "new" && c.id === chatId ? "active" : ""}`}>
+      <button type="button" className="rail-chat-open" title={c.title} onClick={() => onOpenChat(c.id)}>
+        {c.title}
+      </button>
+      {c.pinned && chatMenu?.chat.id !== c.id && <span className="rail-chat-pin" aria-label="Pinned"><Icon name="pin" size={12} /></span>}
+      <button
+        type="button"
+        className={`rail-chat-more ${chatMenu?.chat.id === c.id ? "is-open" : ""}`}
+        aria-label={`Options for ${c.title}`}
+        aria-haspopup="menu"
+        aria-expanded={chatMenu?.chat.id === c.id}
+        title="Options"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => openChatMenu(c, e.currentTarget)}
+      >
+        <Icon name="more" size={16} />
+      </button>
+    </div>
+  );
 
   useEffect(() => {
     if (!menu) return;
@@ -45,7 +100,7 @@ export function Rail({
   }, [menu]);
 
   return (
-    <nav className="rail" aria-label="Primary navigation">
+    <nav className={`rail ${chatMenu || confirm ? "is-held" : ""}`} aria-label="Primary navigation">
       <div className="rail-logo" aria-hidden>
         <Icon name="moon" size={18} />
         <span className="rail-label font-semibold tracking-tight">SnowMoon Omni</span>
@@ -64,18 +119,11 @@ export function Rail({
         </button>
       ))}
 
-      <div className="rail-history" aria-label="Chat history">
-        {chats.length > 0 && <div className="rail-history-h">Recent</div>}
-        {chats.map((c) => (
-          <div key={c.id} className={`rail-chat ${view === "new" && c.id === chatId ? "active" : ""}`}>
-            <button type="button" className="rail-chat-open" title={c.title} onClick={() => onOpenChat(c.id)}>
-              {c.title}
-            </button>
-            <button type="button" className="rail-chat-del" aria-label={`Delete chat ${c.title}`} title="Delete chat" onClick={() => deleteChat(profile.id, c.id)}>
-              <Icon name="close" size={12} />
-            </button>
-          </div>
-        ))}
+      <div className="rail-history" aria-label="Chat history" onScroll={() => setChatMenu(null)}>
+        {pinned.length > 0 && <div className="rail-history-h">Pinned</div>}
+        {pinned.map(row)}
+        {recent.length > 0 && <div className={`rail-history-h ${pinned.length ? "mt-2" : ""}`}>Recent</div>}
+        {recent.map(row)}
       </div>
 
       <div className="rail-foot">
@@ -116,6 +164,33 @@ export function Rail({
           )}
         </div>
       </div>
+      {chatMenu && createPortal(
+        <div ref={chatMenuRef} className="chat-menu" role="menu" style={{ left: chatMenu.x, top: chatMenu.y }}>
+          <button type="button" role="menuitem" onClick={() => { pinChat(profile.id, chatMenu.chat.id, !chatMenu.chat.pinned); setChatMenu(null); }}>
+            <Icon name="pin" size={15} /> {chatMenu.chat.pinned ? "Unpin" : "Pin"}
+          </button>
+          <button type="button" role="menuitem" className="is-neg" onClick={() => { setConfirm(chatMenu.chat); setChatMenu(null); }}>
+            <Icon name="trash" size={15} /> Delete
+          </button>
+        </div>,
+        document.body,
+      )}
+      {confirm && createPortal(
+        <div className="chat-confirm-bg" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirm(null); }}>
+          <div className="chat-confirm" role="alertdialog" aria-modal="true" aria-labelledby="chat-del-h" aria-describedby="chat-del-p">
+            <h3 id="chat-del-h">Delete chat?</h3>
+            <p id="chat-del-p">
+              This deletes <b className="text-ink">{confirm.title}</b> and all its messages, task cards and cached activity from this device. It can&apos;t be undone.
+              Tasks already locked on-chain keep running and stay in the Tasks &amp; Escrow Ledger.
+            </p>
+            <div className="chat-confirm-row">
+              <button type="button" className="btn btn-sm" autoFocus onClick={() => setConfirm(null)}>Cancel</button>
+              <button type="button" className="btn btn-sm btn-danger" onClick={() => removeChat(confirm)}>Delete</button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
     </nav>
   );
 }

@@ -73,6 +73,7 @@ export default function Page() {
         terminalOpen={drawer}
         onToggleTerminal={() => setDrawer((d) => !d)}
         onOpenChat={(id) => { setChatId(id); setView("new"); }}
+        onChatDeleted={(id) => { if (id === chatId) setChatId(newChatId()); }}
         onSelect={(v) => {
           if (v === "new") setChatId(newChatId());
           setView(v);

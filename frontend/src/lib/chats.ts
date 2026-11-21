@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-export interface ChatSummary { id: string; title: string; updatedAt: number }
+export interface ChatSummary { id: string; title: string; updatedAt: number; pinned?: boolean }
 interface StoredChat<T> extends ChatSummary { thread: T[] }
 
 const MAX_CHATS = 25;
@@ -24,7 +24,8 @@ function readAll<T>(network: string): StoredChat<T>[] {
 }
 
 function writeAll<T>(network: string, chats: StoredChat<T>[]) {
-  let list = chats.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_CHATS);
+  const sorted = chats.sort((a, b) => b.updatedAt - a.updatedAt);
+  let list = [...sorted.filter((c) => c.pinned), ...sorted.filter((c) => !c.pinned).slice(0, MAX_CHATS)];
   // Drop the oldest chats until the list fits in localStorage.
   while (list.length) {
     try {
@@ -45,18 +46,37 @@ export function loadChat<T>(network: string, id: string): T[] {
 
 export function saveChat<T>(network: string, id: string, title: string, thread: T[]) {
   if (!thread.length) return;
-  const rest = readAll<T>(network).filter((c) => c.id !== id);
-  writeAll(network, [{ id, title: title.slice(0, 80) || "New chat", updatedAt: Date.now(), thread }, ...rest]);
+  const all = readAll<T>(network);
+  const pinned = all.find((c) => c.id === id)?.pinned;
+  const rest = all.filter((c) => c.id !== id);
+  writeAll(network, [{ id, title: title.slice(0, 80) || "New chat", updatedAt: Date.now(), pinned, thread }, ...rest]);
 }
 
+export function pinChat(network: string, id: string, pinned: boolean) {
+  writeAll(network, readAll(network).map((c) => (c.id === id ? { ...c, pinned } : c)));
+}
+
+/** Removes the chat and everything cached for it on this device: messages, task activity logs and pointers. */
 export function deleteChat(network: string, id: string) {
-  writeAll(network, readAll(network).filter((c) => c.id !== id));
+  const all = readAll<{ role?: string; taskId?: unknown }>(network);
+  const chat = all.find((c) => c.id === id);
+  const taskIds = (chat?.thread ?? []).filter((m) => m.role === "task" && m.taskId != null).map((m) => String(m.taskId));
+  const stillUsed = new Set(all.filter((c) => c.id !== id).flatMap((c) => c.thread.filter((m) => m.role === "task").map((m) => String(m.taskId))));
+  try {
+    for (const t of taskIds) {
+      if (stillUsed.has(t)) continue;
+      window.localStorage.removeItem(`snowmoon:activity:${network}:${t}`);
+      if (window.localStorage.getItem(`snowmoon:pinned:${network}`) === t) window.localStorage.removeItem(`snowmoon:pinned:${network}`);
+    }
+    if (window.localStorage.getItem(`snowmoon:activeChat:${network}`) === id) window.localStorage.removeItem(`snowmoon:activeChat:${network}`);
+  } catch { /* storage unavailable */ }
+  writeAll(network, all.filter((c) => c.id !== id));
 }
 
 export function useChatList(network: string): ChatSummary[] {
   const [list, setList] = useState<ChatSummary[]>([]);
   useEffect(() => {
-    const load = () => setList(readAll(network).map(({ id, title, updatedAt }) => ({ id, title, updatedAt })));
+    const load = () => setList(readAll(network).map(({ id, title, updatedAt, pinned }) => ({ id, title, updatedAt, pinned })));
     load();
     window.addEventListener(EVENT, load);
     window.addEventListener("storage", load);
