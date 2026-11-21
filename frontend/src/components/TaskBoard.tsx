@@ -16,7 +16,7 @@ const STATUS_BADGE = ["badge-accent", "badge-pos", "badge-amber", "badge-amber",
 export function TxLink({ hash, base }: { hash?: string; base: string }) {
   if (!hash) return <span className="mono text-muted-2">pending</span>;
   return (
-    <a className="mono text-ink underline decoration-line-2 underline-offset-4 hover:decoration-ink" href={`${base}/tx/${hash}`} target="_blank" rel="noreferrer">
+    <a className="mono tx-link" href={`${base}/tx/${hash}`} target="_blank" rel="noreferrer">
       {shortHash(hash)}
     </a>
   );

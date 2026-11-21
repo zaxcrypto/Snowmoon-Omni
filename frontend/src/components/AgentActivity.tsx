@@ -133,7 +133,7 @@ export function useTaskActivity(taskId: bigint): Record<StepKey, Item[]> {
 export type ActivityItem = Item;
 
 /** Sub-steps under one main step: Main step → └ what the agent actually did. */
-export function SubSteps({ items, live }: { items: Item[]; live: boolean }) {
+export function SubSteps({ items, live, liveLabel = "Working" }: { items: Item[]; live: boolean; liveLabel?: string }) {
   const { profile } = useNetwork();
   const [all, setAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -142,18 +142,17 @@ export function SubSteps({ items, live }: { items: Item[]; live: boolean }) {
     const t = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(t);
   }, [live]);
-  if (!items.length) return null;
+  if (!items.length && !live) return null;
   const shown = all ? items : items.slice(-4);
   return (
     <ul className="jr-sub">
       {items.length > shown.length && (
         <li className="jr-sub-more"><button onClick={() => setAll(true)}>+{items.length - shown.length} earlier</button></li>
       )}
-      {shown.map((it, i) => (
+      {shown.map((it) => (
         <li key={it.key} className="jr-sub-item">
           <div className="min-w-0 flex-1">
             <span className="jr-sub-label">{it.label}</span>
-            {live && i === shown.length - 1 && <span className="act-dots"><i /><i /><i /></span>}
             {(it.meta || it.tx || it.short) && (
               <span className="jr-sub-meta">
                 {it.meta && <span>{it.meta}</span>}
@@ -164,6 +163,13 @@ export function SubSteps({ items, live }: { items: Item[]; live: boolean }) {
           <span className="act-time">{ago(it.ts, now)}</span>
         </li>
       ))}
+      {live && (
+        <li className="jr-sub-item jr-sub-live" aria-live="polite">
+          <span className="jr-spin" aria-hidden="true" />
+          <span className="jr-shimmer">{liveLabel}…</span>
+          {!!items.length && <span className="act-time">{ago(items[items.length - 1]!.ts, now)} since last step</span>}
+        </li>
+      )}
     </ul>
   );
 }

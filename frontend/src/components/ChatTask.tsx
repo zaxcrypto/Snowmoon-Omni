@@ -33,9 +33,17 @@ function useChatTask(id: bigint) {
   });
 }
 
+const LIVE: Record<string, string> = {
+  work: "Agent is working",
+  watch: "Watching heartbeats and deadlines",
+  esc: "Hiring a specialist",
+  deliver: "Writing the report",
+  review: "Waiting for your review",
+};
+
 function StepIcon({ state }: { state: StepState }) {
   if (state === "done") return <span className="jr-dot is-done"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></span>;
-  if (state === "active") return <span className="jr-dot is-active"><i /></span>;
+  if (state === "active") return <span className="jr-dot is-active"><b /><i /></span>;
   if (state === "fail") return <span className="jr-dot is-fail">!</span>;
   return <span className="jr-dot" />;
 }
@@ -229,7 +237,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
                   ))}
                 </div>
               )}
-              <SubSteps items={subs[x.key] ?? []} live={x.state === "active"} />
+              <SubSteps items={subs[x.key] ?? []} live={x.state === "active"} liveLabel={LIVE[x.key]} />
             </div>
           </li>
         ))}
