@@ -26,9 +26,11 @@ export default function Page() {
   const [drawer, setDrawer] = useState(false);
   const [wide, setWide] = useState(false);
   const [focusId, setFocusId] = useState<bigint | null>(null);
-  const [chatId, setChatId] = useState(() => newChatId());
+  const [chat, setChat] = useState<{ net: string; id: string } | null>(null);
   const restoredProfile = useRef<string | null>(null);
   const { profile } = useNetwork();
+  const chatId = chat?.net === profile.id ? chat.id : null;
+  const setChatId = (id: string) => setChat({ net: profile.id, id });
   const queryClient = useQueryClient();
   const { data } = useTasks();
   const openTask = (id: bigint) => {
@@ -42,12 +44,12 @@ export default function Page() {
     setDrawer(false);
     setWide(false);
     setFocusId(null);
-    setChatId(window.localStorage.getItem(`snowmoon:activeChat:${profile.id}`) || newChatId());
+    setChat({ net: profile.id, id: window.localStorage.getItem(`snowmoon:activeChat:${profile.id}`) || newChatId() });
     queryClient.clear();
   }, [profile.id, queryClient]);
 
   useEffect(() => {
-    window.localStorage.setItem(`snowmoon:activeChat:${profile.id}`, chatId);
+    if (chatId) window.localStorage.setItem(`snowmoon:activeChat:${profile.id}`, chatId);
   }, [chatId, profile.id]);
 
   useEffect(() => {
@@ -67,7 +69,7 @@ export default function Page() {
       <Rail
         view={view}
         count={data?.count}
-        chatId={chatId}
+        chatId={chatId ?? ""}
         terminalOpen={drawer}
         onToggleTerminal={() => setDrawer((d) => !d)}
         onOpenChat={(id) => { setChatId(id); setView("new"); }}
@@ -80,7 +82,7 @@ export default function Page() {
         <Header />
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
-            <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />
+            {chatId && <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />}
           </div>
           {view !== "new" && (
             <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">

@@ -388,6 +388,27 @@
   .thread { width: 100%; max-width: 760px; flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 28px 0 8px; }
   .bubble-user { align-self: flex-end; max-width: 85%; padding: 10px 14px; border-radius: 20px 20px 6px 20px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 14px; }
   .ai-card { padding: 14px 16px; border-radius: 20px; border: 1px solid var(--border); background: var(--flow-bg); box-shadow: var(--flow-shadow); }
+  .jr-steps { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; }
+  .jr-step { position: relative; display: flex; gap: 12px; padding-bottom: 12px; }
+  .jr-step:not(:last-child)::before { content: ""; position: absolute; left: 9px; top: 22px; bottom: 2px; width: 1.5px; background: var(--border); }
+  .jr-step.is-done:not(:last-child)::before { background: var(--pos-border); }
+  .jr-dot { flex: none; width: 20px; height: 20px; border-radius: 999px; border: 1.5px solid var(--border-2); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; background: var(--panel-2); }
+  .jr-dot.is-done { border-color: var(--pos); color: var(--pos); background: var(--pos-bg); }
+  .jr-dot.is-fail { border-color: var(--neg); color: var(--neg); background: var(--neg-bg); }
+  .jr-dot.is-active { border-color: var(--text-2); }
+  .jr-dot.is-active i { width: 8px; height: 8px; border-radius: 999px; background: var(--text); animation: jr-pulse 1.2s ease-in-out infinite; }
+  @keyframes jr-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1); } }
+  .jr-title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 20px; }
+  .jr-step.is-todo .jr-title { color: var(--muted-2); font-weight: 500; }
+  .jr-detail { margin-top: 1px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .jr-step.is-todo .jr-detail { color: var(--muted-2); }
+  .jr-tx { margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11.5px; }
+  .jr-note { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+  .jr-review { margin-top: 10px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--panel-2); display: flex; flex-direction: column; gap: 6px; }
+  .jr-sev { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); text-transform: capitalize; }
+  .jr-sev[data-hot] { color: var(--neg); border-color: var(--neg-border); }
+  .jr-summary { font-size: 12.5px; line-height: 1.55; color: var(--text-2); }
+  .jr-reject { margin-top: 10px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--neg-border); }
   .ai-avatar { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 999px; background: var(--accent-bg); color: var(--snow); }
   .typing { display: inline-flex; gap: 3px; }
   .typing i { width: 6px; height: 6px; border-radius: 999px; background: var(--muted); animation: typing 1.2s infinite ease-in-out; }

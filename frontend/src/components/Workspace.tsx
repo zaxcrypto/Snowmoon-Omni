@@ -23,10 +23,10 @@ import {
   type TimerPreset,
 } from "@/lib/config";
 import { errorMessage, formatUsdc } from "@/lib/format";
-import { useAgentStatus, useTasks, useTx, useUsdc } from "@/lib/hooks";
+import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
-import { STATE } from "./AuditsLedger";
 import { Icon } from "./Icons";
+import { ChatTask } from "./ChatTask";
 import { loadChat, saveChat } from "@/lib/chats";
 
 type Mode = "chat";
@@ -68,28 +68,6 @@ function usePopover() {
     return () => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
   }, [open]);
   return { open, setOpen, ref };
-}
-
-function TaskBubble({ m, onOpen }: { m: Extract<Msg, { role: "task" }>; onOpen: (id: bigint) => void }) {
-  const { profile } = useNetwork();
-  const { data } = useTasks();
-  const task = data?.tasks.find((t) => t.id === m.taskId);
-  const cap = capabilityById(m.draft.capability);
-  return (
-    <div className="ai-card">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-[13.5px] font-semibold text-ink">Task #{m.taskId.toString()} locked in escrow</span>
-          <span className="badge">{cap.label}</span>
-          {task && <span className={`badge ${task.status >= 4 ? "badge-pos" : task.status === 3 ? "badge-amber" : "badge-accent"}`}>{STATE[task.status]}</span>}
-        </div>
-        <button className="btn btn-sm" onClick={() => onOpen(m.taskId)}><Icon name="terminal" size={14} /> Open live terminal</button>
-      </div>
-      <p className="mt-2 text-xs text-muted">
-        {m.draft.budget} USDC locked on {profile.baseLabel} (<a className="mono underline decoration-line-2 underline-offset-2" href={`${profile.basescanUrl}/tx/${m.hash}`} target="_blank" rel="noreferrer">{m.hash.slice(0, 10)}…</a>) and dispatched to the Primary worker. {profile.reactiveLabel} watches its heartbeats and fails over to the Backup if it goes silent.
-      </p>
-    </div>
-  );
 }
 
 const CHAIN_CHOICES = ["Base", "Ethereum", "Reactive", "Other"];
@@ -444,7 +422,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             ) : m.role === "assistant" ? (
               <AssistantBubble key={m.id} m={m} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} />
             ) : m.role === "task" ? (
-              <TaskBubble key={m.id} m={m} onOpen={onOpenTask} />
+              <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} />
             ) : (
               <div key={m.id} className="ai-card !border-[color:var(--neg-border)] text-[13px] text-neg">{m.text}</div>
             ),

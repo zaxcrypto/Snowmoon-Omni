@@ -115,7 +115,7 @@ export function Drawer({ task, mode, onClose }: { task: Task; mode: DrawerMode; 
   );
 }
 
-type SheetMode = "preview" | "full" | "trace";
+export type SheetMode = "preview" | "full" | "trace";
 
 const LOCKED_FILLER = `function withdraw(uint256 amount) external nonReentrant {
     require(balances[msg.sender] >= amount, "insufficient balance");
@@ -159,7 +159,7 @@ function Chevron({ open, onClick, label }: { open: boolean; onClick?: () => void
   );
 }
 
-async function downloadReport(task: Task) {
+export async function downloadReport(task: Task) {
   const res = await fetch(task.auditReportURI.split("#")[0]!, { cache: "no-store" });
   if (!res.ok) throw new Error(res.status === 403 ? "Report is locked until settlement" : `Report server responded ${res.status}`);
   const url = URL.createObjectURL(new Blob([await res.text()], { type: "text/markdown" }));
@@ -487,8 +487,8 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
 }
 
 /** Standalone center sheet for opening a task's details from anywhere (e.g. the terminal task list). */
-export function TaskSheet({ task, onClose }: { task: Task; onClose: () => void }) {
-  const [mode, setMode] = useState<SheetMode>(isSettled(task) ? "full" : "preview");
+export function TaskSheet({ task, onClose, initial }: { task: Task; onClose: () => void; initial?: SheetMode }) {
+  const [mode, setMode] = useState<SheetMode>(initial ?? (isSettled(task) ? "full" : "preview"));
   return <BottomSheet task={task} mode={mode} setMode={setMode} onClose={onClose} />;
 }
 
