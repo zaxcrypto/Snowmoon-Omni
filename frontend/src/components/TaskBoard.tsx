@@ -8,7 +8,7 @@ import type { Hex } from "viem";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { STATUS_LABEL } from "@/lib/config";
 import { formatDuration, formatUsdc, shortAddr, shortHash } from "@/lib/format";
-import { useChainNow, useProof, useReviewDuration, useReport, useTasks, useTx, type Proof } from "@/lib/hooks";
+import { useChainNow, useProof, useReportPreview, useReviewDuration, useReport, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 
 const STATUS_BADGE = ["badge-accent", "badge-pos", "badge-amber", "badge-amber", "badge-pos", "badge-pos", "badge-neg"];
@@ -21,6 +21,8 @@ export function TxLink({ hash, base }: { hash?: string; base: string }) {
     </a>
   );
 }
+
+const OVERDUE = 300;
 
 /** Seconds left until the task's next deadline, and what happens when it passes. */
 function countdown(task: Task, now: number) {
@@ -42,9 +44,22 @@ function countdown(task: Task, now: number) {
 }
 
 export function Countdown({ task, now }: { task: Task; now: number }) {
+  const { profile } = useNetwork();
   const reviewTotal = useReviewDuration(task);
+  const pv = useReportPreview(task.auditReportURI, task.status === 3 && !!task.auditReportURI).data;
   const c = countdown(task, now);
   if (!c || now === 0) return null;
+  if (task.status === 3 && pv?.dispute) {
+    const r = pv.refund;
+    return (
+      <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <span className="text-muted">Rejected by you</span>
+        <span className="font-semibold text-ink">
+          {r?.state === "paid" ? <>{formatUsdc(BigInt(r.amount))} USDC refunded to you by the agent · <TxLink hash={r.tx} base={profile.basescanUrl} /></> : "Refund pending · the agent sends it automatically"}
+        </span>
+      </div>
+    );
+  }
   const total = c.total || reviewTotal || Math.max(c.left, 1);
   const pct = Math.max(0, Math.min(100, (c.left / total) * 100));
   const expired = c.left <= 0;
@@ -54,7 +69,7 @@ export function Countdown({ task, now }: { task: Task; now: number }) {
       <div className="mb-1.5 flex items-baseline justify-between text-xs">
         <span className="text-muted">{c.label}</span>
         <span className="num font-semibold" style={{ color }}>
-          {expired ? `Expired ${formatDuration(-c.left)} ago · awaiting Reactive callback (${c.onExpiry})` : `${formatDuration(c.left)} left`}
+          {!expired ? `${formatDuration(c.left)} left` : -c.left < OVERDUE ? `Time is up · Reactive is sending the ${c.onExpiry}` : `Reactive ${c.onExpiry} overdue by ${formatDuration(-c.left)} · the watchdog may have been offline`}
         </span>
       </div>
       <div className="bar" role="progressbar" aria-label={c.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>

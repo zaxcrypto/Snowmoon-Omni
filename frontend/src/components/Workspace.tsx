@@ -23,7 +23,7 @@ import {
   type TimerPreset,
 } from "@/lib/config";
 import { errorMessage, formatUsdc } from "@/lib/format";
-import { useAgentStatus, useTx, useUsdc } from "@/lib/hooks";
+import { reactiveOffline, useAgentStatus, useReactiveMcp, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Icon } from "./Icons";
 import { ChatTask } from "./ChatTask";
@@ -140,6 +140,8 @@ function AssistantBubble({ m, onLock, onIntake, network, budget, busy, lockedTas
   busy: boolean;
 }) {
   const task = m.data.task;
+  const rc = useReactiveMcp().data?.current;
+  const rcDown = reactiveOffline(rc);
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
@@ -160,9 +162,14 @@ function AssistantBubble({ m, onLock, onIntake, network, budget, busy, lockedTas
             <div className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
           ) : (
             <>
+              {rcDown && (
+                <div className="jr-warn mt-3">
+                  <b>Locking is paused: the Reactive watchdog is offline.</b> It is out of REACT ({rc?.activeSubscriptions ?? 0}/{rc?.totalSubscriptions ?? 0} subscriptions live), so it could not protect this job with failover, refunds or auto-release. Your money stays in your wallet. This unlocks by itself once the watchdog is topped up.
+                </div>
+              )}
               <button
                 className="btn btn-sm btn-snow mt-3"
-                disabled={busy}
+                disabled={busy || rcDown}
                 onClick={() => onLock({ ...m.draft, capability: task.capability, budget: budget || task.recommendedBudget, picked: true })}
               >
                 Lock {budget || task.recommendedBudget} USDC &amp; Dispatch
@@ -183,6 +190,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   const client = usePublicClient({ chainId: profile.baseChain.id });
   const { data: usdc } = useUsdc();
   const { data: agent } = useAgentStatus();
+  const rcHealth = useReactiveMcp().data?.current;
   const tx = useTx();
   const pop = usePopover();
 
@@ -329,6 +337,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     const problem = taskProblem(d);
     if (problem === "connect") { openConnectModal?.(); return; }
     if (problem) { showToast(problem); return; }
+    if (reactiveOffline(rcHealth)) { showToast("The Reactive watchdog is offline right now, so locking is paused. Nothing was sent."); return; }
     const amount = parseUnits(d.budget, USDC_DECIMALS);
     const timers = TIMER_PRESETS[preset];
     if (!usdc || usdc.allowance < amount) {

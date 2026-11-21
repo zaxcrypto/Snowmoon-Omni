@@ -230,6 +230,11 @@ export interface RcHealth {
 }
 export interface ReactiveMcpHealth { endpoint: string; connected: boolean; network: "mainnet" | "lasna"; current: RcHealth; networks: Record<"mainnet" | "lasna", RcHealth> }
 
+/** True when the watchdog cannot react right now (in debt or every subscription paused). */
+export function reactiveOffline(h?: RcHealth | null): boolean {
+  return !!h && !h.error && (h.inDebt === true || h.activeSubscriptions === 0);
+}
+
 export function useReactiveMcp() {
   const { profile } = useNetwork();
   return useQuery({
