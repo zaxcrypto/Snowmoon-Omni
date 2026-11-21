@@ -132,6 +132,8 @@ export class EscrowIndexer {
   private breakerTripped = false;
   private advancesPaused = false;
   onWork: (taskId: bigint) => void = () => {};
+  /** Fires once after the backfill, so tasks created while catching up still get picked up. */
+  onSynced: () => void = () => {};
 
   constructor(private readonly cfg: IndexerConfig) {
     this.base = createPublicClient({ chain: NETWORK_PROFILE.chain, transport: http(cfg.logRpcUrl, { retryCount: 3, timeout: 20_000 }) });
@@ -443,6 +445,7 @@ export class EscrowIndexer {
     this.ready = true;
     log(`indexed ${this.tasks.size} audits from block ${start} to ${head}`);
     this.push("info", `Indexer synced: ${this.tasks.size} audit(s) from Base block ${start}${this.cfg.reactive ? " + Reactive" : ""}. Streaming live events...`);
+    this.onSynced();
     for (;;) {
       await new Promise((r) => setTimeout(r, pollMs));
       try {

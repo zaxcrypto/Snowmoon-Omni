@@ -79,6 +79,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
 
 export class Treasury {
   private records = new Map<string, TreasuryRecord>();
+  private hiring = new Set<string>();
   private readonly file: string;
   private inflight = new Map<string, Promise<TreasuryRecord>>();
 
@@ -176,8 +177,21 @@ export class Treasury {
     return (logs as unknown[]).length > 0;
   }
 
-  /** x402 buyer: hire the specialist, paying from the advance with an EIP-3009 authorization. */
+  /** x402 buyer: hire the specialist, paying from the advance with an EIP-3009 authorization. One hire in flight per task. */
   async hireSpecialist(
+    role: Role,
+    taskId: bigint,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    endpoint?: string,
+  ): Promise<SpecialistResult | null> {
+    const k = taskId.toString();
+    if (this.hiring.has(k)) return null;
+    this.hiring.add(k);
+    try { return await this.hireSpecialistOnce(role, taskId, body, signal, endpoint); } finally { this.hiring.delete(k); }
+  }
+
+  private async hireSpecialistOnce(
     role: Role,
     taskId: bigint,
     body: Record<string, unknown>,

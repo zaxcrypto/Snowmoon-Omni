@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLogStream, type TerminalLine } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { TxLink } from "./TaskBoard";
@@ -10,7 +10,7 @@ interface Item { key: string; ts: number; kind: Kind; label: string; meta?: stri
 type Stored = Pick<TerminalLine, "ts" | "level" | "text">;
 
 const FULL = /0x[0-9a-fA-F]{64}/;
-const SHORT = /0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4}/;
+const SHORT = /tx: (0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4})/;
 const MAX_KEEP = 80;
 
 const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][] = [
@@ -57,7 +57,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][]
 function humanize(l: Stored, id: string): Item | null {
   const text = l.text;
   const full = text.match(FULL)?.[0];
-  const short = full ? undefined : text.match(SHORT)?.[0];
+  const short = full ? undefined : text.match(SHORT)?.[1];
   for (const [re, fn] of RULES) {
     const m = text.match(re);
     if (!m) continue;
@@ -100,13 +100,14 @@ const ago = (ts: number, now: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 };
 
-export function AgentActivity({ taskId, active }: { taskId: bigint; active: boolean }) {
+export function AgentActivity({ taskId, active, settled }: { taskId: bigint; active: boolean; settled: boolean }) {
   const { profile } = useNetwork();
   const raw = useTaskLines(taskId);
-  const [open, setOpen] = useState(active);
+  const [open, setOpen] = useState(!settled);
   const [all, setAll] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { setOpen(active); }, [active]);
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => { setOpen(!settled); }, [settled]);
   useEffect(() => {
     if (!active) return;
     const t = setInterval(() => setNow(Date.now()), 1_000);
@@ -126,20 +127,26 @@ export function AgentActivity({ taskId, active }: { taskId: bigint; active: bool
     return out;
   }, [raw, taskId]);
 
+  useEffect(() => {
+    const el = list.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [items.length, open, all]);
+
   if (!items.length) {
     return active ? <div className="act-head"><span className="act-live" /> Waiting for the agent&apos;s first update…</div> : null;
   }
   const shown = all ? items : items.slice(-6);
   const last = items.at(-1)!;
+  const doing = [...items].reverse().find((it) => !it.label.startsWith("Heartbeat #")) ?? last;
   return (
     <div className="act">
       <button className="act-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         {active ? <span className="act-live" /> : <span className="act-done" />}
-        <span className="min-w-0 truncate">{active ? last.label : `Agent activity · ${items.length} steps`}</span>
+        <span className="min-w-0 truncate">{active ? doing.label : `Agent activity · ${items.length} steps`}</span>
         <span className="ml-auto flex-none text-muted-2">{open ? "Hide" : "Show"}</span>
       </button>
       {open && (
-        <ol className="act-list">
+        <ol ref={list} className={`act-list ${all ? "is-all" : ""}`}>
           {!all && items.length > shown.length && (
             <li><button className="act-more" onClick={() => setAll(true)}>Show {items.length - shown.length} earlier steps</button></li>
           )}

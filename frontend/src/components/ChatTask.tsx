@@ -227,7 +227,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         ))}
       </ol>
 
-      <AgentActivity taskId={task.id} active={s <= 2} />
+      <AgentActivity taskId={task.id} active={s <= 2} settled={s >= 4} />
 
       {mcp && (
         <div className="jr-note">Reactive MCP trace · <b>{mcp.verdict}</b> · {mcp.label ?? mcp.tool}</div>

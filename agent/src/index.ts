@@ -63,6 +63,7 @@ const chain = new ChainClient(loadChainConfig(process.env));
 const router = new NearAiRouter(loadRouterConfig(process.env));
 const alive: Record<Role, boolean> = { primary: true, backup: true };
 const jobs = new Map<string, Job>();
+const starting = new Set<string>();
 const startedAt = Date.now();
 const indexer = new EscrowIndexer(loadIndexerConfig(process.env, chain.escrow, chain.addresses, REPORT_DIR));
 const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"),
@@ -228,6 +229,12 @@ async function runJob(role: Role, task: OnchainTask) {
   const key = jobKey(role, task.id);
   const existing = jobs.get(key);
   if (existing && ["auditing", "awaiting_source", "cancelled", "submitting", "submitted"].includes(existing.phase)) return;
+  if (starting.has(key)) return;
+  starting.add(key);
+  try { await startJob(role, task, key); } finally { starting.delete(key); }
+}
+
+async function startJob(role: Role, task: OnchainTask, key: string) {
   const cancelRequested = !!(await kvGet(`cancel:${task.id}`));
   const resumeState = parseJson<{ files?: SourceFile[] }>(await kvGet(`resume:${task.id}`));
 
@@ -369,6 +376,7 @@ async function consider(taskId: bigint) {
 async function watch() {
   if (!SKIP_EXISTING) await resumeOpenTasks();
   indexer.onWork = (id) => void consider(id).catch((e) => log("system", `consider #${id} failed: ${errMsg(e)}`));
+  indexer.onSynced = () => void resumeOpenTasks().catch((e) => log("system", `resume after sync failed: ${errMsg(e)}`));
   log("system", `watching escrow ${chain.escrow}`);
   await indexer.run(POLL_INTERVAL_MS, (m) => log("system", m));
 }

@@ -414,7 +414,8 @@
   div.act-head { margin-top: 4px; color: var(--muted); }
   .act-live { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--accent, #3b82f6); animation: jr-pulse 1.2s ease-in-out infinite; }
   .act-done { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--pos); }
-  .act-list { list-style: none; margin: 0; padding: 2px 12px 8px; border-top: 1px solid var(--border); max-height: 260px; overflow-y: auto; }
+  .act-list { list-style: none; margin: 0; padding: 2px 12px 8px; border-top: 1px solid var(--border); }
+  .act-list.is-all { max-height: 320px; overflow-y: auto; }
   .act-item { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; animation: act-in 0.25s ease-out; }
   @keyframes act-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
   .act-ic { flex: none; margin-top: 6px; width: 6px; height: 6px; border-radius: 999px; background: var(--muted-2); }
