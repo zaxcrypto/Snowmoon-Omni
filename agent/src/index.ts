@@ -332,16 +332,17 @@ async function escalateAndHire(role: Role, task: OnchainTask, job: Job, reason: 
   const rec = await treasury.escalate(role, task.id, reason, job.abort.signal);
   if (rec.state !== "executed" && rec.state !== "specialist_paid") return null;
   let spec: SpecialistResult | null = null;
+  indexer.push("info", `#${task.id} searching the ERC-8004 agent registry for a specialist...`);
   const external = await discoverExternalSpecialist(chain.publicClient).catch(() => null);
   if (external) {
-    indexer.push("info", `ERC-8004: agent #${external.agentId} "${external.name}" discovered at ${external.endpoint}`);
+    indexer.push("info", `#${task.id} ERC-8004: agent #${external.agentId} "${external.name}" discovered at ${external.endpoint}`);
     try {
       spec = await treasury.hireSpecialist(role, task.id, { primaryReport: base }, AbortSignal.timeout(20_000), external.endpoint);
     } catch {
-      indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
+      indexer.push("warn", `#${task.id} external specialist unavailable -> built-in x402 specialist`);
     }
   } else {
-    indexer.push("warn", "external specialist unavailable -> built-in x402 specialist");
+    indexer.push("warn", `#${task.id} external specialist unavailable -> built-in x402 specialist`);
   }
   if (!spec) spec = await treasury.hireSpecialist(role, task.id, { primaryReport: base }, job.abort.signal);
   if (!spec) return null;
@@ -612,12 +613,12 @@ app.post("/specialist/audit", async (req, res) => {
   pendingNonces.add(nonce);
   try {
     const from = payment.payload.authorization.from;
-    indexer.push("info", `x402 specialist ${specialistAccount.address.slice(0, 6)}…${specialistAccount.address.slice(-4)}: authorization from ${from.slice(0, 6)}…${from.slice(-4)} verified -> settling ${fmt(price)} USDC via self-facilitator...`);
+    indexer.push("info", `#${taskId} x402 specialist ${specialistAccount.address.slice(0, 6)}…${specialistAccount.address.slice(-4)}: authorization from ${from.slice(0, 6)}…${from.slice(-4)} verified -> settling ${fmt(price)} USDC via self-facilitator...`);
     const settleTx = await settleWithFacilitator(specialistWallet, chain.publicClient as never, USDC_ADDRESS, payment, accept);
     const review = await router.specialistReview({
       taskId, tier: 2, budget: task.budget, target: task.targetCodeOrSpec, agentLabel: `x402 Specialist ${specialistAccount.address}`,
       primaryReport: typeof req.body?.primaryReport === "string" ? req.body.primaryReport.slice(0, 60_000) : "",
-      onStep: (level, text) => indexer.push(level, `[specialist] ${text}`),
+      onStep: (level, text) => indexer.push(level, text.includes(`#${taskId}`) ? `[specialist] ${text}` : `#${taskId} [specialist] ${text}`),
     });
     const out: SpecialistResult = {
       markdown: review.markdown, model: review.model, provider: review.provider, fallbacks: review.fallbacks,

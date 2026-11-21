@@ -198,7 +198,7 @@ export class Treasury {
     const maxPrice = BigInt(Math.round(Number(process.env.SPECIALIST_MAX_PRICE_USDC || (NETWORK_PROFILE.name === "base" ? "0.03" : "0.6")) * 1_000_000));
     const allowedAmount = maxPrice < BigInt(r.principal) ? maxPrice : BigInt(r.principal);
     if (BigInt(accept.amount) > allowedAmount) throw new Error(`specialist price ${usdc(accept.amount)} exceeds policy cap ${usdc(allowedAmount)}`);
-    this.push("info", `x402: specialist ${accept.payTo.slice(0, 6)}…${accept.payTo.slice(-4)} replied 402 Payment Required (${usdc(accept.amount)} USDC) -> signing EIP-3009 authorization`);
+    this.push("info", `#${taskId} x402: specialist ${accept.payTo.slice(0, 6)}…${accept.payTo.slice(-4)} replied 402 Payment Required (${usdc(accept.amount)} USDC) -> signing EIP-3009 authorization`);
     const payment = await signPayment(this.chain.account(role) as never, accept, challenge!.x402Version);
     const paymentHeader = challenge!.x402Version === 2 ? "payment-signature" : "x-payment";
     const paid = await fetch(url, { ...init, headers: { ...init.headers, [paymentHeader]: encodeB64(payment) } });
@@ -225,7 +225,7 @@ export class Treasury {
       specialistProvider: out.provider,
       specialistFallbacks: out.fallbacks,
     });
-    this.push("ok", `x402: payment settled on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${out.settleTx}) -> specialist delivered ${out.model} review`);
+    this.push("ok", `#${taskId} x402: payment settled on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${out.settleTx}) -> specialist delivered ${out.model} review`);
     return out;
   }
 }

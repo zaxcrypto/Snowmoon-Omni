@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Abi, type Address, type Hex } from "viem";
 import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
@@ -294,39 +294,63 @@ export function useProof(task: Task) {
 
 export interface TerminalLine { seq: number; ts: number; level: "info" | "ok" | "warn" | "alert" | "reactive"; text: string }
 
+interface LogStore { lines: TerminalLine[]; online: boolean | null; after: number; subs: Set<() => void>; timer?: ReturnType<typeof setInterval> }
+const logStores = new Map<string, LogStore>();
+
+/** One shared 2 s poller per agent, however many components read the stream. */
+function logStore(url: string): LogStore {
+  let st = logStores.get(url);
+  if (st) return st;
+  const store: LogStore = { lines: [], online: null, after: 0, subs: new Set() };
+  logStores.set(url, store);
+  st = store;
+  return st;
+}
+
+async function pollLogs(url: string, st: LogStore) {
+  try {
+    const res = await fetch(`${url}/logs?after=${st.after}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const body = (await res.json()) as { lines: TerminalLine[]; lastSeq: number };
+    if (body.lastSeq < st.after) { st.after = 0; st.lines = []; return; } // agent restarted
+    if (body.lines.length) st.lines = [...st.lines, ...body.lines].slice(-400);
+    st.after = body.lastSeq;
+    if (body.lines.length || st.online !== true) { st.online = true; st.subs.forEach((f) => f()); }
+  } catch {
+    if (st.online !== false) { st.online = false; st.subs.forEach((f) => f()); }
+  }
+}
+
+export function useLogStream() {
+  const { profile } = useNetwork();
+  const url = profile.agentUrl;
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const st = logStore(url);
+    const f = () => bump((n) => n + 1);
+    st.subs.add(f);
+    if (!st.timer) {
+      void pollLogs(url, st);
+      st.timer = setInterval(() => void pollLogs(url, st), 2_000);
+    }
+    f();
+    return () => {
+      st.subs.delete(f);
+      if (!st.subs.size && st.timer) { clearInterval(st.timer); st.timer = undefined; }
+    };
+  }, [url]);
+  const st = logStore(url);
+  return { lines: st.lines, online: st.online };
+}
+
 /** Polls the agent's live event stream, keeping the newest 300 lines. */
 export function useAgentLogs() {
   const { profile } = useNetwork();
-  const [lines, setLines] = useState<TerminalLine[]>([]);
-  const [online, setOnline] = useState<boolean | null>(null);
-  const clearMarker = useRef({ network: profile.id, seq: 0 });
-  useEffect(() => {
-    clearMarker.current = { network: profile.id, seq: 0 };
-    setLines([]);
-    setOnline(null);
-    let after = 0;
-    let stop = false;
-    const poll = async () => {
-      try {
-        const res = await fetch(`${profile.agentUrl}/logs?after=${after}`, { cache: "no-store" });
-        if (!res.ok) throw new Error(String(res.status));
-        const body = (await res.json()) as { lines: TerminalLine[]; lastSeq: number };
-        if (body.lastSeq < after) after = 0; // agent restarted
-        if (!stop && body.lines.length) setLines((old) => [...old, ...body.lines.filter((l) => l.seq > clearMarker.current.seq)].slice(-300));
-        after = body.lastSeq;
-        if (!stop) setOnline(true);
-      } catch {
-        if (!stop) setOnline(false);
-      }
-    };
-    void poll();
-    const t = setInterval(poll, 2_000);
-    return () => { stop = true; clearInterval(t); };
-  }, [profile.agentUrl, profile.id]);
-  const clear = useCallback(() => {
-    clearMarker.current = { network: profile.id, seq: lines.at(-1)?.seq ?? 0 };
-    setLines([]);
-  }, [lines, profile.id]);
+  const { lines: all, online } = useLogStream();
+  const [marker, setMarker] = useState({ network: profile.id, seq: 0 });
+  const seq = marker.network === profile.id ? marker.seq : 0;
+  const lines = useMemo(() => all.filter((l) => l.seq > seq).slice(-300), [all, all.length, seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  const clear = useCallback(() => setMarker({ network: profile.id, seq: all.at(-1)?.seq ?? 0 }), [all, profile.id]);
   return { lines, online, clear };
 }
 

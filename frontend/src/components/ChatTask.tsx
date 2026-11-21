@@ -10,6 +10,7 @@ import { formatDuration, formatUsdc } from "@/lib/format";
 import { useChainNow, useProof, useReportPreview, useTx, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
+import { AgentActivity } from "./AgentActivity";
 import { Icon } from "./Icons";
 import { TxLink } from "./TaskBoard";
 
@@ -225,6 +226,8 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
           </li>
         ))}
       </ol>
+
+      <AgentActivity taskId={task.id} active={s <= 2} />
 
       {mcp && (
         <div className="jr-note">Reactive MCP trace · <b>{mcp.verdict}</b> · {mcp.label ?? mcp.tool}</div>
