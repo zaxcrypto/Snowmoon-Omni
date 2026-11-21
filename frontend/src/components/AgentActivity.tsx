@@ -145,7 +145,7 @@ export function AgentActivity({ taskId, active, settled }: { taskId: bigint; act
         <span className="min-w-0 truncate">{active ? doing.label : `Agent activity · ${items.length} steps`}</span>
         <span className="ml-auto flex-none text-muted-2">{open ? "Hide" : "Show"}</span>
       </button>
-      {open && (
+      <div className={`act-body ${open ? "is-open" : ""}`} aria-hidden={!open}><div>
         <ol ref={list} className={`act-list ${all ? "is-all" : ""}`}>
           {!all && items.length > shown.length && (
             <li><button className="act-more" onClick={() => setAll(true)}>Show {items.length - shown.length} earlier steps</button></li>
@@ -166,7 +166,7 @@ export function AgentActivity({ taskId, active, settled }: { taskId: bigint; act
             </li>
           ))}
         </ol>
-      )}
+      </div></div>
     </div>
   );
 }
