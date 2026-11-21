@@ -406,6 +406,8 @@
   .jr-dot.is-done { border-color: var(--done); color: var(--done); background: var(--done-bg); }
   .jr-dot.is-fail { border-color: var(--neg); color: var(--neg); background: var(--neg-bg); }
   .jr-dot.is-active { border-color: var(--text-2); }
+  .jr-dot.is-on { border-color: var(--link-line); }
+  .jr-dot.is-on i { width: 6px; height: 6px; border-radius: 999px; background: var(--link); }
   .jr-dot.is-active { position: relative; border-color: transparent; }
   .jr-dot.is-active b { position: absolute; inset: -1.5px; border-radius: 999px; border: 1.5px solid var(--border-2); border-top-color: var(--link); animation: jr-rot 0.9s linear infinite; }
   @keyframes jr-rot { to { transform: rotate(360deg); } }

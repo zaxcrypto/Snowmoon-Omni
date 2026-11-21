@@ -41,7 +41,8 @@ const LIVE: Record<string, string> = {
   review: "Waiting for your review",
 };
 
-function StepIcon({ state }: { state: StepState }) {
+function StepIcon({ state, current }: { state: StepState; current: boolean }) {
+  if (state === "active" && !current) return <span className="jr-dot is-on"><i /></span>;
   if (state === "done") return <span className="jr-dot is-done"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></span>;
   if (state === "active") return <span className="jr-dot is-active"><b /><i /></span>;
   if (state === "fail") return <span className="jr-dot is-fail">!</span>;
@@ -174,6 +175,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     });
   }
 
+  const cur = steps.filter((x) => x.state === "active" && x.key !== "watch").at(-1)?.key ?? steps.find((x) => x.state === "active")?.key;
   const has = new Set(steps.map((x) => x.key));
   const subs: Partial<Record<string, ActivityItem[]>> = {};
   for (const [k, list] of Object.entries(acts) as [StepKey, ActivityItem[]][]) {
@@ -226,7 +228,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       <ol className="jr-steps">
         {steps.map((x) => (
           <li key={x.key} className={`jr-step is-${x.state}`}>
-            <StepIcon state={x.state} />
+            <StepIcon state={x.state} current={x.key === cur} />
             <div className="min-w-0 flex-1">
               <div className="jr-title">{x.title}</div>
               {x.detail && <div className="jr-detail">{x.detail}</div>}
@@ -237,7 +239,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
                   ))}
                 </div>
               )}
-              <SubSteps items={subs[x.key] ?? []} live={x.state === "active"} liveLabel={LIVE[x.key]} />
+              <SubSteps items={subs[x.key] ?? []} live={x.key === cur} liveLabel={LIVE[x.key]} />
             </div>
           </li>
         ))}
