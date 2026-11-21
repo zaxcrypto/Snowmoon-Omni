@@ -72,7 +72,27 @@ const HEALTH_TTL_MS = 60_000;
 
 export async function rcHealth(network: RnkNetwork, force = false): Promise<RcHealth> {
   const hit = healthCache.get(network);
-  if (!force && hit && Date.now() - hit.at < HEALTH_TTL_MS) return hit.value;
+  if (!force && hit) {
+    if (Date.now() - hit.at >= HEALTH_TTL_MS) void rcHealth(network, true);
+    return hit.value;
+  }
+  const pending = inflight.get(network);
+  if (pending) return pending;
+  const run = fetchHealth(network).finally(() => inflight.delete(network));
+  inflight.set(network, run);
+  return run;
+}
+
+const inflight = new Map<RnkNetwork, Promise<RcHealth>>();
+
+/** Keep both networks' health warm so the UI never waits on a cold MCP round trip. */
+export function startHealthWarmer(intervalMs = 50_000) {
+  const tick = () => { for (const n of ["mainnet", "lasna"] as const) void rcHealth(n, true); };
+  tick();
+  setInterval(tick, intervalMs).unref?.();
+}
+
+async function fetchHealth(network: RnkNetwork): Promise<RcHealth> {
   const rc = SNOWMOON_RC[network];
   const base: RcHealth = {
     network, chainId: network === "mainnet" ? 1597 : 5318007, rc, verdict: "UNREACHABLE", summary: "",

@@ -28,7 +28,7 @@ import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
-import { REACTIVE_MCP_URL, describeHealth, parseReactiveVerification, rcHealth, SNOWMOON_RC, type RnkNetwork } from "./reactiveMcp.js";
+import { REACTIVE_MCP_URL, describeHealth, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 
 const RNK_NETWORK: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
 
@@ -660,6 +660,8 @@ app.get("/float", async (_req, res) => {
     res.status(502).json({ error: errMsg(e).slice(0, 200) });
   }
 });
+startHealthWarmer();
+
 app.get("/api/reactive-mcp/health", async (req, res) => {
   const force = req.query.refresh === "1";
   const [mainnet, lasna] = await Promise.all([rcHealth("mainnet", force), rcHealth("lasna", force)]);
