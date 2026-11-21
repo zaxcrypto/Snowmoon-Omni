@@ -41,14 +41,6 @@ const LIVE: Record<string, string> = {
   review: "Waiting for your review",
 };
 
-function StepIcon({ state, current }: { state: StepState; current: boolean }) {
-  if (state === "active" && !current) return <span className="jr-dot is-on"><i /></span>;
-  if (state === "done") return <span className="jr-dot is-done"><svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg></span>;
-  if (state === "active") return <span className="jr-dot is-active"><b /><i /></span>;
-  if (state === "fail") return <span className="jr-dot is-fail">!</span>;
-  return <span className="jr-dot" />;
-}
-
 export function ChatTask({ taskId, lockHash, capability, budget, isLast, onOpenTerminal }: {
   taskId: bigint; lockHash: string; capability: string; budget: string; isLast: boolean; onOpenTerminal: (id: bigint) => void;
 }) {
@@ -320,7 +312,6 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       <ol className="jr-steps">
         {visible.map((x) => (
           <li key={x.key} className={`jr-step is-${x.state}`}>
-            <StepIcon state={x.state} current={x.key === cur} />
             <div className="min-w-0 flex-1">
               <div className="jr-title">{x.title}</div>
               {x.detail && <div className="jr-detail">{x.detail}</div>}

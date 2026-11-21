@@ -422,7 +422,8 @@
   .jr-foot-label { font-size: 12.5px; font-weight: 500; color: var(--muted); }
   .jr-stall { margin-top: 10px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
   .jr-stall b { color: var(--neg); font-weight: 600; }
-  .jr-step { position: relative; display: flex; gap: 12px; padding-bottom: 12px; }
+  .jr-step { position: relative; display: flex; gap: 12px; padding: 0 0 12px 26px; }
+  .jr-step.is-fail .jr-title { color: var(--neg); }
   .jr-dot { flex: none; width: 20px; height: 20px; border-radius: 999px; border: 1.5px solid var(--border-2); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; background: var(--panel-2); }
   .jr-dot.is-done { border-color: var(--done); color: var(--done); background: var(--done-bg); }
   .jr-dot.is-fail { border-color: var(--neg); color: var(--neg); background: var(--neg-bg); }
