@@ -421,7 +421,7 @@
   .jr-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.32s ease, opacity 0.25s ease; }
   .jr-collapse.is-open { grid-template-rows: 1fr; opacity: 1; }
   .jr-collapse > div { min-height: 0; overflow: hidden; }
-  .jr-scroll { max-height: max(380px, calc(100vh - 240px)); overflow-y: auto; overscroll-behavior: contain; scroll-behavior: smooth; padding-right: 8px; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color 0.2s; }
+  .jr-scroll { max-height: max(380px, calc(100vh - 240px)); overflow-y: auto; overscroll-behavior-y: auto; scroll-behavior: smooth; padding-right: 8px; scrollbar-width: thin; scrollbar-color: transparent transparent; transition: scrollbar-color 0.2s; }
   .jr-scroll:hover { scrollbar-color: var(--border-2) transparent; }
   .jr-scroll::-webkit-scrollbar { width: 6px; }
   .jr-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
