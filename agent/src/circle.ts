@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createPublicClient, erc20Abi, formatUnits, http, type Address, type Hex } from "viem";
+import { parseUnits } from "viem";
 import { arcTestnet, baseSepolia, unichainSepolia } from "viem/chains";
 import { initiateDeveloperControlledWalletsClient } from "@circle-fin/developer-controlled-wallets";
 
@@ -150,6 +151,8 @@ async function waitCircle(id: string, signal?: AbortSignal, timeoutMs = 300_000)
   for (;;) {
     if (signal?.aborted) throw new Error("aborted");
     const tx = (await c.getTransaction({ id })).data?.transaction;
+    // CONFIRMED = mined with a hash; the caller verifies the receipt on the official RPC itself, so no need to wait ~3 min for COMPLETE.
+    if (tx && tx.txHash && (tx.state === "CONFIRMED" || tx.state === "COMPLETE")) return { circleId: id, txHash: tx.txHash as Hex, state: String(tx.state) };
     if (tx && TERMINAL.has(String(tx.state))) {
       if (tx.state !== "COMPLETE" || !tx.txHash) throw new Error(`Circle transaction ${id} ended ${tx.state}${tx.errorReason ? `: ${tx.errorReason}` : ""}`);
       return { circleId: id, txHash: tx.txHash as Hex, state: String(tx.state) };
@@ -174,19 +177,9 @@ export async function circleExecute(chain: CctpChainId, key: string, contractAdd
   return waitCircle(id, signal);
 }
 
-/** USDC transfer from the Circle EOA on `chain`. */
+/** Exact USDC transfer from the Circle EOA: a plain ERC-20 transfer() so the delivery is the same on every chain (Arc's USDC included). */
 export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void): Promise<CircleTxResult> {
-  const w = await ensureCircleWallet();
-  const walletId = w.ids[chain];
-  if (!walletId) throw new Error(`No Circle wallet on ${CCTP_CHAINS[chain].label}`);
-  const res = await client().createTransaction({
-    walletId, tokenAddress: CCTP_CHAINS[chain].usdc, destinationAddress: to, amount: [amount],
-    fee: { type: "level", config: { feeLevel: "MEDIUM" } }, idempotencyKey: uuidFrom(key),
-  });
-  const id = res.data?.id;
-  if (!id) throw new Error("Circle did not return a transaction id");
-  onSubmitted?.(id);
-  return waitCircle(id, signal);
+  return circleExecute(chain, `${key}:erc20`, CCTP_CHAINS[chain].usdc, "transfer(address,uint256)", [to, parseUnits(amount, 6).toString()], signal, onSubmitted);
 }
 
 export async function resumeCircleTx(id: string, signal?: AbortSignal): Promise<CircleTxResult> {
