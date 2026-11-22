@@ -873,15 +873,22 @@ app.post("/circle/exec", async (req, res) => {
       const lockKey = `circle:lock:${ownerKey}:${lockId}`;
       const previous = await kvGet(lockKey);
       if (previous) {
-        const done = JSON.parse(previous) as { taskId?: string; txs?: Record<string, string> };
+        const done = JSON.parse(previous) as { taskId?: string; txs?: Record<string, string>; failed?: number };
         if (done.taskId) { res.json({ action, taskId: done.taskId, txs: done.txs, duplicate: true }); return; }
-        res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
+        if (done.failed === undefined) { res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return; }
       }
       if (lockingOwners.has(ownerKey)) {
         res.status(409).json({ error: "Another task from your Circle wallet is being locked right now. Nothing extra was sent.", code: "LOCK_IN_PROGRESS" }); return;
       }
       lockingOwners.add(ownerKey);
       try {
+      const quarantine = await Promise.all([primary, backup].filter((a) => a !== zeroAddress).map((a) =>
+        chain.publicClient.readContract({ address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [a] })));
+      if (quarantine.some(Boolean)) {
+        res.status(409).json({ error: "A worker agent is paused after missed heartbeats, so new tasks can't be locked right now. Nothing was sent.", code: "AGENT_QUARANTINED" }); return;
+      }
+      const lastFailed = previous ? (JSON.parse(previous) as { failed?: number }).failed : undefined;
+      const attempt = lastFailed === undefined ? 0 : lastFailed + 1;
       const isTransfer = !!parseCctpSpec(target);
       const specKey = `circle:lockspec:${ownerKey}:${sha256Hex(target)}`;
       if (isTransfer) {
@@ -902,15 +909,15 @@ app.post("/circle/exec", async (req, res) => {
       }
       const claimed = previous === null
         ? await kvSetIfAbsent(lockKey, JSON.stringify({ pending: true, at: Date.now() }))
-        : (await kvSet(lockKey, JSON.stringify({ pending: true, at: Date.now() })), true);
+        : (await kvSet(lockKey, JSON.stringify({ pending: true, attempt, at: Date.now() })), true);
       if (!claimed) {
         res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
       }
       try {
-        if (await chain.usdcBalance(wallet.address) < amount) { await kvSet(lockKey, ""); res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
-        const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
+        if (await chain.usdcBalance(wallet.address) < amount) { await kvSet(lockKey, JSON.stringify({ failed: attempt - 1 })); res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
+        const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
         if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
-        const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
+        const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
           [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
         if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
         const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
@@ -922,7 +929,10 @@ app.post("/circle/exec", async (req, res) => {
         if (isTransfer) await kvSet(specKey, JSON.stringify({ taskId, at: Date.now() }));
         res.json({ action, taskId, txs });
       } catch (e) {
-        await kvSet(lockKey, "").catch(() => {});
+        // Only a terminal Circle failure (nothing pending on-chain) unlocks a retry with fresh idempotency keys;
+        // anything else (timeouts, RPC errors) keeps the same keys so Circle returns the original transaction.
+        const terminal = /Circle transaction \S+ ended (FAILED|DENIED|CANCELLED)/.test((e instanceof Error ? e.message : String(e)));
+        await kvSet(lockKey, JSON.stringify({ failed: terminal ? attempt : attempt - 1 })).catch(() => {});
         throw e;
       }
       } finally { lockingOwners.delete(ownerKey); }
