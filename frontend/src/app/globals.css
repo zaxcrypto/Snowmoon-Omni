@@ -764,7 +764,8 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 
 /* Chain / protocol badges + tree branches in the live execution feed */
 .jr-badge { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; padding: 1px 7px 1px 3px; border: 1px solid var(--border-2); border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px; white-space: nowrap; }
-.jr-badge img { width: 14px; height: 14px; border-radius: 4px; display: block; }
+.jr-badge img { width: 14px; height: 14px; border-radius: 999px; display: block; }
+  img[src^="/badges/"] { border-radius: 999px; object-fit: cover; }
 .jr-badge.is-reactive img, .jr-badge.is-mcp img, .jr-badge.is-circle img { border-radius: 999px; }
 .jr-tree { list-style: none; margin: 5px 0 2px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
 .jr-tree li { display: flex; min-width: 0; gap: 8px; white-space: normal; overflow-wrap: anywhere; }

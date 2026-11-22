@@ -10,8 +10,8 @@ import { ThemeProvider, useTheme } from "@/lib/theme";
 import { NetworkProvider } from "@/lib/network-provider";
 import { wagmiConfig } from "@/lib/wagmi";
 
-const rkDark = darkTheme({ accentColor: "#27272a", accentColorForeground: "#fafafa", borderRadius: "large", overlayBlur: "small" });
-const rkLight = lightTheme({ accentColor: "#18181b", accentColorForeground: "#fafafa", borderRadius: "large", overlayBlur: "small" });
+const rkDark = darkTheme({ accentColor: "#10b981", accentColorForeground: "#ffffff", borderRadius: "large", overlayBlur: "small" });
+const rkLight = lightTheme({ accentColor: "#10b981", accentColorForeground: "#ffffff", borderRadius: "large", overlayBlur: "small" });
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
