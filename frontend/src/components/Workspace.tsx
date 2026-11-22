@@ -666,8 +666,19 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
   }
 
+  const walletGate = !isConnected
+    ? "connect"
+    : profile.id === "testnet" && !circleUser?.wallet && circleUser !== undefined
+      ? "setup"
+      : null;
+  const openWalletGate = () => {
+    if (walletGate === "connect") openConnectModal?.();
+    else if (walletGate === "setup") window.dispatchEvent(new CustomEvent("snowmoon:open-circle-setup"));
+  };
+
   async function submit() {
     if (busy) return;
+    if (walletGate) { openWalletGate(); return; }
     const prompt = text.trim();
     if (!prompt && !files.length) return;
     if (liveTask) { showToast(stopHandled ? `Task #${liveTask.id} is being finished by the Backup Agent. You can send a new task once it is delivered.` : `Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
@@ -871,9 +882,17 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
               rows={1}
               value={text}
               spellCheck={false}
+              readOnly={!!walletGate}
+              onMouseDown={(e) => { if (walletGate) { e.preventDefault(); openWalletGate(); } }}
               onChange={(e) => onTextChange(e.target.value)}
               onKeyDown={onKey}
-              placeholder={empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"}
+              placeholder={
+                walletGate === "connect"
+                  ? "Connect your wallet first…"
+                  : walletGate === "setup"
+                    ? "Set up your Circle Agent Wallet first…"
+                    : empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"
+              }
               aria-label="Task prompt"
             />
             {notice && <div className="mt-1 text-[11px] text-neg" role="alert">{notice}</div>}

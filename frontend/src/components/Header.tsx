@@ -43,6 +43,11 @@ export function Header() {
   const { profile } = useNetwork();
   const [mounted, setMounted] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setSetupOpen(true);
+    window.addEventListener("snowmoon:open-circle-setup", open);
+    return () => window.removeEventListener("snowmoon:open-circle-setup", open);
+  }, []);
   const [walletOpen, setWalletOpen] = useState(false);
   const walletPopoverRef = useRef<HTMLDivElement>(null);
   const [creating, setCreating] = useState(false);
