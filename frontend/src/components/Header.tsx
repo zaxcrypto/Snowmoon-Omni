@@ -120,7 +120,7 @@ export function Header() {
           )}
           {profile.id === "testnet" && circle?.wallet && (
             <div className="relative" ref={walletPopoverRef}>
-              <button className="btn btn-sm" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
+              <button className="btn btn-sm hdr-pill" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
                 <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
               </button>
               {walletOpen && <div id="circle-wallet-popover" className="popover header-wallet-popover p-3" role="dialog" aria-label="Circle wallet">
@@ -143,7 +143,7 @@ export function Header() {
               {switching ? "Switching…" : `Switch to ${profile.baseLabel.split(" · ")[0]}`}
             </button>
           ) : profile.id === "testnet" ? (
-            <a className="btn btn-sm" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
+            <a className="btn btn-sm hdr-pill" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
           ) : profile.canMint ? (
             <button
               className="btn btn-sm"
