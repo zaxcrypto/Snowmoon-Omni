@@ -1,9 +1,10 @@
 "use client";
 
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAccount, useDisconnect, useSwitchChain } from "wagmi";
+import { ensureSession, saveSession, storedSession } from "@/lib/session";
 import { friendlyWalletError, useAddBaseChain, useEnsureBaseChain, useSignMessage } from "@/lib/walletChain";
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
@@ -76,6 +77,26 @@ export function Header() {
 
   useEffect(() => setMounted(true), []);
 
+  const signInAttempted = useRef<string | null>(null);
+  const [signInError, setSignInError] = useState("");
+  const signIn = useCallback(async () => {
+    if (!address) return;
+    setSignInError("");
+    try { await ensureSession(profile.agentUrl, address, signMessageAsync); }
+    catch (e) { setSignInError((e as Error).message); }
+  }, [address, profile.agentUrl, signMessageAsync]);
+  useEffect(() => {
+    if (profile.id !== "testnet" || !isConnected || !address || !circle?.wallet) return;
+    if (storedSession(profile.agentUrl, address) || signInAttempted.current === address) return;
+    signInAttempted.current = address;
+    void signIn();
+  }, [profile.id, profile.agentUrl, isConnected, address, circle?.wallet, signIn]);
+  useEffect(() => {
+    const run = () => void signIn();
+    window.addEventListener("snowmoon:sign-in", run);
+    return () => window.removeEventListener("snowmoon:sign-in", run);
+  }, [signIn]);
+
   useEffect(() => {
     if (!walletOpen) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -103,8 +124,9 @@ export function Header() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ owner: address, message, signature }),
       });
-      const body = await response.json().catch(() => ({})) as { error?: string; steps?: string[] };
+      const body = await response.json().catch(() => ({})) as { error?: string; steps?: string[]; session?: { token: string; expiresAt: string } };
       if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
+      if (body.session) saveSession(profile.agentUrl, address, body.session);
       setSteps(body.steps ?? []);
       await refetchCircle();
     } catch (e) { setError((e as Error).message); }
@@ -168,6 +190,7 @@ export function Header() {
           {!(profile.id === "testnet" && circle?.wallet) && <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />}
         </div>
       </div>
+      {signInError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{signInError} <button className="underline" onClick={() => void signIn()}>Sign in again</button></div>}
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
         <div className="fixed inset-0 z-[100] bg-black/40">

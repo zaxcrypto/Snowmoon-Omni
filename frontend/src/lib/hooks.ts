@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { zeroAddress, type Abi, type Address, type Hex } from "viem";
 import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
 import { useSignMessage } from "./walletChain";
+import { sessionPost } from "./session";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
 import { errorMessage } from "./format";
 import { useNetwork } from "./network-provider";
@@ -535,16 +536,8 @@ export async function postCircleExec(
   params: Record<string, unknown>,
   signMessage: (args: { message: string }) => Promise<Hex>,
 ): Promise<Record<string, unknown>> {
-  const bytes = new TextEncoder().encode(JSON.stringify(params));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const paramsHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const message = `SnowMoon Omni Circle Execution\nOwner: ${owner.toLowerCase()}\nAction: ${action}\nParams-SHA256: ${paramsHash}\nTimestamp: ${new Date().toISOString()}`;
-  const signature = await signMessage({ message });
-  const response = await fetch(`${agentUrl}/circle/exec`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ owner, message, signature, action, params }),
-  });
+  const requestId = crypto.randomUUID();
+  const response = await sessionPost(agentUrl, "/circle/exec", owner, { owner, action, params, requestId }, signMessage);
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : `agent responded ${response.status}`);
   return body;

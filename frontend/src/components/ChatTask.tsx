@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { usePublicClient, useAccount } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
+import { sessionPost } from "@/lib/session";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, parseTransferSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
@@ -397,8 +398,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask
     setErr("");
     setNote("");
     try {
-      const signature = await signMessageAsync({ message: `SnowMoon Omni: restart task #${task.id}` });
-      const res = await fetch(`${profile.agentUrl}/tasks/${task.id}/restart`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+      const res = profile.id === "testnet" && address
+        ? await sessionPost(profile.agentUrl, `/tasks/${task.id}/restart`, address, {}, signMessageAsync)
+        : await fetch(`${profile.agentUrl}/tasks/${task.id}/restart`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await signMessageAsync({ message: `SnowMoon Omni: restart task #${task.id}` }) }) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || `agent responded ${res.status}`);
       setNote(body.running ? "The agent is already working on it." : "Resumed. The agent picked the job up again.");

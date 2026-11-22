@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import cors from "cors";
 import { createWalletClient, formatUnits, getAddress, http, isAddress, parseEventLogs, parseUnits, verifyMessage, zeroAddress, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -733,6 +733,56 @@ async function userWalletResponse(owner: Address) {
     balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas, error: row.error }])),
   };
 }
+const SESSION_TTL_MS = 30 * 24 * 3600_000;
+const sha256Hex = (value: string) => createHash("sha256").update(value).digest("hex");
+async function issueSession(owner: Address): Promise<{ token: string; expiresAt: string }> {
+  const token = randomBytes(32).toString("hex");
+  const exp = Date.now() + SESSION_TTL_MS;
+  await kvSet(`session:${sha256Hex(token)}`, JSON.stringify({ owner: owner.toLowerCase(), exp }));
+  return { token, expiresAt: new Date(exp).toISOString() };
+}
+/** Owner of a valid sign-in session from `Authorization: Bearer <token>`, or null. */
+async function sessionOwner(req: express.Request): Promise<Address | null> {
+  const match = /^Bearer ([0-9a-f]{64})$/.exec(String(req.headers.authorization ?? ""));
+  if (!match) return null;
+  const raw = await kvGet(`session:${sha256Hex(match[1]!)}`).catch(() => null);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { owner?: string; exp?: number };
+    if (!parsed.owner || !isAddress(parsed.owner) || !parsed.exp || parsed.exp < Date.now()) return null;
+    return getAddress(parsed.owner);
+  } catch { return null; }
+}
+/** True when the signed-in owner's Circle Agent Wallet is the on-chain client of the task. */
+async function sessionOwnsTask(req: express.Request, client: Address): Promise<boolean> {
+  if (!CCTP_ENABLED) return false;
+  const owner = await sessionOwner(req);
+  if (!owner) return false;
+  const wallet = await getUserCircleWallet(owner).catch(() => null);
+  return !!wallet && wallet.address.toLowerCase() === client.toLowerCase();
+}
+function freshSignedMessage(message: string, pattern: RegExp, owner: Address): boolean {
+  const match = pattern.exec(message);
+  const timestamp = match?.[2] ?? "";
+  const parsedAt = Date.parse(timestamp);
+  return !!match && match[1]!.toLowerCase() === owner.toLowerCase() && Number.isFinite(parsedAt)
+    && new Date(parsedAt).toISOString() === timestamp && Math.abs(Date.now() - parsedAt) <= 10 * 60_000;
+}
+app.post("/circle/session", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle sessions are testnet-only" }); return; }
+  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown };
+  if (typeof body.owner !== "string" || !isAddress(body.owner) || typeof body.message !== "string" || typeof body.signature !== "string") {
+    res.status(400).json({ error: "owner, message and signature are required" }); return;
+  }
+  const owner = getAddress(body.owner);
+  if (!freshSignedMessage(body.message, /^SnowMoon Omni Sign-In\nOwner: (0x[0-9a-fA-F]{40})\nTimestamp: (.+)$/, owner)) {
+    res.status(400).json({ error: "message must contain this owner and a current ISO timestamp" }); return;
+  }
+  const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
+  if (!await kvSetIfAbsent(`session:nonce:${sha256Hex(body.message)}`, "1")) { res.status(409).json({ error: "sign-in message already used" }); return; }
+  res.json({ ...(await issueSession(owner)), wallet: (await getUserCircleWallet(owner).catch(() => null))?.address ?? null });
+});
 app.get("/circle/user-wallet", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle user wallets are testnet-only" }); return; }
   const rawOwner = String(req.query.owner ?? "");
@@ -759,37 +809,47 @@ app.post("/circle/user-wallet", async (req, res) => {
   try {
     const result = await ensureUserCircleWallet(owner);
     const response = await userWalletResponse(owner);
-    res.json({ ...response, steps: result.steps });
+    res.json({ ...response, steps: result.steps, session: await issueSession(owner) });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
 });
 const circleExecParamsHash = (params: unknown) => createHash("sha256").update(JSON.stringify(params)).digest("hex");
 app.post("/circle/exec", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle execution is testnet-only" }); return; }
-  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown };
-  if (typeof body.owner !== "string" || !isAddress(body.owner) || typeof body.message !== "string"
-    || typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)
+  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown; requestId?: unknown };
+  if (typeof body.owner !== "string" || !isAddress(body.owner)
     || !["lock", "accept", "reject"].includes(String(body.action))
     || !body.params || typeof body.params !== "object" || Array.isArray(body.params)) {
-    res.status(400).json({ error: "owner, message, signature, action and object params are required" }); return;
+    res.status(400).json({ error: "owner, action and object params are required" }); return;
   }
   const owner = getAddress(body.owner);
   const action = body.action as "lock" | "accept" | "reject";
   const params = body.params as Record<string, unknown>;
   const paramsHash = circleExecParamsHash(params);
-  const match = /^SnowMoon Omni Circle Execution\nOwner: (0x[0-9a-fA-F]{40})\nAction: (lock|accept|reject)\nParams-SHA256: ([0-9a-f]{64})\nTimestamp: (.+)$/.exec(body.message);
-  const timestamp = match?.[4] ?? "";
-  const parsedAt = Date.parse(timestamp);
-  if (!match || match[1]!.toLowerCase() !== owner.toLowerCase() || match[2] !== action || match[3] !== paramsHash
-    || !Number.isFinite(parsedAt) || new Date(parsedAt).toISOString() !== timestamp || Math.abs(Date.now() - parsedAt) > 10 * 60_000) {
-    res.status(400).json({ error: "signed message does not match owner, action, params or a current ISO timestamp" }); return;
+  let requestHash: string;
+  const signedIn = await sessionOwner(req);
+  if (signedIn) {
+    if (signedIn.toLowerCase() !== owner.toLowerCase()) { res.status(403).json({ error: "session belongs to a different wallet" }); return; }
+    if (typeof body.requestId !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(body.requestId)) { res.status(400).json({ error: "requestId is required" }); return; }
+    requestHash = sha256Hex(`${owner.toLowerCase()}|${action}|${paramsHash}|${body.requestId}`);
+  } else {
+    if (typeof body.message !== "string" || typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
+      res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return;
+    }
+    const match = /^SnowMoon Omni Circle Execution\nOwner: (0x[0-9a-fA-F]{40})\nAction: (lock|accept|reject)\nParams-SHA256: ([0-9a-f]{64})\nTimestamp: (.+)$/.exec(body.message);
+    const timestamp = match?.[4] ?? "";
+    const parsedAt = Date.parse(timestamp);
+    if (!match || match[1]!.toLowerCase() !== owner.toLowerCase() || match[2] !== action || match[3] !== paramsHash
+      || !Number.isFinite(parsedAt) || new Date(parsedAt).toISOString() !== timestamp || Math.abs(Date.now() - parsedAt) > 10 * 60_000) {
+      res.status(400).json({ error: "signed message does not match owner, action, params or a current ISO timestamp" }); return;
+    }
+    const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
+    if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
+    requestHash = sha256Hex(body.message);
   }
-  const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
-  if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
-  const requestHash = createHash("sha256").update(body.message).digest("hex");
   const nonceKey = `circle:exec:nonce:${owner.toLowerCase()}:${requestHash}`;
   try {
     if (!await kvSetIfAbsent(nonceKey, new Date().toISOString())) {
-      res.status(409).json({ error: "signed request has already been used" }); return;
+      res.status(409).json({ error: "this request has already been used" }); return;
     }
     const wallet = await getUserCircleWallet(owner);
     if (!wallet) { res.status(409).json({ error: "set up the owner's Circle Agent Wallet first" }); return; }
@@ -833,7 +893,7 @@ app.post("/circle/exec", async (req, res) => {
     const reason = typeof params.reason === "string" ? params.reason.trim().slice(0, 500) : "";
     if (!reason) { res.status(400).json({ error: "a rejection reason is required" }); return; }
     if (await kvGet(`dispute:${taskId}`)) { res.status(409).json({ error: "task already has a recorded dispute" }); return; }
-    const dispute = { taskId: taskId.toString(), client: task.client, owner, reason, signature: body.signature, at: new Date().toISOString() };
+    const dispute = { taskId: taskId.toString(), client: task.client, owner, reason, signature: typeof body.signature === "string" ? body.signature : "session", at: new Date().toISOString() };
     const disputeJson = JSON.stringify(dispute, null, 2);
     await kvSet(`dispute:${taskId}`, disputeJson);
     await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
@@ -1224,12 +1284,12 @@ app.post("/tasks/:taskId/restart", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
   const signature = (req.body ?? {}).signature;
-  if (typeof signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(signature)) { res.status(400).json({ error: "signature required" }); return; }
   const task = await chain.getTask(BigInt(id)).catch(() => null);
   if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
   if (task.status > TaskStatus.REASSIGNED) { res.status(409).json({ error: "this task is already delivered or closed" }); return; }
   if (Date.now() / 1000 > Number(task.executionDeadline)) { res.status(409).json({ error: "the execution window has ended; Reactive refunds you automatically" }); return; }
-  const valid = await verifyMessage({ address: task.client, message: `SnowMoon Omni: restart task #${id}`, signature: signature as Hex }).catch(() => false);
+  const valid = await sessionOwnsTask(req, task.client) || (typeof signature === "string" && /^0x[0-9a-fA-F]+$/.test(signature)
+    && await verifyMessage({ address: task.client, message: `SnowMoon Omni: restart task #${id}`, signature: signature as Hex }).catch(() => false));
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   const role: Role = task.status === TaskStatus.REASSIGNED ? "backup" : "primary";
   const job = jobs.get(jobKey(role, task.id));
@@ -1246,10 +1306,6 @@ app.post("/tasks/:taskId/resume", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
   const body = (req.body ?? {}) as { files?: unknown; signature?: unknown };
-  if (typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
-    res.status(400).json({ error: "signature required" });
-    return;
-  }
   if (!Array.isArray(body.files) || body.files.length < 1 || body.files.length > 10) {
     res.status(400).json({ error: "files must contain between 1 and 10 entries" });
     return;
@@ -1280,7 +1336,8 @@ app.post("/tasks/:taskId/resume", async (req, res) => {
     return;
   }
   const message = `SnowMoon Omni: resume task #${id}\nFiles: ${files.map((file) => file.name).join(", ")}`;
-  const valid = await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false);
+  const valid = await sessionOwnsTask(req, task.client) || (typeof body.signature === "string"
+    && await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false));
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   await kvSet(`resume:${id}`, JSON.stringify({ files, at: new Date().toISOString() }));
   await kvSet(`pause:${id}`, "");
@@ -1293,10 +1350,6 @@ app.post("/tasks/:taskId/cancel", async (req, res) => {
   const id = req.params.taskId;
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "invalid task id" }); return; }
   const body = (req.body ?? {}) as { signature?: unknown };
-  if (typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)) {
-    res.status(400).json({ error: "signature required" });
-    return;
-  }
   const task = await chain.getTask(BigInt(id)).catch(() => null);
   if (!task) { res.status(503).json({ error: "could not read the task on-chain" }); return; }
   if (task.status > TaskStatus.REASSIGNED || Date.now() / 1000 > Number(task.executionDeadline)) {
@@ -1312,7 +1365,8 @@ app.post("/tasks/:taskId/cancel", async (req, res) => {
     return;
   }
   const message = `SnowMoon Omni: cancel task #${id} and refund`;
-  const valid = await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false);
+  const valid = await sessionOwnsTask(req, task.client) || (typeof body.signature === "string" && /^0x[0-9a-fA-F]+$/.test(body.signature)
+    && await verifyMessage({ address: task.client, message, signature: body.signature as Hex }).catch(() => false));
   if (!valid) { res.status(401).json({ error: "signature does not match the task client" }); return; }
   await kvSet(`cancel:${id}`, JSON.stringify({ at: new Date().toISOString() }));
   await kvSet(`pause:${id}`, "");

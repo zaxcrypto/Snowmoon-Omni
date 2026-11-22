@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
+import { useSessionToken } from "@/lib/session";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
   CAPABILITIES,
@@ -256,7 +257,7 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
           </section>
           {rcDown && <div className="jr-warn mt-3"><b>Execution is paused: the Reactive watchdog is offline.</b> Nothing was sent.</div>}
           <button className="btn btn-sm btn-snow mt-3" disabled={busy || rcDown || !isConnected || !address} onClick={() => onLock("0.01", pf.fields)}>Confirm &amp; Execute</button>
-          <p className="mt-1.5 text-[11px] text-muted-2">Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the 0.01 USDC watchdog fee, then executes the transfer. Reactive fails over if the primary stops.</p>
+          <p className="mt-1.5 text-[11px] text-muted-2">No wallet popup: your Circle Agent Wallet approves and locks the 0.01 USDC watchdog fee, then executes the transfer. Reactive fails over if the primary stops.</p>
         </div>
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -326,7 +327,7 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
                 Lock {selectedBudget} USDC &amp; Dispatch
               </button>
               <p className="mt-1.5 text-[11px] text-muted-2">{network === "testnet"
-                ? "Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the USDC. Nothing moves until you confirm."
+                ? "No wallet popup: your Circle Agent Wallet approves and locks the USDC. Nothing moves until you confirm."
                 : "Your wallet asks you to approve the USDC, then to lock it. Nothing moves until you confirm."}</p>
             </>
           )}
@@ -344,6 +345,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   const client = usePublicClient({ chainId: profile.baseChain.id });
   const { data: usdc } = useUsdc();
   const { data: circleUser } = useCircleUserWallet();
+  const sessionToken = useSessionToken(profile.agentUrl, address);
   const { data: agent } = useAgentStatus();
   const rcHealth = useReactiveMcp().data?.current;
   const tx = useTx();
@@ -671,10 +673,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     ? "connect"
     : profile.id === "testnet" && !circleUser?.wallet && circleUser !== undefined
       ? "setup"
-      : null;
+      : profile.id === "testnet" && circleUser?.wallet && !sessionToken
+        ? "signin"
+        : null;
   const openWalletGate = () => {
     if (walletGate === "connect") openConnectModal?.();
     else if (walletGate === "setup") window.dispatchEvent(new CustomEvent("snowmoon:open-circle-setup"));
+    else if (walletGate === "signin") window.dispatchEvent(new CustomEvent("snowmoon:sign-in"));
   };
 
   async function submit() {
@@ -892,6 +897,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                   ? "Connect your wallet first…"
                   : walletGate === "setup"
                     ? "Set up your Circle Agent Wallet first…"
+                    : walletGate === "signin"
+                      ? "Sign in once with your wallet to start…"
                     : empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"
               }
               aria-label="Task prompt"

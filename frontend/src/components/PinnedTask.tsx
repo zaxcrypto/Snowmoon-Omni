@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
+import { sessionPost } from "@/lib/session";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { ATTACHMENT_ACCEPT, readAttachedFiles, type ReadAttachment } from "@/lib/attachments";
 import { capabilityById, describeSpec, parseTransferSpec } from "@/lib/capabilities";
@@ -122,12 +123,14 @@ export function PinnedTask({ task }: { task: Task }) {
     setActionError("");
     try {
       const message = `SnowMoon Omni: resume task #${task.id}\nFiles: ${resumeFiles.map((file) => file.name).join(", ")}`;
-      const signature = await signMessageAsync({ message });
-      const response = await fetch(`${profile.agentUrl}/tasks/${task.id}/resume`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ files: resumeFiles.map(({ name, content }) => ({ name, content })), signature }),
-      });
+      const files = resumeFiles.map(({ name, content }) => ({ name, content }));
+      const response = profile.id === "testnet" && address
+        ? await sessionPost(profile.agentUrl, `/tasks/${task.id}/resume`, address, { files }, signMessageAsync)
+        : await fetch(`${profile.agentUrl}/tasks/${task.id}/resume`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ files, signature: await signMessageAsync({ message }) }),
+        });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
       setResumeFiles([]);
@@ -143,12 +146,13 @@ export function PinnedTask({ task }: { task: Task }) {
     setBusy(true);
     setActionError("");
     try {
-      const signature = await signMessageAsync({ message: `SnowMoon Omni: cancel task #${task.id} and refund` });
-      const response = await fetch(`${profile.agentUrl}/tasks/${task.id}/cancel`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ signature }),
-      });
+      const response = profile.id === "testnet" && address
+        ? await sessionPost(profile.agentUrl, `/tasks/${task.id}/cancel`, address, {}, signMessageAsync)
+        : await fetch(`${profile.agentUrl}/tasks/${task.id}/cancel`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ signature: await signMessageAsync({ message: `SnowMoon Omni: cancel task #${task.id} and refund` }) }),
+        });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
       setCancelled(true);
