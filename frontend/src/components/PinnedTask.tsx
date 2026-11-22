@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { useAccount, useSignMessage } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { ATTACHMENT_ACCEPT, readAttachedFiles, type ReadAttachment } from "@/lib/attachments";
-import { capabilityById, describeSpec } from "@/lib/capabilities";
+import { capabilityById, describeSpec, parseTransferSpec } from "@/lib/capabilities";
 import { formatDuration, formatUsdc, shortAddr } from "@/lib/format";
 import {
   postCircleExec,
   useAgentControl,
   useAgentStatus,
   useChainNow,
+  useCctpCheckpoint,
   useCircleUserWallet,
   useProof,
   useReportPreview,
@@ -22,6 +23,7 @@ import { useNetwork } from "@/lib/network-provider";
 import { TaskSheet } from "./AuditsLedger";
 import { Icon } from "./Icons";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
+import { TransferExecutionSheet, TransferExecutionSummary } from "./TransferExecutionSummary";
 
 const QUICK_REASONS = [
   "Incomplete audit / source not analyzed",
@@ -35,6 +37,8 @@ export function PinnedTask({ task }: { task: Task }) {
   const { signMessageAsync } = useSignMessage();
   const { data: agent } = useAgentStatus();
   const { data: proof, isLoading: proofLoading } = useProof(task);
+  const transferSpec = parseTransferSpec(task.targetCodeOrSpec);
+  const { data: cctpCheckpoint } = useCctpCheckpoint(task.id.toString(), !!transferSpec, task.status <= 4);
   const now = useChainNow();
   const tx = useTx();
   const control = useAgentControl();
@@ -93,6 +97,7 @@ export function PinnedTask({ task }: { task: Task }) {
   const reason = customReason.trim() || quickReason.trim();
   const taskTitle = describeSpec(task.targetCodeOrSpec).title;
   const capability = capabilityById(describeSpec(task.targetCodeOrSpec).capability);
+  const taskType = transferSpec?.mode === "DIRECT_TRANSFER" ? "Direct Transfer" : transferSpec ? "Cross-Chain Bridge" : capability.label;
 
   async function pickResumeFiles(list: FileList | null) {
     if (!list?.length) return;
@@ -193,7 +198,7 @@ export function PinnedTask({ task }: { task: Task }) {
             <span className="ops-title truncate" title={taskTitle}>{taskTitle}</span>
             <span className={actionRequired ? "text-neg" : "badge"}>{statusText}</span>
           </div>
-          <div className="mt-1 text-[11px] text-muted-2">Task #{task.id.toString()} · {capability.label}</div>
+          <div className="mt-1 text-[11px] text-muted-2">Task #{task.id.toString()} · {taskType}</div>
         </div>
         <span className="mono whitespace-nowrap text-ink-2">{formatUsdc(task.budget)} USDC</span>
       </div>
@@ -213,7 +218,7 @@ export function PinnedTask({ task }: { task: Task }) {
         </div>
       </div>
 
-      <Countdown task={task} now={now} />
+      {!transferSpec && <Countdown task={task} now={now} />}
 
       {actionRequired && (
         <div className="mt-3 border-l-2 border-neg pl-3">
@@ -258,7 +263,7 @@ export function PinnedTask({ task }: { task: Task }) {
         </div>
       )}
 
-      {task.status === 3 && isClient && !preview.data?.dispute && (
+      {!transferSpec && task.status === 3 && isClient && !preview.data?.dispute && (
         <div className="mt-3 flex items-center gap-2 overflow-x-auto whitespace-nowrap">
           <button
             className="btn btn-sm btn-pos"
@@ -273,7 +278,7 @@ export function PinnedTask({ task }: { task: Task }) {
 
       <div className="mt-3 flex items-center gap-2 overflow-x-auto whitespace-nowrap">
         <button className="btn btn-sm" onClick={() => setSheetOpen(true)}>
-          {task.status <= 2 ? "Continue" : "View Result"}
+          {transferSpec ? "Execution proof" : task.status <= 2 ? "Continue" : "View Result"}
         </button>
         {refund?.state === "paid" && (
           <span className="text-xs text-ink-2">Refund sent · <TxLink hash={refund.tx} base={profile.basescanUrl} /></span>
@@ -286,66 +291,83 @@ export function PinnedTask({ task }: { task: Task }) {
         <span>{expanded ? "Hide task details" : "Task details"}</span>
         <span className={`chev ${expanded ? "is-open" : ""}`}><Icon name="chevron" size={14} /></span>
       </button>
-      <div className={`overflow-hidden transition-[max-height,opacity] duration-300 ${expanded ? "max-h-[1600px] opacity-100" : "max-h-0 opacity-0"}`}>
+      <div className={`overflow-hidden transition-[max-height,opacity] duration-300 ${expanded ? transferSpec ? "max-h-[4000px] opacity-100" : "max-h-[1600px] opacity-100" : "max-h-0 opacity-0"}`}>
         <div className="space-y-3 pt-3">
-          {execution && (
-            <div className="text-xs text-ink-2">
-              Primary engine: {execution.engine === "near-ai" ? "NEAR AI" : "Gemini fallback"} · {execution.model} · {execution.attested ? "attested" : "not attested"}
-            </div>
-          )}
-          {proof?.escalation?.specialistModel && (
-            <div className="text-xs text-ink-2">
-              Specialist: {proof.escalation.specialistProvider ?? "provider unavailable"} · {proof.escalation.specialistModel}
-              {!!proof.escalation.specialistFallbacks?.length && (
-                <div className="mt-1 break-words text-muted">
-                  Fallbacks: {proof.escalation.specialistFallbacks.map((fallback) => `${fallback.model}: ${fallback.reason}`).join("; ")}
+          {transferSpec ? (
+            <>
+              <TransferExecutionSummary spec={transferSpec} proof={proof} checkpoint={cctpCheckpoint} />
+              <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
+                <button className="btn btn-sm btn-neg" disabled={control.pending} onClick={() => void control.call("kill-primary")}>Kill Primary Agent</button>
+                {task.status <= 2 && (
+                  <button className="btn btn-sm" disabled={control.pending} onClick={() => void control.call("demo/escalate", { taskId: task.id.toString() })}>Trigger Escalation</button>
+                )}
+              </div>
+              {control.error && <p className="text-xs text-neg">{control.error}</p>}
+            </>
+          ) : (
+            <>
+              {execution && (
+                <div className="text-xs text-ink-2">
+                  Primary engine: {execution.engine === "near-ai" ? "NEAR AI" : "Gemini fallback"} · {execution.model} · {execution.attested ? "attested" : "not attested"}
                 </div>
               )}
-            </div>
-          )}
-          {proof?.escalation?.specialistModel && !proof?.escalation.specialistFallbacks?.length && (
-            <div className="text-[11px] text-muted-2">Fallbacks: none</div>
-          )}
-          <ProofLedger proof={proof} loading={proofLoading} />
-          <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
-            <button className="btn btn-sm" onClick={() => setShowCode((value) => !value)}>{showCode ? "Hide Target Code" : "View Target Code"}</button>
-            <button className="btn btn-sm btn-neg" disabled={control.pending} onClick={() => void control.call("kill-primary")}>Kill Primary Agent</button>
-            {task.status <= 2 && (
-              <button className="btn btn-sm" disabled={control.pending} onClick={() => void control.call("demo/escalate", { taskId: task.id.toString() })}>Trigger Escalation</button>
-            )}
-            {task.status === 3 && isClient && (
-              <button className="btn btn-sm btn-neg" disabled={!!preview.data?.dispute || rejecting} onClick={() => setRejecting((value) => !value)}>Reject &amp; Refund</button>
-            )}
-          </div>
-          {showCode && (
-            <pre className="flow max-h-64 overflow-auto whitespace-pre-wrap break-words px-3 py-2 text-xs text-ink-2">{task.targetCodeOrSpec}</pre>
-          )}
-          {rejecting && (
-            <div className="flow space-y-2 px-3 py-3">
-              <div className="flex gap-2 overflow-x-auto whitespace-nowrap">
-                {QUICK_REASONS.map((option) => (
-                  <button
-                    key={option}
-                    type="button"
-                    className={`text-xs underline underline-offset-4 ${quickReason === option ? "text-ink" : "text-muted"}`}
-                    onClick={() => setQuickReason(option)}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-              <input className="field !py-2 !text-xs" maxLength={500} placeholder="Custom rejection reason" value={customReason} onChange={(event) => setCustomReason(event.target.value)} />
+              {proof?.escalation?.specialistModel && (
+                <div className="text-xs text-ink-2">
+                  Specialist: {proof.escalation.specialistProvider ?? "provider unavailable"} · {proof.escalation.specialistModel}
+                  {!!proof.escalation.specialistFallbacks?.length && (
+                    <div className="mt-1 break-words text-muted">
+                      Fallbacks: {proof.escalation.specialistFallbacks.map((fallback) => `${fallback.model}: ${fallback.reason}`).join("; ")}
+                    </div>
+                  )}
+                </div>
+              )}
+              {proof?.escalation?.specialistModel && !proof?.escalation.specialistFallbacks?.length && (
+                <div className="text-[11px] text-muted-2">Fallbacks: none</div>
+              )}
+              <ProofLedger proof={proof} loading={proofLoading} />
               <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
-                <button className="btn btn-sm btn-neg" disabled={!reason || !!tx.pending || busy} onClick={() => void rejectDelivery()}>{busy ? "Signing…" : "Sign & Reject"}</button>
-                <button className="btn btn-sm" onClick={() => setRejecting(false)}>Cancel</button>
+                <button className="btn btn-sm" onClick={() => setShowCode((value) => !value)}>{showCode ? "Hide Target Code" : "View Target Code"}</button>
+                <button className="btn btn-sm btn-neg" disabled={control.pending} onClick={() => void control.call("kill-primary")}>Kill Primary Agent</button>
+                {task.status <= 2 && (
+                  <button className="btn btn-sm" disabled={control.pending} onClick={() => void control.call("demo/escalate", { taskId: task.id.toString() })}>Trigger Escalation</button>
+                )}
+                {task.status === 3 && isClient && (
+                  <button className="btn btn-sm btn-neg" disabled={!!preview.data?.dispute || rejecting} onClick={() => setRejecting((value) => !value)}>Reject &amp; Refund</button>
+                )}
               </div>
-            </div>
+              {showCode && (
+                <pre className="flow max-h-64 overflow-auto whitespace-pre-wrap break-words px-3 py-2 text-xs text-ink-2">{task.targetCodeOrSpec}</pre>
+              )}
+              {rejecting && (
+                <div className="flow space-y-2 px-3 py-3">
+                  <div className="flex gap-2 overflow-x-auto whitespace-nowrap">
+                    {QUICK_REASONS.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        className={`text-xs underline underline-offset-4 ${quickReason === option ? "text-ink" : "text-muted"}`}
+                        onClick={() => setQuickReason(option)}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                  <input className="field !py-2 !text-xs" maxLength={500} placeholder="Custom rejection reason" value={customReason} onChange={(event) => setCustomReason(event.target.value)} />
+                  <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap">
+                    <button className="btn btn-sm btn-neg" disabled={!reason || !!tx.pending || busy} onClick={() => void rejectDelivery()}>{busy ? "Signing…" : "Sign & Reject"}</button>
+                    <button className="btn btn-sm" onClick={() => setRejecting(false)}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {actionError && <p className="text-xs text-neg">{actionError}</p>}
+              {control.error && <p className="text-xs text-neg">{control.error}</p>}
+            </>
           )}
-          {actionError && <p className="text-xs text-neg">{actionError}</p>}
-          {control.error && <p className="text-xs text-neg">{control.error}</p>}
         </div>
       </div>
-      {sheetOpen && <TaskSheet task={task} onClose={() => setSheetOpen(false)} />}
+      {sheetOpen && (transferSpec
+        ? <TransferExecutionSheet spec={transferSpec} proof={proof} checkpoint={cctpCheckpoint} onClose={() => setSheetOpen(false)} />
+        : <TaskSheet task={task} onClose={() => setSheetOpen(false)} />)}
     </section>
   );
 }
