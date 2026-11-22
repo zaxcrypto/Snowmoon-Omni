@@ -780,9 +780,15 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .jr-badge img { width: 14px; height: 14px; border-radius: 999px; display: block; }
   img[src^="/badges/"] { border-radius: 999px; object-fit: cover; }
 .jr-badge.is-reactive img, .jr-badge.is-mcp img, .jr-badge.is-circle img { border-radius: 999px; }
-.jr-tree { list-style: none; margin: 5px 0 2px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
-.jr-tree li { display: flex; min-width: 0; gap: 8px; white-space: normal; overflow-wrap: anywhere; }
+/* One continuous line drops from the centre of the badge logo (1px border + 3px padding + 7px = 11px) and elbows into each row. */
+.jr-tree { --jr-x: 10.5px; --jr-mid: 10px; list-style: none; margin: 4px 0 2px; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.jr-tree li { position: relative; display: flex; min-width: 0; padding-left: 26px; white-space: normal; overflow-wrap: anywhere; }
+.jr-tree li::before { content: ""; position: absolute; left: var(--jr-x); top: 0; bottom: 0; border-left: 1.5px solid var(--border-2); }
+.jr-tree li:last-child::before { bottom: auto; height: var(--jr-mid); }
+.jr-tree li::after { content: ""; position: absolute; left: var(--jr-x); top: calc(var(--jr-mid) - 6px); width: 10px; height: 6px; border-left: 1.5px solid var(--border-2); border-bottom: 1.5px solid var(--border-2); border-bottom-left-radius: 5px; }
+.jr-tree li:first-child::before { top: -5px; }
+.jr-tree li:last-child:first-child::before { height: calc(var(--jr-mid) + 5px); }
 .jr-tree li.is-warn { color: #e5484d; }
-.jr-branch { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; opacity: 0.6; letter-spacing: -1px; user-select: none; }
+.jr-branch { display: none; }
 .jr-via { opacity: 0.75; }
 .proof-mcp-line { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
