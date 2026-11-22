@@ -379,7 +379,7 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     job.submitTx = await chain.submitWork(role, id, uri);
     job.phase = "submitted";
     log(role, `task #${id} cross-chain delivery submitted ${job.submitTx}`);
-    if (role === "backup" && stoppedByUser.delete(id.toString()) && !alive.primary) {
+    if (stoppedByUser.delete(id.toString()) && !alive.primary) {
       indexer.push("info", `#${id} Backup Agent finished the stopped task -> Primary Agent process restarted for the next task (its on-chain strike stays recorded)`);
       await revivePrimary();
     }
@@ -682,7 +682,7 @@ app.get("/tasks/:taskId/cctp", async (req, res) => {
   });
 });
 /** Chat Stop button: halts the Primary Agent for real. Its heartbeats stop, so Reactive detects the miss on-chain and fails the task over. */
-app.post("/tasks/:taskId/stop", (req, res) => {
+app.post("/tasks/:taskId/stop", async (req, res) => {
   const id = String(req.params.taskId);
   if (!/^\d+$/.test(id)) { res.status(400).json({ error: "bad task id" }); return; }
   const job = jobs.get(jobKey("primary", BigInt(id))) ?? [...jobs.values()].find((j) => j.taskId.toString() === id);
@@ -690,6 +690,8 @@ app.post("/tasks/:taskId/stop", (req, res) => {
     res.status(409).json({ error: job ? (job.role === "backup" ? "The Backup Agent already holds this task; it finishes from the checkpoint." : `Task is ${job.phase}, nothing to stop.`) : "The agent is not running this task." });
     return;
   }
+  const cp = await loadCheckpoint(id).catch(() => null);
+  if (cp?.delivery?.tx || job.phase === "submitting") { res.status(409).json({ error: "Too late to stop: the USDC is already delivered and the proof report is being submitted." }); return; }
   stoppedByUser.add(id);
   indexer.push("alert", `#${id} [Stop] Execution halted by user — Primary Agent heartbeats suspended`);
   killPrimary();

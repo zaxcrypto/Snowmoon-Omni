@@ -6,7 +6,8 @@ import { useNetwork } from "@/lib/network-provider";
 import { TxLink } from "./TaskBoard";
 
 type Kind = "agent" | "chain" | "reactive" | "market" | "pay" | "check" | "warn";
-interface Item { key: string; ts: number; kind: Kind; label: string; meta?: string; tx?: string; short?: string }
+interface Item { key: string; ts: number; kind: Kind; label: string; meta?: string; tx?: string; short?: string; base?: string }
+const explorerOf = (t: string) => (/Tx on Arc Testnet|on Arc Testnet official RPC/.test(t) ? "https://testnet.arcscan.app" : /Tx on Unichain Sepolia|on Unichain Sepolia official RPC/.test(t) ? "https://unichain-sepolia.blockscout.com" : undefined);
 type Stored = Pick<TerminalLine, "ts" | "level" | "text">;
 
 const FULL = /0x[0-9a-fA-F]{64}/;
@@ -94,7 +95,7 @@ function humanize(l: Stored, id: string): Item | null {
     if (!m) continue;
     const out = fn(m);
     if (!out) return null;
-    return { key: `${l.ts}-${text.length}`, ts: l.ts, kind: out[0], label: out[1], meta: out[2], tx: full, short };
+    return { key: `${l.ts}-${text.length}`, ts: l.ts, kind: out[0], label: out[1], meta: out[2], tx: full, short, base: explorerOf(text) };
   }
   const kind: Kind = l.level === "reactive" || l.level === "alert" ? "reactive" : l.level === "warn" ? "warn" : "agent";
   const label = text.replace(new RegExp(`#${id}\\b:?\\s*`), "").replace(/\s*\(tx: [^)]+\)/, "").slice(0, 140);
@@ -187,7 +188,7 @@ export function SubSteps({ items, live, liveLabel = "Working" }: { items: Item[]
             {(it.meta || it.tx || it.short) && (
               <span className="jr-sub-meta">
                 {it.meta && <span>{it.meta}</span>}
-                {it.tx ? <TxLink hash={it.tx} base={profile.basescanUrl} /> : it.short ? <span className="mono">{it.short}</span> : null}
+                {it.tx ? <TxLink hash={it.tx} base={it.base ?? profile.basescanUrl} /> : it.short ? <span className="mono">{it.short}</span> : null}
               </span>
             )}
           </div>

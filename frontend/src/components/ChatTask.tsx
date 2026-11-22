@@ -166,8 +166,8 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     const crashLine = flat.find((it) => it.label.startsWith("Primary Agent crashed"));
     const strike = flat.find((it) => it.label.startsWith("Strike #"));
     const fo = cp?.failover?.callbackTx ? cp.failover : failover ? { callbackTx: failover.callbackTx, reactiveTx: failover.reactiveTx } : undefined;
-    const halted = !!stopLine || !!crashLine || !!fo;
-    const lasna = profile.reactiveLabel.replace(/^Reactive\s*/, "") || "Lasna";
+    const halted = !!fo || ((!!stopLine || !!crashLine) && s <= 2);
+    const lasna = profile.id === "mainnet" ? "Reactive Mainnet" : "Lasna";
     const srcName = lbl(sp?.src), dstName = lbl(sp?.dst);
     const rcpt = sp ? `${sp.recipient.slice(0, 6)}…${sp.recipient.slice(-3)}` : "the recipient";
     const mcp = proof?.mcp ?? [];

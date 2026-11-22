@@ -465,7 +465,7 @@ export function useCctpCheckpoint(taskId: string, enabled: boolean, live: boolea
   return useQuery({
     queryKey: ["cctp", profile.id, taskId],
     enabled,
-    refetchInterval: enabled && live ? 4_000 : false,
+    refetchInterval: enabled && live ? 1_200 : false,
     retry: false,
     queryFn: async (): Promise<CctpCheckpoint | null> => {
       const res = await fetch(`${profile.agentUrl}/tasks/${taskId}/cctp`, { cache: "no-store" });
