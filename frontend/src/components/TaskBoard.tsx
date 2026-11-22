@@ -121,9 +121,9 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
           <span className="num">Heartbeats: {proof.heartbeats}</span>
           {proof.submittedTx && <span>Submitted: <TxLink hash={proof.submittedTx} base={profile.basescanUrl} /></span>}
           {!!proof.mcp?.length && (
-            <span className="basis-full">
+            <span className="basis-full min-w-0">
               {proof.mcp.map((t) => (
-                <span key={`${t.tool}-${t.at}`} className="block">
+                <span key={`${t.tool}-${t.at}`} className="proof-mcp-line block">
                   Reactive MCP · {t.tool}{t.label ? ` (${t.label})` : ""}: <span className={/OK|REACTED|DELIVERED/.test(t.verdict) ? "text-pos" : "text-neg"}>{t.verdict}</span> — {t.summary}
                 </span>
               ))}

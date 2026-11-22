@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLogStream, type TerminalLine } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
+import { normalizeStrikeText } from "@/lib/strikeText";
 import { TxLink } from "./TaskBoard";
 
 type Kind = "agent" | "chain" | "reactive" | "market" | "pay" | "check" | "warn";
@@ -25,9 +26,9 @@ const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][]
   [/Burn verified on (.*?) official RPC: status 1, block (\d+)/, (m) => ["check", `Burn verified on ${m[1]}`, `status 1 · block ${m[2]} · checkpoint saved`]],
   [/\[Stop\] Execution halted by user/, () => ["warn", "[Stop] Execution halted by user — Primary Agent heartbeats suspended", "checkpoint kept · funds safe"]],
   [/Reactive watchdog on (.*?) is now counting/, (m) => ["reactive", `Watchdog on ${m[1]} is counting the heartbeat timeout`]],
-  [/Strike recorded for (\S+): (\d+)\/2/, (m) => ["reactive", `Strike #${m[2]} recorded for the Primary Agent`, `${m[1]} · ${m[2]}/2 before quarantine`]],
   [/REACTIVE: Missed heartbeat detected/, () => ["reactive", "Missed heartbeat detected on-chain", "Reactive react() → failover callback"]],
-  [/explain_error #\d+ \(([^)]+)\): (\w+) — (.*)/, (m) => ["reactive", `Reactive MCP explained the error (${m[1]})`, m[3]!.slice(0, 160)]],
+  [/Reactive MCP · (\S+)(?: #\d+)? \(([^)]+)\): ([^—]+) — ([\s\S]*)/, (m) => ["reactive", `Reactive MCP · ${m[1]} (${m[2]})`, `${m[3]!.trim()} — ${m[4]}`]],
+  [/explain_error #\d+ \(([^)]+)\): (\w+) — (.*)/, (m) => ["reactive", `Reactive MCP explained the error (${m[1]})`, m[3]]],
   [/Escrow lock verified on (.*?) official RPC/, (m) => ["check", `Escrow lock verified on ${m[1]}`, "checkpoint ESCROW_LOCKED"]],
   [/receiveMessage simulated on (.*?) RPC: (\d+) gas/, (m) => ["check", `Mint simulated on ${m[1]}`, `${m[2]} gas · will not revert`]],
   [/receiveMessage gas estimate failed on (.*?) \(try (\d+)\)/, (m) => ["warn", `Mint simulation retry ${m[2]} on ${m[1]}`, "backoff + fallback RPC"]],
@@ -86,10 +87,12 @@ const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][]
   [/refund paid to client \(([\d.]+) USDC/, (m) => ["pay", "Refund sent to you", `${m[1]} USDC from the agent`]],
 ];
 
-function humanize(l: Stored, id: string): Item | null {
+function humanize(l: Stored, id: string, agents: { primary?: string; backup?: string }): Item | null {
   const text = l.text;
   const full = text.match(FULL)?.[0];
   const short = full ? undefined : text.match(SHORT)?.[1];
+  const strike = normalizeStrikeText(text, agents);
+  if (strike) return { key: `${l.ts}-${text.length}`, ts: l.ts, kind: "reactive", label: strike, tx: full, short, base: explorerOf(text) };
   for (const [re, fn] of RULES) {
     const m = text.match(re);
     if (!m) continue;
@@ -98,7 +101,8 @@ function humanize(l: Stored, id: string): Item | null {
     return { key: `${l.ts}-${text.length}`, ts: l.ts, kind: out[0], label: out[1], meta: out[2], tx: full, short, base: explorerOf(text) };
   }
   const kind: Kind = l.level === "reactive" || l.level === "alert" ? "reactive" : l.level === "warn" ? "warn" : "agent";
-  const label = text.replace(new RegExp(`#${id}\\b:?\\s*`), "").replace(/\s*\(tx: [^)]+\)/, "").slice(0, 140);
+  const cleanLabel = text.replace(new RegExp(`#${id}\\b:?\\s*`), "").replace(/\s*\(tx: [^)]+\)/, "");
+  const label = /Reactive MCP|trace_reactive_tx|explain_error/i.test(text) ? cleanLabel : cleanLabel.slice(0, 140);
   return { key: `${l.ts}-${text.length}`, ts: l.ts, kind, label, tx: full, short };
 }
 
@@ -147,10 +151,11 @@ function stepOf(it: Item): StepKey {
 /** The task's real agent log lines, humanized and grouped under the chat card's main steps. */
 export function useTaskActivity(taskId: bigint): Record<StepKey, Item[]> {
   const raw = useTaskLines(taskId);
+  const { profile } = useNetwork();
   return useMemo(() => {
     const out: Record<StepKey, Item[]> = { lock: [], work: [], watch: [], esc: [], deliver: [], review: [] };
     for (const l of raw) {
-      const it = humanize(l, taskId.toString());
+      const it = humanize(l, taskId.toString(), { primary: profile.primaryAgent, backup: profile.backupAgent });
       if (!it) continue;
       const list = out[stepOf(it)];
       const prev = list.at(-1);
@@ -159,7 +164,7 @@ export function useTaskActivity(taskId: bigint): Record<StepKey, Item[]> {
       else list.push(it);
     }
     return out;
-  }, [raw, taskId]);
+  }, [raw, taskId, profile.primaryAgent, profile.backupAgent]);
 }
 
 export type ActivityItem = Item;

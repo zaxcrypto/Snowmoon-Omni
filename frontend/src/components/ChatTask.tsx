@@ -8,6 +8,7 @@ import { capabilityById, isCctpSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
 import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
+import { normalizeStrikeText } from "@/lib/strikeText";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
 import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./AgentActivity";
@@ -167,6 +168,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     const stopLine = flat.find((it) => it.label.startsWith("[Stop]"));
     const crashLine = flat.find((it) => it.label.startsWith("Primary Agent crashed"));
     const strike = flat.find((it) => it.label.startsWith("Strike #"));
+    const strikeText = strike ? normalizeStrikeText(strike.label, { primary: task.primaryAgent, backup: task.backupAgent }) : undefined;
     const fo = cp?.failover?.callbackTx ? cp.failover : failover ? { callbackTx: failover.callbackTx, reactiveTx: failover.reactiveTx } : undefined;
     const halted = !!fo || ((!!stopLine || !!crashLine) && s <= 2);
     const lasna = profile.id === "mainnet" ? "Reactive Mainnet" : "Lasna";
@@ -190,14 +192,14 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         title: fo ? `Primary Agent stopped — ${lasna} watchdog failed the task over to the Backup Agent` : `Primary Agent stopped — Watchdog monitoring heartbeat timeout on ${lasna}`,
         tree: [
           ...(stopLine ? [{ text: stopLine.label, tone: "warn" as const }] : crashLine ? [{ text: "Primary Agent halted after the verified burn (crash simulation)", tone: "warn" as const }] : []),
-          ...(fo ? [{ text: `Missed heartbeat detected on-chain -> ${strike ? strike.label.replace(" recorded for the Primary Agent", "") : "Strike"} recorded for Primary Agent`, hash: fo.reactiveTx, base: R, via: fo.reactiveTx ? `Reactive react() on ${lasna}` : undefined }] : [{ text: "Waiting for the on-chain heartbeat window to expire. No server decides this; the Reactive contract does." }]),
+          ...(fo ? [{ text: `Missed heartbeat detected on-chain -> ${strikeText ?? "Strike #1 recorded for Primary Agent"}`, hash: fo.reactiveTx, base: R, via: fo.reactiveTx ? `Reactive react() on ${lasna}` : undefined }] : [{ text: "Waiting for the on-chain heartbeat window to expire. No server decides this; the Reactive contract does." }]),
           ...(fo ? [{ text: "Reactive Callback Tx:", hash: fo.callbackTx, base: B, via: "Failover assigned to Backup Agent · verified via Base RPC" }] : []),
           ...(fo && cp?.burn?.tx ? [{ text: `Backup Agent resuming from verified burn checkpoint ${short(cp.burn.tx)}` }] : []),
         ] }] : []),
       ...(mcp.length || health ? [{ key: "mcp", badge: "mcp" as const, state: "done" as StepState, title: "Reactive MCP diagnostics (mcp.rnk.dev)",
         tree: [
           ...(health ? [{ text: `get_rc_health: ${health.meta ?? "checked"}` }] : []),
-          ...mcp.map((t) => ({ text: `${t.tool}${t.label ? ` (${t.label})` : ""}: ${t.verdict} — ${t.summary.length > 240 ? `${t.summary.slice(0, 240)}…` : t.summary}`, tone: /OK|REACTED|DELIVERED/.test(t.verdict) ? undefined : ("warn" as const) })),
+          ...mcp.map((t) => ({ text: `${t.tool}${t.label ? ` (${t.label})` : ""}: ${t.verdict} — ${t.summary}`, tone: /OK|REACTED|DELIVERED/.test(t.verdict) ? undefined : ("warn" as const) })),
         ] }] : []),
       { key: "attest", badge: "circle", title: attOk ? "Circle Iris V2 attestation verified" : "Waiting for Circle's Iris V2 attestation",
         state: attOk ? "done" : burnOk ? "active" : "todo",

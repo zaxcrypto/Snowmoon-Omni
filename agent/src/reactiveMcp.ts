@@ -36,7 +36,7 @@ export async function mcpCall(name: string, args: Record<string, unknown>, timeo
   if (msg.error) throw new Error(`Reactive MCP ${name}: ${msg.error.message ?? "error"}`);
   const s = msg.result?.structuredContent;
   const text = msg.result?.content?.[0]?.text ?? "";
-  if (msg.result?.isError || !s) throw new Error(`Reactive MCP ${name}: ${text.slice(0, 200) || "no structured result"}`);
+  if (msg.result?.isError || !s) throw new Error(`Reactive MCP ${name}: ${text || "no structured result"}`);
   return {
     tool: name, verdict: String(s.verdict ?? "UNKNOWN"), confidence: s.confidence, summary: String(s.summary ?? ""),
     findings: (s.findings ?? []) as McpFinding[], fix: (s.fix ?? []) as string[], data: s.data as Record<string, unknown> | undefined,
@@ -128,7 +128,7 @@ async function fetchHealth(network: RnkNetwork): Promise<RcHealth> {
 
 /** One terminal line for the watchdog health of a network. */
 export function describeHealth(h: RcHealth): string {
-  if (h.error) return `Reactive MCP get_rc_health unavailable (${h.error.slice(0, 120)})`;
+  if (h.error) return `Reactive MCP get_rc_health unavailable (${h.error})`;
   return `Reactive MCP · get_rc_health + list_subscriptions on ${h.network === "mainnet" ? "Reactive Mainnet 1597" : "Lasna 5318007"}: `
     + `balance ${h.balanceReact} REACT, inDebt: ${h.inDebt}, ${h.activeSubscriptions}/${h.totalSubscriptions} subscriptions active `
     + `(${h.verdict}; SnowMoonReactive implements pay(), so its balance settles debt)`;
@@ -223,7 +223,7 @@ const ISSUE = /MISMATCH|WILDCARD|LEGACY|MISSING|NO_ONLY|UNSAFE|ERROR|FAIL|BAD|IN
 export function reactiveVerificationMarkdown(v: ReactiveVerification): string {
   const issues = v.files.reduce((n, f) => n + f.findings.filter((x) => ISSUE.test(x.verdict)).length, 0)
     + v.subscriptions.filter((s) => ISSUE.test(s.verdict)).length;
-  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ").slice(0, 400);
+  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n+/g, " ");
   const lines = [
     "",
     "## Reactive MCP Verification",

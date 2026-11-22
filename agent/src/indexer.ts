@@ -172,8 +172,8 @@ export class EscrowIndexer {
       const trace: McpTrace = { ...t, label };
       if (id !== undefined) { const r = this.rec(id); r.mcp = [...(r.mcp ?? []), trace].slice(-12); }
       this.push(/OK|REACTED|DELIVERED/.test(t.verdict) ? "reactive" : "warn",
-        `Reactive MCP · ${t.tool}${id !== undefined ? ` #${id}` : ""} (${label}): ${t.verdict} — ${t.summary.slice(0, 260)}`);
-    }).catch((e) => this.push("warn", `Reactive MCP ${label} trace unavailable: ${String(e instanceof Error ? e.message : e).slice(0, 140)}`));
+        `Reactive MCP · ${t.tool}${id !== undefined ? ` #${id}` : ""} (${label}): ${t.verdict} — ${t.summary}`);
+    }).catch((e) => this.push("warn", `Reactive MCP ${label} trace unavailable: ${String(e instanceof Error ? e.message : e)}`));
   }
 
   linesAfter(after: number): { lines: TerminalLine[]; lastSeq: number } {
@@ -393,8 +393,10 @@ export class EscrowIndexer {
       for (const log of logs) {
         if (log.eventName === "StrikeRecorded") {
           const agent = String(log.args.agent).toLowerCase();
-          this.strikes.set(agent, Number(log.args.strikes));
-          if (live) this.push("reactive", `${log.args.taskId !== undefined ? `#${log.args.taskId} ` : ""}Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
+          const strikes = Number(log.args.strikes);
+          const role = agent === this.cfg.agents.backup.toLowerCase() ? "Backup" : "Primary";
+          this.strikes.set(agent, strikes);
+          if (live) this.push("reactive", `${log.args.taskId !== undefined ? `#${log.args.taskId} ` : ""}Strike #${strikes} recorded for ${role} Agent`);
           continue;
         }
         if (log.eventName === "AgentQuarantined") {

@@ -45,9 +45,9 @@ export function Terminal() {
       </div>
       <div ref={feed} className="trace-feed mono" role="log" aria-live="polite">
         {lines.map((l) => (
-          <div key={l.seq} className="flex gap-2.5">
+          <div key={l.seq} className="flex min-w-0 gap-2.5">
             <span className="flex-none text-muted-2">[{time(l.ts)}]</span>
-            <span className="break-words" style={{ color: LEVEL_COLOR[l.level] }}>{l.text}</span>
+            <span className="trace-line-text" style={{ color: LEVEL_COLOR[l.level] }}>{l.text}</span>
           </div>
         ))}
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-ink">
