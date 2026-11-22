@@ -342,13 +342,13 @@
   [data-testid="rk-connect-button"] {
     display: inline-flex !important; align-items: center !important; justify-content: center !important; height: auto !important;
     padding: 6px 13px !important; border-radius: 999px !important; color: #ffffff !important;
-    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    border: 0 !important; outline: none !important;
     background: linear-gradient(180deg, #078c64 0%, #05684c 100%) !important;
-    box-shadow: 0 4px 14px rgba(5, 104, 76, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+    box-shadow: none !important;
     transition: opacity 0.14s ease, transform 0.12s ease !important;
   }
   .hdr-pill, [data-testid="rk-connect-button"] { box-sizing: border-box !important; height: 32px !important; min-height: 32px !important; padding-top: 0 !important; padding-bottom: 0 !important; line-height: 16px !important; }
-  [data-testid="rk-connect-button"] > * { padding: 0 !important; background: transparent !important; }
+  [data-testid="rk-connect-button"] > * { padding: 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; }
   [data-testid="rk-connect-button"]:hover { opacity: 0.94; transform: translateY(-0.5px) !important; }
   .chat-confirm { width: min(420px, 100%); padding: 22px 22px 18px; border-radius: 18px; background: var(--panel); border: 1px solid var(--card-border); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); animation: chat-pop 0.16s ease-out; }
   .chat-confirm h3 { font-size: 16px; font-weight: 600; color: var(--text); }
