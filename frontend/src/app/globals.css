@@ -338,9 +338,17 @@
   .chat-menu button.is-neg { color: var(--neg); }
   .chat-confirm-bg { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, 0.5); animation: chat-fade 0.15s ease-out; }
 
-  [data-testid="rk-connect-button"] { border-radius: 999px !important; background: #00a86b !important; color: #ffffff !important; font-weight: 600 !important; border: 0 !important; padding: 7px 14px !important; box-shadow: none !important; }
-  [data-testid="rk-connect-button"] > div { border-radius: 999px !important; background: #00a86b !important; }
-  [data-testid="rk-connect-button"]:hover { background: #009a62 !important; }
+  [data-testid="rk-connect-button"], [data-testid="rk-connect-button"] * { font-family: inherit !important; font-size: 12px !important; font-weight: 600 !important; line-height: 16px !important; }
+  [data-testid="rk-connect-button"] {
+    display: inline-flex !important; align-items: center !important; justify-content: center !important; height: auto !important;
+    padding: 6px 13px !important; border-radius: 999px !important; color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    background: linear-gradient(180deg, #078c64 0%, #05684c 100%) !important;
+    box-shadow: 0 4px 14px rgba(5, 104, 76, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+    transition: opacity 0.14s ease, transform 0.12s ease !important;
+  }
+  [data-testid="rk-connect-button"] > * { padding: 0 !important; background: transparent !important; }
+  [data-testid="rk-connect-button"]:hover { opacity: 0.94; transform: translateY(-0.5px) !important; }
   .chat-confirm { width: min(420px, 100%); padding: 22px 22px 18px; border-radius: 18px; background: var(--panel); border: 1px solid var(--card-border); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45); animation: chat-pop 0.16s ease-out; }
   .chat-confirm h3 { font-size: 16px; font-weight: 600; color: var(--text); }
   .chat-confirm p { margin-top: 8px; font-size: 13px; line-height: 1.55; color: var(--muted); }
