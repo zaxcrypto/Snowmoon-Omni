@@ -107,7 +107,7 @@ async function llmParse(message: string): Promise<CctpFields | null> {
     const text = await generateGeminiText(cfg, [
       { role: "system", content: 'Extract a USDC send or bridge request. Supported chains: "base-sepolia", "unichain-sepolia". Reply JSON only: {"mode":"DIRECT_TRANSFER"|"CROSS_CHAIN_BRIDGE"|null,"src":string|null,"dst":string|null,"amount":string|null,"recipient":string|null}. A direct send may use the one explicitly named chain for both src and dst. A bridge requires both source and destination to be explicitly named; never guess a missing chain. Never invent addresses or amounts. If the user names another chain, return its name as written.' },
       { role: "user", content: message.slice(0, 4000) },
-    ], 300, true);
+    ], 300, true, AbortSignal.timeout(8_000));
     const j = JSON.parse(text.replace(/^```json\s*|```$/g, "")) as Record<string, unknown>;
     const out: CctpFields = {};
     for (const k of ["src", "dst", "amount", "recipient"] as const) if (typeof j[k] === "string" && (j[k] as string).trim()) out[k] = (j[k] as string).trim();
@@ -115,10 +115,18 @@ async function llmParse(message: string): Promise<CctpFields | null> {
   } catch { return null; }
 }
 
+function deterministicIntentComplete(message: string, fields: CctpFields): boolean {
+  const chains = [...new Set(CHAIN_WORDS.filter((c) => c.id !== "unsupported").filter((c) => { c.re.lastIndex = 0; return c.re.test(message); }).map((c) => c.id))];
+  if (!fields.amount || !fields.recipient || !fields.src) return false;
+  return /\b(bridge|cctp|cross[\s-]?chain)\b/i.test(message)
+    ? chains.length >= 2 && !!fields.dst
+    : /\b(send|transfer|pay)\b/i.test(message) && chains.length >= 1;
+}
+
 /** Gemini reads the sentence; only values that literally appear in it (or resolve to a named chain) survive. */
 export async function parseCctpIntent(message: string, overrides: CctpFields = {}): Promise<Parsed & { router: string }> {
   const det = deterministicParse(message);
-  const llm = await llmParse(message);
+  const llm = deterministicIntentComplete(message, det.fields) ? null : await llmParse(message);
   const fields: CctpFields = { ...det.fields };
   let router = "deterministic";
   if (llm) {
@@ -179,8 +187,18 @@ const WATCHDOG_FEE_RAW = 10_000n;
 const WATCHDOG_FEE = "0.01";
 const CIRCLE_FAUCET_URL = "https://faucet.circle.com";
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error) => { clearTimeout(timer); reject(error); },
+    );
+  });
+}
+
 export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bigint): Promise<Quote> {
-  const r = await fetch(`${IRIS_API}/v2/burn/USDC/fees/${CCTP_CHAINS[src].domain}/${CCTP_CHAINS[dst].domain}`, { signal: AbortSignal.timeout(15_000) });
+  const r = await fetch(`${IRIS_API}/v2/burn/USDC/fees/${CCTP_CHAINS[src].domain}/${CCTP_CHAINS[dst].domain}`, { signal: AbortSignal.timeout(8_000) });
   if (!r.ok) throw new Error(`Iris fee API ${r.status}`);
   const rows = (await r.json()) as { finalityThreshold: number; minimumFee: number }[];
   const fast = rows.find((x) => x.finalityThreshold === FAST_FINALITY) ?? rows[0];
@@ -233,10 +251,6 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   const dstChain = dst && dst !== "unsupported" ? dst : null;
   const validFields = !fieldProblems.length && !!srcChain && !!dstChain && !!amountRaw;
   let quote: Quote | null = null;
-  if (mode === "CROSS_CHAIN_BRIDGE" && validFields && srcChain && dstChain && amountRaw) {
-    quote = await feeQuote(srcChain, dstChain, amountRaw).catch(() => null);
-  }
-
   let wallet: Address | null = null;
   let circleWallet: Awaited<ReturnType<typeof getUserCircleWallet>> = null;
   let walletReady = false;
@@ -249,11 +263,18 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
     add("wallet", "Owner Circle Agent Wallet", "fail", "Connect the external wallet that owns your Circle Agent Wallet.");
   } else {
     try {
-      circleWallet = identity.owner
-        ? await getUserCircleWallet(identity.owner)
-        : identity.client
-          ? await findCircleWalletByAddress(identity.client)
-          : null;
+      const [foundWallet, foundQuote] = await Promise.all([
+        withTimeout(
+          identity.owner ? getUserCircleWallet(identity.owner) : identity.client ? findCircleWalletByAddress(identity.client) : Promise.resolve(null),
+          8_000,
+          "Circle wallet lookup",
+        ),
+        mode === "CROSS_CHAIN_BRIDGE" && validFields && srcChain && dstChain && amountRaw
+          ? feeQuote(srcChain, dstChain, amountRaw).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      circleWallet = foundWallet;
+      quote = foundQuote;
       if (!circleWallet && identity.owner) needsWalletSetup = true;
       const requiredIds = new Set<CctpChainId>([srcChain!, "base-sepolia"]);
       if (mode === "CROSS_CHAIN_BRIDGE") requiredIds.add(dstChain!);
@@ -300,9 +321,9 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
     if (mode === "CROSS_CHAIN_BRIDGE") gasIds.add(dstChain);
     const details: string[] = [];
     let gasPass = true;
-    for (const id of gasIds) {
+    await Promise.all([...gasIds].map(async (id) => {
       try {
-        const balance = await rpcClient(id).getBalance({ address: wallet });
+        const balance = await rpcClient(id).getBalance({ address: wallet! });
         const shortfall = balance < MIN_ETH_GAS ? MIN_ETH_GAS - balance : 0n;
         if (shortfall) gasPass = false;
         details.push(`${CCTP_CHAINS[id].label}: ${formatUnits(balance, 18)} ETH, needs ${formatUnits(MIN_ETH_GAS, 18)}${shortfall ? ` (deposit ${formatUnits(shortfall, 18)} ETH)` : ""}`);
@@ -310,7 +331,7 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
         gasPass = false;
         details.push(`${CCTP_CHAINS[id].label}: RPC read failed (${String(e instanceof Error ? e.message : e).slice(0, 100)})`);
       }
-    }
+    }));
     add("gas", "Native gas for transfer and escrow", gasPass ? "pass" : "fail", `Circle wallet ${wallet}. ${details.join("; ")}.`);
   } else {
     add("gas", "Native gas for transfer and escrow", "skip", "Requires complete fields and a Circle wallet on the involved chains.");

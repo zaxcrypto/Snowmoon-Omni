@@ -28,6 +28,19 @@ export const isCctpSpec = (spec: string) => spec.startsWith(CCTP_TAG);
 export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
 export interface TransferSpec { mode: TransferMode; src: string; dst: string; amount: string; recipient: string }
 
+export function transferPromptMode(message: string): TransferMode | null {
+  if (/github\.com\//i.test(message)) return null;
+  const usdc = /\busdc\b/i.test(message);
+  const bridge = /\b(bridge|cctp|cross[\s-]?chain)\b/i.test(message);
+  const verb = /\b(bridge|cctp|cross[\s-]?chain|send|transfer|move|pay|payout)\b/i.test(message);
+  const direct = /\b(send|transfer|pay)\b/i.test(message);
+  const chains = [/\bbase(?:[\s-]*sepolia)?\b/i, /\buni(?:chain)?(?:[\s-]*sepolia)?\b/i]
+    .filter((re) => re.test(message)).length;
+  const looksTransfer = (bridge && (usdc || chains > 0)) || (usdc && verb && chains >= 1) || (usdc && direct);
+  if (!looksTransfer) return null;
+  return bridge || chains >= 2 ? "CROSS_CHAIN_BRIDGE" : "DIRECT_TRANSFER";
+}
+
 export function parseTransferSpec(spec: string): TransferSpec | null {
   if (!isCctpSpec(spec)) return null;
   try {

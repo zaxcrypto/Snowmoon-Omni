@@ -12,6 +12,7 @@ import {
   MAX_SPEC_CHARS,
   capabilityById,
   encodeSpec,
+  transferPromptMode,
   type AttachedFile,
   type CapabilityId,
 } from "@/lib/capabilities";
@@ -782,6 +783,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   }
 
   const empty = thread.length === 0;
+  const userTransferMode = (index: number, draft: Draft) => {
+    const response = thread.slice(index + 1).find((item) => item.role === "assistant");
+    if (response?.role === "assistant" && (response.data.intent === "DIRECT_TRANSFER" || response.data.intent === "CROSS_CHAIN_BRIDGE")) return response.data.intent;
+    return transferPromptMode(draft.text);
+  };
+  const pendingTransferMode = [...thread].reverse().find((item) => item.role === "user");
+  const pendingIsTransfer = pendingTransferMode?.role === "user" && transferPromptMode(pendingTransferMode.draft.text) !== null;
   const compact = !empty && !focused && !text.trim() && !files.length && !pop.open && !dragging;
   useEffect(() => {
     document.documentElement.dataset.chat = empty ? "off" : "on";
@@ -800,11 +808,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
         </div>
       ) : (
         <div className="thread" role="log" aria-live="polite">
-          {thread.map((m) =>
+          {thread.map((m, index) =>
             m.role === "user" ? (
               <div key={m.id} className="bubble-user">
                 <div className="mb-1 flex flex-wrap items-center justify-end gap-1.5">
-                  {m.draft.picked && <span className="badge">{capabilityById(m.draft.capability).label}</span>}
+                  {userTransferMode(index, m.draft)
+                    ? <span className="badge">{userTransferMode(index, m.draft) === "DIRECT_TRANSFER" ? "Direct Transfer" : "Cross-Chain Bridge"}</span>
+                    : m.draft.picked && <span className="badge">{capabilityById(m.draft.capability).label}</span>}
                   {m.draft.picked && m.draft.budget && <span className="badge">{m.draft.budget} USDC</span>}
                 </div>
                 {m.draft.text && <div className={`bubble-text whitespace-pre-wrap break-words ${/[{};]\s*$/m.test(m.draft.text) && m.draft.text.includes("\n") ? "is-code" : ""}`}>{m.draft.text}</div>}
@@ -823,7 +833,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
           {(thinking || tx.pending) && (
             <div className="ai-card flex items-center gap-2.5 text-[13px] text-muted">
               <span className="typing"><i /><i /><i /></span>
-              {tx.pending ?? `NEAR AI is checking your ${cap.label.toLowerCase()} input…`}
+              {tx.pending ?? (pendingIsTransfer ? "Checking your transfer: chains, balances, gas and recipient…" : `NEAR AI is checking your ${cap.label.toLowerCase()} input…`)}
             </div>
           )}
           <div ref={bottom} />

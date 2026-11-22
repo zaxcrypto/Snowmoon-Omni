@@ -63,7 +63,7 @@ export function rpcClient(id: CctpChainId) {
     const ch = CCTP_CHAINS[id];
     // Official RPC first; a second public endpoint only takes over when the official one errors or times out.
     const urls = [ch.rpc, ...FALLBACK_RPCS[id].filter((u) => u !== ch.rpc)];
-    c = createPublicClient({ chain: ch.viemChain, transport: fallback(urls.map((u) => http(u, { retryCount: 3, retryDelay: 400, timeout: 20_000 })), { rank: false }) }) as ReturnType<typeof createPublicClient>;
+    c = createPublicClient({ chain: ch.viemChain, transport: fallback(urls.map((u) => http(u, { retryCount: 0, timeout: 8_000 })), { rank: false }) }) as ReturnType<typeof createPublicClient>;
     clients.set(id, c);
   }
   return c;
