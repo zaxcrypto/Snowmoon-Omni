@@ -2,13 +2,15 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type Abi, type Address, type Hex } from "viem";
+import { zeroAddress, type Abi, type Address, type Hex } from "viem";
 import { useAccount, usePublicClient, useSignMessage, useSwitchChain, useWriteContract } from "wagmi";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
 import { errorMessage } from "./format";
 import { useNetwork } from "./network-provider";
 
 const MAX_TASKS = 12;
+const TASK_COUNT_BATCH = 100;
+const isRealTask = (task: Pick<Task, "client">) => task.client.toLowerCase() !== zeroAddress;
 
 /** Chain time in seconds, ticking every second and re-anchored to the latest selected Base profile block. */
 export function useChainNow(): number {
@@ -37,12 +39,43 @@ export function useChainNow(): number {
 export function useTasks() {
   const { profile } = useNetwork();
   const client = usePublicClient({ chainId: profile.baseChain.id });
-  return useQuery({
-    queryKey: ["tasks", profile.id, profile.escrowAddress],
-    enabled: !!client && !!profile.escrowAddress,
+  const enabled = !!client && !!profile.escrowAddress;
+  const taskIdCeiling = useQuery({
+    queryKey: ["task-id-ceiling", profile.id, profile.escrowAddress],
+    enabled,
     refetchInterval: 3_000,
-    queryFn: async (): Promise<{ count: number; tasks: Task[] }> => {
-      const count = await client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "taskCount" });
+    queryFn: async () => client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "taskCount" }),
+  });
+  const realTaskCount = useQuery({
+    queryKey: ["real-task-count", profile.id, profile.escrowAddress, taskIdCeiling.data?.toString()],
+    enabled: enabled && taskIdCeiling.data !== undefined,
+    staleTime: Infinity,
+    queryFn: async () => {
+      const taskIdLimit = taskIdCeiling.data!;
+      let count = 0;
+      for (let firstId = 1n; firstId <= taskIdLimit; firstId += BigInt(TASK_COUNT_BATCH)) {
+        const ids: bigint[] = [];
+        for (let id = firstId; id <= taskIdLimit && ids.length < TASK_COUNT_BATCH; id++) ids.push(id);
+        const tasks = await client!.multicall({
+          contracts: ids.map((id) => ({
+            address: profile.escrowAddress!,
+            abi: escrowAbi,
+            functionName: "getTask" as const,
+            args: [id] as const,
+          })),
+          allowFailure: false,
+        });
+        count += tasks.filter(isRealTask).length;
+      }
+      return count;
+    },
+  });
+  const tasksQuery = useQuery({
+    queryKey: ["tasks", profile.id, profile.escrowAddress, taskIdCeiling.data?.toString()],
+    enabled: enabled && taskIdCeiling.data !== undefined,
+    refetchInterval: 3_000,
+    queryFn: async (): Promise<Task[]> => {
+      const count = taskIdCeiling.data!;
       const ids: bigint[] = [];
       for (let id = count; id >= 1n && ids.length < MAX_TASKS; id--) ids.push(id);
       const pinned = typeof window === "undefined" ? null : window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);
@@ -55,9 +88,17 @@ export function useTasks() {
           client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "getTask", args: [id] }),
         ),
       );
-      return { count: Number(count), tasks: tasks as Task[] };
+      return (tasks as Task[]).filter(isRealTask);
     },
   });
+  return {
+    ...tasksQuery,
+    data: tasksQuery.data
+      ? { count: realTaskCount.data ?? tasksQuery.data.length, tasks: tasksQuery.data }
+      : undefined,
+    error: tasksQuery.error ?? taskIdCeiling.error,
+    isLoading: tasksQuery.isLoading || taskIdCeiling.isLoading,
+  };
 }
 
 export function useUsdc() {

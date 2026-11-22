@@ -79,10 +79,10 @@ function usePopover() {
   return { open, setOpen, ref };
 }
 
-function lockedTaskFor(thread: Msg[], id: number): bigint | undefined {
+function lockedTaskFor(thread: Msg[], id: number): Extract<Msg, { role: "task" }> | undefined {
   for (const x of thread.slice(thread.findIndex((y) => y.id === id) + 1)) {
     if (x.role === "assistant") return undefined;
-    if (x.role === "task") return BigInt(x.taskId);
+    if (x.role === "task") return x;
   }
   return undefined;
 }
@@ -147,10 +147,11 @@ const chainLabel = (id?: string) => CCTP_CHAINS.find((c) => c.id === id)?.label 
 const MARK: Record<PreflightCheck["status"], string> = { pass: "✓", fail: "✕", warn: "!", skip: "–" };
 
 /** Pre-Flight Rules Board: every rule is checked by the agent against official RPCs and Circle before anything is locked or moved. */
-function CrossChainCard({ m, busy, lockedTask, onRecheck, onLock }: {
+function CrossChainCard({ m, busy, lockedTask, network, onRecheck, onLock }: {
   m: Extract<Msg, { role: "assistant" }>;
   busy: boolean;
   lockedTask?: bigint;
+  network: string;
   onRecheck: (fields: CctpFields) => void;
   onLock: (fee: string, fields: CctpFields) => void;
 }) {
@@ -205,7 +206,9 @@ function CrossChainCard({ m, busy, lockedTask, onRecheck, onLock }: {
           <div className="mt-1 flex flex-wrap gap-1.5">{["1", "2", "5"].map((f) => <button key={f} type="button" className={`pill ${fee === f ? "pill-on" : ""}`} onClick={() => setFee(f)}>{f} USDC</button>)}</div>
           {rcDown && <div className="jr-warn mt-3"><b>Locking is paused: the Reactive watchdog is offline.</b> It could not fail the bridge over to the backup agent. Nothing was sent.</div>}
           <button className="btn btn-sm btn-snow mt-3" disabled={busy || rcDown} onClick={() => onLock(fee, pf.fields)}>Lock {fee} USDC &amp; Start Bridge</button>
-          <p className="mt-1.5 text-[11px] text-muted-2">Your wallet only approves and locks the fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops.</p>
+          <p className="mt-1.5 text-[11px] text-muted-2">{network === "testnet"
+            ? "Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the USDC fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops."
+            : "Your wallet only approves and locks the fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops."}</p>
         </div>
       ) : null}
     </div>
@@ -216,7 +219,7 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   onCctpRecheck: (draft: Draft, fields: CctpFields) => void;
   onCctpLock: (draft: Draft, fee: string, fields: CctpFields) => void;
   m: Extract<Msg, { role: "assistant" }>;
-  lockedTask?: bigint;
+  lockedTask?: Extract<Msg, { role: "task" }>;
   onLock: (draft: Draft) => void;
   onIntake: (draft: Draft, params: { target?: string; chain?: string; budget?: string }) => void;
   network: string;
@@ -224,13 +227,15 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   busy: boolean;
 }) {
   const task = m.data.task;
+  const taskBudget = lockedTask?.draft.budget || m.draft.budget || task?.recommendedBudget || "";
+  const selectedBudget = budget || taskBudget;
   const rc = useReactiveMcp().data?.current;
   const rcDown = reactiveOffline(rc);
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
       {m.data.intent === "CROSS_CHAIN" && m.data.crossChain && (
-        <CrossChainCard m={m} busy={busy} lockedTask={lockedTask} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
+        <CrossChainCard m={m} busy={busy} lockedTask={lockedTask ? lockedTask.taskId : undefined} network={network} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
       )}
       {m.data.intent === "INCOMPLETE" && (
         <IntakeCard m={m} network={network} busy={busy} onContinue={(params) => onIntake(m.draft, params)} />
@@ -241,12 +246,12 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
           <div className="mt-2 text-[11px] text-muted-2">Scope</div>
           <div className="mt-0.5 whitespace-pre-wrap break-words text-[13px] text-ink-2">{task.scope}</div>
           <div className="mt-2 text-[12px] text-muted">Capability: {capabilityById(task.capability).label}</div>
-          <div className="mt-1 text-[12px] text-muted">Budget: {budget || task.recommendedBudget} USDC · change in the existing budget selector</div>
+          <div className="mt-1 text-[12px] text-muted">Budget: {taskBudget} USDC · change in the existing budget selector</div>
           {task.plan.length > 0 && (
             <ol className="mt-2 list-decimal space-y-1 pl-5 text-[12px] text-muted">{task.plan.map((step, index) => <li key={index}>{step}</li>)}</ol>
           )}
           {lockedTask !== undefined ? (
-            <div className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
+            <div className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.taskId.toString()} · live progress below</div>
           ) : (
             <>
               {rcDown && (
@@ -257,11 +262,13 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
               <button
                 className="btn btn-sm btn-snow mt-3"
                 disabled={busy || rcDown}
-                onClick={() => onLock({ ...m.draft, capability: task.capability, budget: budget || task.recommendedBudget, picked: true })}
+                onClick={() => onLock({ ...m.draft, capability: task.capability, budget: selectedBudget, picked: true })}
               >
-                Lock {budget || task.recommendedBudget} USDC &amp; Dispatch
+                Lock {selectedBudget} USDC &amp; Dispatch
               </button>
-              <p className="mt-1.5 text-[11px] text-muted-2">Your wallet asks you to approve the USDC, then to lock it. Nothing moves until you confirm.</p>
+              <p className="mt-1.5 text-[11px] text-muted-2">{network === "testnet"
+                ? "Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the USDC. Nothing moves until you confirm."
+                : "Your wallet asks you to approve the USDC, then to lock it. Nothing moves until you confirm."}</p>
             </>
           )}
         </div>
@@ -389,8 +396,9 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     for (let i = thread.length - 1; i >= 0; i--) {
       const m = thread[i]!;
       if (m.role !== "task") continue;
+      if (!chainTasks) return { id: m.taskId, status: 0 };
       const t = chainTasks?.tasks.find((x) => x.id === m.taskId);
-      if (!t) return { id: m.taskId, status: 0 };
+      if (!t) continue;
       if (Number(t.status) <= 2) return { id: m.taskId, status: Number(t.status) };
     }
     return null;
