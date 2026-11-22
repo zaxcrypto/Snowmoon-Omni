@@ -747,9 +747,14 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .addr-copy:hover { color:var(--ink, #e8e8ea); background:rgba(255,255,255,.06); }
 [data-theme="light"] .addr-copy:hover { color:var(--ink, #1a1a1d); background:rgba(0,0,0,.06); }
 
-/* Slim Gemini-style composer once a chat has messages; expands again on focus or typing. */
-:root .composer-wrap .composer-shell, :root .composer-wrap .composer { transition: padding 0.25s ease, border-radius 0.25s ease, background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease; }
-:root .composer-wrap .composer-tray { max-height: 60px; overflow: visible; transition: max-height 0.25s ease, opacity 0.2s ease, padding 0.25s ease; }
+/* Slim Gemini-style composer once a chat has messages; expands again on focus or typing.
+   One shared ease curve and ~0.4s makes the grow/shrink morph feel continuous instead of stepped. */
+:root .composer-wrap .composer-shell, :root .composer-wrap .composer, :root .composer-wrap .composer textarea {
+  transition: padding 0.4s cubic-bezier(0.33, 0, 0.15, 1), border-radius 0.4s cubic-bezier(0.33, 0, 0.15, 1),
+    background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease,
+    height 0.4s cubic-bezier(0.33, 0, 0.15, 1), max-height 0.4s cubic-bezier(0.33, 0, 0.15, 1);
+}
+:root .composer-wrap .composer-tray { max-height: 60px; overflow: visible; transition: max-height 0.4s cubic-bezier(0.33, 0, 0.15, 1), opacity 0.25s ease, padding 0.4s cubic-bezier(0.33, 0, 0.15, 1); }
 :root .composer-wrap.is-compact .composer-shell { padding: 0; border-radius: 999px; }
 :root .composer-wrap.is-compact .composer { display: flex; align-items: center; gap: 6px; padding: 6px 7px 6px 8px; border-radius: 999px; cursor: text; }
 :root .composer-wrap.is-compact .composer textarea { order: 1; flex: 1; min-width: 0; min-height: 24px; height: 24px !important; padding: 0 4px; font-size: 15px; overflow: hidden; white-space: nowrap; }
