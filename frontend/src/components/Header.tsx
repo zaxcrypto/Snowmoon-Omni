@@ -54,6 +54,12 @@ export function Header() {
     if (profile.id === "testnet" && isConnected && circle && !circle.wallet) setSetupOpen(true);
   }, [profile.id, isConnected, circle]);
 
+  useEffect(() => {
+    const openSetup = () => setSetupOpen(true);
+    window.addEventListener("snowmoon:circle-setup", openSetup);
+    return () => window.removeEventListener("snowmoon:circle-setup", openSetup);
+  }, []);
+
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {

@@ -208,6 +208,10 @@ export class EscrowIndexer {
     this.rec(id).execution = execution;
   }
 
+  noteSettlement(id: bigint, tx: Hex) {
+    this.rec(id).settledTx = tx;
+  }
+
   noteSpecialist(id: bigint, tx: Hex, amount: string, model?: string, provider?: string, fallbacks: SpecialistFallback[] = []) {
     const r = this.rec(id);
     r.escalation = {

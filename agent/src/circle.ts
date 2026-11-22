@@ -299,7 +299,7 @@ async function waitCircle(id: string, signal?: AbortSignal, timeoutMs = 300_000)
 }
 
 /** Contract call from the Circle EOA on `chain`; `key` makes it exactly-once. */
-export async function circleExecute(chain: CctpChainId, key: string, contractAddress: Address, abiFunctionSignature: string, abiParameters: (string | number | boolean)[], signal?: AbortSignal, onSubmitted?: (circleId: string) => void, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
+export async function circleExecute(chain: CctpChainId, key: string, contractAddress: Address, abiFunctionSignature: string, abiParameters: (string | number | boolean)[], signal?: AbortSignal, onSubmitted?: (circleId: string) => void | Promise<void>, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
   const w = selectedWallet ?? await ensureCircleWallet();
   const walletId = w.ids[chain];
   if (!walletId) throw new Error(`No Circle wallet on ${CCTP_CHAINS[chain].label}`);
@@ -309,12 +309,12 @@ export async function circleExecute(chain: CctpChainId, key: string, contractAdd
   });
   const id = res.data?.id;
   if (!id) throw new Error("Circle did not return a transaction id");
-  onSubmitted?.(id);
+  await onSubmitted?.(id);
   return waitCircle(id, signal);
 }
 
 /** Exact USDC transfer from the Circle EOA. */
-export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
+export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void | Promise<void>, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
   return circleExecute(chain, `${key}:erc20`, CCTP_CHAINS[chain].usdc, "transfer(address,uint256)", [to, parseUnits(amount, 6).toString()], signal, onSubmitted, selectedWallet);
 }
 

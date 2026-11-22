@@ -551,9 +551,9 @@ export async function postCircleExec(
 export interface CctpTxStep { circleId?: string; tx?: string; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
 export interface CctpCheckpoint {
   taskId: string; stage: "PREFLIGHT_OK" | "ESCROW_LOCKED" | "BURN_VERIFIED" | "ATTESTATION_READY" | "MINT_VERIFIED" | "DELIVERY_VERIFIED";
-  spec: { src: string; dst: string; amount: string; recipient: Address }; wallet: Address;
+  spec: { mode: "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE"; src: string; dst: string; amount: string; recipient: Address }; wallet: Address;
   quote: { feeBps: number; maxFee: string; burnAmount: string; finality: number };
-  approve?: CctpTxStep; burn?: CctpTxStep; mint?: CctpTxStep; delivery?: CctpTxStep;
+  approve?: CctpTxStep; burn?: CctpTxStep; mint?: CctpTxStep; delivery?: CctpTxStep; settle?: CctpTxStep;
   attestation?: { nonce: string; signers: string[]; threshold: number | null; at: string; by: string };
   failover?: { reactiveTx?: string; callbackTx?: string };
   history: { stage: string; at: string; by: string }[];
@@ -565,7 +565,7 @@ export function useCctpCheckpoint(taskId: string, enabled: boolean, live: boolea
   return useQuery({
     queryKey: ["cctp", profile.id, taskId],
     enabled,
-    refetchInterval: enabled && live ? 1_200 : false,
+    refetchInterval: (q) => enabled && live && !q.state.data?.settle?.verified ? 1_200 : false,
     retry: false,
     queryFn: async (): Promise<CctpCheckpoint | null> => {
       const res = await fetch(`${profile.agentUrl}/tasks/${taskId}/cctp`, { cache: "no-store" });

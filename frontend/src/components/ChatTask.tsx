@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { usePublicClient, useAccount, useSignMessage } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
-import { capabilityById, isCctpSpec } from "@/lib/capabilities";
+import { capabilityById, parseTransferSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
 import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
@@ -51,6 +51,7 @@ function useChatTask(id: bigint) {
 
 const LIVE: Record<string, string> = {
   work: "Agent is working",
+  transfer: "Sending USDC",
   burn: "Burning USDC on the source chain",
   attest: "Waiting for Circle's attestation",
   mint: "Minting on the destination chain",
@@ -62,8 +63,8 @@ const LIVE: Record<string, string> = {
   review: "Waiting for your review",
 };
 
-export function ChatTask({ taskId, lockHash, capability, budget, isLast, onOpenTerminal }: {
-  taskId: bigint; lockHash: string; capability: string; budget: string; isLast: boolean; onOpenTerminal: (id: bigint) => void;
+export function ChatTask({ taskId, lockHash, capability, budget, isLast, onOpenTerminal, onNewTask }: {
+  taskId: bigint; lockHash: string; capability: string; budget: string; isLast: boolean; onOpenTerminal: (id: bigint) => void; onNewTask: () => void;
 }) {
   const { profile } = useNetwork();
   const { data: task } = useChatTask(taskId);
@@ -75,10 +76,10 @@ export function ChatTask({ taskId, lockHash, capability, budget, isLast, onOpenT
       </div>
     );
   }
-  return <Journey task={task} lockHash={lockHash} capability={capability} isLast={isLast} onOpenTerminal={onOpenTerminal} />;
+  return <Journey task={task} lockHash={lockHash} capability={capability} isLast={isLast} onOpenTerminal={onOpenTerminal} onNewTask={onNewTask} />;
 }
 
-function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task: Task; lockHash: string; capability: string; isLast: boolean; onOpenTerminal: (id: bigint) => void }) {
+function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask }: { task: Task; lockHash: string; capability: string; isLast: boolean; onOpenTerminal: (id: bigint) => void; onNewTask: () => void }) {
   const { profile } = useNetwork();
   const { address } = useAccount();
   const { signMessageAsync } = useSignMessage();
@@ -126,19 +127,27 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const acts = useTaskActivity(task.id);
   const live = s <= 3 && !dispute;
   const state = useTaskState(task.id.toString(), s <= 2);
-  const isCctp = isCctpSpec(task.targetCodeOrSpec);
-  const { data: cp } = useCctpCheckpoint(task.id.toString(), isCctp, s <= 2);
+  const transferSpec = parseTransferSpec(task.targetCodeOrSpec);
+  const isCctp = !!transferSpec;
+  const { data: cp } = useCctpCheckpoint(task.id.toString(), isCctp, s <= 4);
+  const SRC = cp?.explorers.src ?? B, DST = cp?.explorers.dst ?? B;
+  const lbl = (id?: string) => ({ "base-sepolia": "Base Sepolia", "unichain-sepolia": "Unichain Sepolia" } as Record<string, string>)[id ?? ""] ?? id ?? "";
+  const settlingWatchdog = isCctp && s === 3 && !cp?.settle?.verified && !proof?.settledTx;
   useEffect(() => {
     if (!live) return;
     const t = setInterval(() => setTick(Date.now()), 1_000);
     return () => clearInterval(t);
   }, [live]);
   const steps: Step[] = [
-    { key: "lock", title: `${formatUsdc(task.budget)} USDC locked in escrow`, detail: "Your money sits in the SnowMoonEscrow contract. Nobody can touch it until you accept or it is refunded.", state: "done", tx: [{ hash: proof?.createdTx ?? lockHash, base: B }] },
+    { key: "lock", title: isCctp ? "0.01 USDC watchdog fee locked in escrow" : `${formatUsdc(task.budget)} USDC locked in escrow`, detail: isCctp ? "Reactive watches this transfer task for heartbeats, Stop and failover; the watchdog fee is auto-settled after delivery." : "Your money sits in the SnowMoonEscrow contract. Nobody can touch it until you accept or it is refunded.", state: "done", tx: [{ hash: proof?.createdTx ?? lockHash, base: B }] },
     {
       key: "work",
-      title: failover ? "Backup agent took over" : delivered || refunded ? "AI agent finished the work" : beats ? "AI agent is working on it" : "Waking up the AI agent",
-      detail: failover
+      title: isCctp
+        ? failover ? "Backup agent took over the transfer" : delivered ? "Transfer delivery verified" : beats ? "Agent is executing the transfer" : "Waking up the agent"
+        : failover ? "Backup agent took over" : delivered || refunded ? "AI agent finished the work" : beats ? "AI agent is working on it" : "Waking up the AI agent",
+      detail: isCctp
+        ? failover ? "Reactive switched execution to the backup agent automatically." : "The agent executes from the Circle Agent Wallet while Reactive monitors the task."
+        : failover
         ? "The primary agent went silent, so Reactive switched the job to the backup agent automatically."
         : beats
           ? `${beats} on-chain heartbeat${beats === 1 ? "" : "s"}${delivered || refunded ? " proved the agent stayed alive." : " so far: proof the agent is alive."}`
@@ -156,9 +165,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     },
   ];
   if (isCctp) {
-    const sp = cp?.spec;
-    const SRC = cp?.explorers.src ?? B, DST = cp?.explorers.dst ?? B;
-    const lbl = (id?: string) => ({ "base-sepolia": "Base Sepolia", "unichain-sepolia": "Unichain Sepolia" } as Record<string, string>)[id ?? ""] ?? id ?? "";
+    const sp = cp?.spec ?? transferSpec;
     const by = (x?: { by?: string }) => (x?.by ? ` · by ${x.by.split(" ")[0]} agent` : "");
     const burnOk = !!cp?.burn?.verified, attOk = !!cp?.attestation, mintOk = !!cp?.mint?.verified, delOk = !!cp?.delivery?.verified;
     const work = steps.findIndex((x) => x.key === "work");
@@ -216,10 +223,29 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
             : mintOk ? [{ text: `Sending exactly ${sp?.amount} USDC to ${sp?.recipient}` }] : []),
         ] },
     ];
-    steps.splice(work + 1, 0, ...cctpSteps);
+    if (transferSpec?.mode === "DIRECT_TRANSFER") {
+      const directSteps: Step[] = [
+        { key: "lock", badge: "base", title: "Preflight verified · 0.01 USDC watchdog fee escrowed", detail: "Reactive watches the task until delivery is verified; the watchdog fee is then settled automatically.", state: "done", tx: [{ hash: proof?.createdTx ?? lockHash, base: B }] },
+        { key: "transfer", badge: chainBadge(sp?.src), title: delOk ? `Transferred ${sp?.amount} USDC on ${srcName}` : `Sending ${sp?.amount ?? transferSpec.amount} USDC on ${srcName}`, state: delOk ? "done" : cp?.delivery?.tx ? "active" : cp ? "active" : "todo",
+          tree: cp?.delivery?.tx ? [{ text: "Delivery transaction submitted by the Circle EOA", hash: cp.delivery.tx, base: SRC }] : [] },
+        ...(halted ? [{ key: "rfail", badge: "reactive" as const, state: (fo ? "done" : "active") as StepState,
+          title: fo ? `Reactive failover verified · Backup Agent took over` : `Reactive monitoring after Stop`,
+          tree: [
+            ...(fo?.reactiveTx ? [{ text: "Reactive transaction:", hash: fo.reactiveTx, base: R }] : []),
+            ...(fo?.callbackTx ? [{ text: "Reactive Callback Tx:", hash: fo.callbackTx, base: B }] : [{ text: "Reactive is watching for the missed heartbeat." }]),
+          ] }] : []),
+        { key: "deliver", badge: chainBadge(sp?.src), title: delOk ? "Delivery verified on-chain" : "Delivery verification", detail: delOk ? `Exact ${sp?.amount} USDC Transfer to ${sp?.recipient} verified on the official RPC.` : "The exact USDC Transfer log must be verified before the task can complete.", state: delOk ? "done" : "todo",
+          tx: delOk && cp?.delivery?.tx ? [{ hash: cp.delivery.tx, base: SRC, label: "delivery" }] : undefined },
+      ];
+      steps.splice(0, steps.length, ...directSteps);
+    } else {
+      steps.splice(work + 1, 0, ...cctpSteps);
+    }
     const w = steps[work]!;
-    if (!failover) w.title = delivered || refunded ? "Agent finished the bridge" : beats ? "Agent is running the bridge" : "Waking up the agent";
-    if (cp || delivered) w.state = "done";
+    if (transferSpec?.mode !== "DIRECT_TRANSFER") {
+      if (!failover) w.title = delivered || refunded ? "Agent finished the bridge" : beats ? "Agent is running the bridge" : "Waking up the agent";
+      if (cp || delivered) w.state = "done";
+    }
   }
   if (esc?.requestTx) {
     steps.push({
@@ -241,42 +267,47 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       ],
     });
   }
-  if (refunded) {
-    steps.push({ key: "refund", title: "Refunded to you", detail: "The deadline passed without a delivery, so the escrow returned your USDC automatically.", state: "done", tx: [{ hash: proof?.settledTx ?? refundLoop?.callbackTx, base: B }] });
-  } else {
-    steps.push({
-      key: "deliver",
-      title: isCctp ? (delivered ? "Proof report fingerprinted on-chain" : "Proof report on its way") : delivered ? "Report delivered and fingerprinted on-chain" : "Report on its way",
-      detail: delivered
-        ? "The report's SHA-256 fingerprint is stored on-chain, so nobody can swap it later."
-        : "When the agent finishes, its report fingerprint is written on-chain.",
-      state: delivered ? "done" : "todo",
-      tx: delivered ? [{ hash: proof?.submittedTx, base: B }] : undefined,
-    });
-    steps.push({
-      key: "review",
-      title: settled ? (s === 5 ? "Auto-released after the review window" : "You accepted the work") : dispute ? "You rejected this delivery" : "Your review",
-      detail: settled
-        ? esc?.repaid && esc.agentNet
-          ? `Paid in one transaction: FloatPool repaid ${usdc(esc.repaid)} USDC first, agent got ${usdc(esc.agentNet)} USDC.`
-          : esc?.advanceTx && !esc.declined
-            ? "Paid in one transaction: FloatPool is repaid first, then the agent. Loading the split…"
-            : `The agent received ${formatUsdc(task.budget)} USDC.`
-        : dispute
-          ? `Reason: ${dispute.reason || "none"}. ${refundInfo?.state === "paid" ? "Refund sent." : "Refund pending until the escrow releases."}`
-          : s === 3
-            ? `Check the preview, then accept to pay and unlock the full report, or reject for a refund. Auto-releases in ${reviewLeft > 0 ? formatDuration(reviewLeft) : "now"}.`
-            : "You will see a preview here before paying anything.",
-      state: settled ? "done" : dispute ? "fail" : s === 3 ? "active" : "todo",
-      tx: settled ? [{ hash: proof?.settledTx ?? autoLoop?.callbackTx, base: B }] : refundInfo?.tx ? [{ hash: refundInfo.tx, base: B, label: "refund" }] : undefined,
-    });
+  if (!isCctp) {
+    if (refunded) {
+      steps.push({ key: "refund", title: "Refunded to you", detail: "The deadline passed without a delivery, so the escrow returned your USDC automatically.", state: "done", tx: [{ hash: proof?.settledTx ?? refundLoop?.callbackTx, base: B }] });
+    } else {
+      steps.push({
+        key: "deliver",
+        title: delivered ? "Report delivered and fingerprinted on-chain" : "Report on its way",
+        detail: delivered
+          ? "The report's SHA-256 fingerprint is stored on-chain, so nobody can swap it later."
+          : "When the agent finishes, its report fingerprint is written on-chain.",
+        state: delivered ? "done" : "todo",
+        tx: delivered ? [{ hash: proof?.submittedTx, base: B }] : undefined,
+      });
+      steps.push({
+        key: "review",
+        title: settled ? (s === 5 ? "Auto-released after the review window" : "You accepted the work") : dispute ? "You rejected this delivery" : "Your review",
+        detail: settled
+          ? esc?.repaid && esc.agentNet
+            ? `Paid in one transaction: FloatPool repaid ${usdc(esc.repaid)} USDC first, agent got ${usdc(esc.agentNet)} USDC.`
+            : esc?.advanceTx && !esc.declined
+              ? "Paid in one transaction: FloatPool is repaid first, then the agent. Loading the split…"
+              : `The agent received ${formatUsdc(task.budget)} USDC.`
+          : dispute
+            ? `Reason: ${dispute.reason || "none"}. ${refundInfo?.state === "paid" ? "Refund sent." : "Refund pending until the escrow releases."}`
+            : s === 3
+              ? `Check the preview, then accept to pay and unlock the full report, or reject for a refund. Auto-releases in ${reviewLeft > 0 ? formatDuration(reviewLeft) : "now"}.`
+              : "You will see a preview here before paying anything.",
+        state: settled ? "done" : dispute ? "fail" : s === 3 ? "active" : "todo",
+        tx: settled ? [{ hash: proof?.settledTx ?? autoLoop?.callbackTx, base: B }] : refundInfo?.tx ? [{ hash: refundInfo.tx, base: B, label: "refund" }] : undefined,
+      });
+    }
   }
 
   const cur = steps.filter((x) => x.state === "active" && x.key !== "watch").at(-1)?.key ?? steps.find((x) => x.state === "active")?.key;
   const has = new Set(steps.map((x) => x.key));
   const subs: Partial<Record<string, ActivityItem[]>> = {};
   for (const [k, list] of Object.entries(acts) as [StepKey, ActivityItem[]][]) {
-    const target = has.has(k) ? k : k === "deliver" || k === "review" ? (has.has("refund") ? "refund" : "work") : "work";
+    const target = has.has(k) ? k
+      : k === "watch" && has.has("rfail") ? "rfail"
+        : k === "deliver" ? has.has("mint") ? "mint" : has.has("refund") ? "refund" : has.has("transfer") ? "transfer" : "work"
+          : has.has("transfer") ? "transfer" : "work";
     subs[target] = [...(subs[target] ?? []), ...list].sort((a, b) => a.ts - b.ts);
   }
   const visible = steps.filter((x) => x.state !== "todo");
@@ -291,7 +322,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const job = state.data?.job;
   const stalled = s <= 2 && execLeft > 0 && quietFor > 60 && !state.data?.actionRequired && !state.data?.cancelled
     && (state.isError || (!!state.data && (!job || ["halted", "failed", "lost"].includes(job.phase))));
-  const footLabel = refunded ? "Refunded" : settled ? "Done" : dispute ? "Rejected" : stalled ? "Stopped" : cur ? `${LIVE[cur] ?? "Working"}…` : "Working…";
+  const footLabel = isCctp && settlingWatchdog ? "Settling watchdog fee…" : refunded ? "Refunded" : settled ? "Done" : dispute ? "Rejected" : stalled ? "Stopped" : cur ? `${LIVE[cur] ?? "Working"}…` : "Working…";
   const contentKey = `${visible.length}:${allItems.length}:${s}:${!!pv}`;
   useEffect(() => {
     const el = scroller.current;
@@ -329,7 +360,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     };
   }, [isLast]);
   const stage = steps.filter((x) => x.state === "done").length + "/" + steps.length;
-  const headline = refunded ? "Refunded" : settled ? "Complete" : dispute ? "Rejected" : s === 3 ? "Ready for your review" : "In progress";
+  const headline = isCctp ? settled ? "Completed On-Chain" : settlingWatchdog ? "Settling watchdog fee…" : refunded ? "Refunded" : s === 3 ? "Delivery verified" : "In progress"
+    : refunded ? "Refunded" : settled ? "Complete" : dispute ? "Rejected" : s === 3 ? "Ready for your review" : "In progress";
+  const settlementTx = cp?.settle?.verified ? cp.settle.tx : proof?.settledTx;
 
   async function reject() {
     const text = reason.trim().slice(0, 500);
@@ -396,7 +429,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-[13.5px] font-semibold text-ink">Task #{task.id.toString()} · {headline}</span>
-          <span className="jr-cap">{isCctp ? "Cross-chain USDC" : capabilityById(capability).label}</span>
+          <span className="jr-cap">{isCctp ? transferSpec?.mode === "DIRECT_TRANSFER" ? "Direct USDC transfer" : "Cross-chain USDC bridge" : capabilityById(capability).label}</span>
           <span className="mono text-[11px] text-muted-2">{stage}</span>
         </div>
         <button className="btn btn-sm" onClick={() => onOpenTerminal(task.id)}><Icon name="terminal" size={14} /> Live terminal</button>
@@ -481,7 +514,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         <div className="jr-note">Reactive MCP trace · <b>{mcp.verdict}</b> · {mcp.label ?? mcp.tool}</div>
       )}
 
-      {delivered && pv && !refunded && (
+      {!isCctp && delivered && pv && !refunded && (
         <div className="jr-review">
           <div className="flex flex-wrap items-center gap-2">
             {(["critical", "high", "medium", "low"] as const).map((k) => (
@@ -494,7 +527,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         </div>
       )}
 
-      {(delivered || refunded) && <div className="mt-3 flex flex-wrap items-center gap-2">
+      {!isCctp && (delivered || refunded) && <div className="mt-3 flex flex-wrap items-center gap-2">
         {s === 3 && !dispute && (
           <>
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => setSheet("preview")}>Preview</button>
@@ -512,10 +545,34 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         )}
         <button className="btn btn-sm" onClick={() => setSheet("trace")}>Proof</button>
       </div>}
-      {s === 3 && !isClient && !dispute && <p className="mt-2 text-[11px] text-muted-2">Connect the wallet that locked this task to accept or reject.</p>}
-      {tx.pending && <p className="mt-2 text-xs text-muted">Confirm in your wallet. Settling pays the FloatPool back first, then the agent…</p>}
+      {!isCctp && s === 3 && !isClient && !dispute && <p className="mt-2 text-[11px] text-muted-2">Connect the wallet that locked this task to accept or reject.</p>}
+      {!isCctp && tx.pending && <p className="mt-2 text-xs text-muted">Confirm in your wallet. Settling pays the FloatPool back first, then the agent…</p>}
 
-      {rejecting && (
+      {isCctp && s === 3 && settlingWatchdog && <div className="jr-note mt-3">Settling watchdog fee…</div>}
+      {isCctp && settled && (
+        <section className="jr-review mt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <b>On-Chain Execution Receipt</b>
+            <span className="pill pill-on">Completed On-Chain</span>
+            {cp?.failover?.callbackTx || failover?.callbackTx ? <span className="pill pill-on">Reactive Failover Verified</span> : null}
+          </div>
+          <div className="mt-2 text-[13px]"><b>{transferSpec?.amount} USDC</b> · {transferSpec ? `${lbl(transferSpec.src)}${transferSpec.mode === "DIRECT_TRANSFER" ? " · direct transfer" : ` → ${lbl(transferSpec.dst)} · CCTP V2`}` : ""}</div>
+          <div className="mt-1 break-all text-[12px]">Recipient: <span className="mono">{transferSpec?.recipient}</span></div>
+          <div className="mt-3 grid gap-1.5 text-[12px]">
+            {transferSpec?.mode === "CROSS_CHAIN_BRIDGE" && cp?.burn?.verified && cp.burn.tx && <div>Burn Tx · <TxLink hash={cp.burn.tx} base={SRC} /></div>}
+            {(cp?.failover?.callbackTx || failover?.callbackTx) && <div>Reactive Callback Tx · <TxLink hash={(cp?.failover?.callbackTx ?? failover?.callbackTx)!} base={B} /></div>}
+            {transferSpec?.mode === "CROSS_CHAIN_BRIDGE" && cp?.mint?.verified && cp.mint.tx && <div>Mint Tx · <TxLink hash={cp.mint.tx} base={DST} /></div>}
+            {cp?.delivery?.verified && cp.delivery.tx && <div>Delivery Tx · <TxLink hash={cp.delivery.tx} base={transferSpec?.mode === "DIRECT_TRANSFER" ? SRC : DST} /></div>}
+            {settlementTx && <div>Watchdog fee settle Tx · <TxLink hash={settlementTx} base={B} /></div>}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button className="btn btn-sm" onClick={() => setSheet("trace")}>Proof</button>
+            <button className="btn btn-sm btn-snow" onClick={onNewTask}>New Task</button>
+          </div>
+        </section>
+      )}
+
+      {!isCctp && rejecting && (
         <div className="jr-reject">
           <div className="flex flex-wrap gap-1.5">
             {REASONS.map((r) => (
@@ -530,7 +587,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
           </div>
         </div>
       )}
-      {(err || tx.error) && <p className="mt-2 text-xs text-neg">{err || tx.error}</p>}
+      {(err || (!isCctp && tx.error)) && <p className="mt-2 text-xs text-neg">{err || tx.error}</p>}
       {sheet && <TaskSheet task={task} initial={sheet} onClose={() => setSheet(null)} />}
     </div>
   );

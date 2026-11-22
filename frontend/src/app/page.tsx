@@ -83,7 +83,7 @@ export default function Page() {
         <Header />
         <main className="min-w-0">
           <div className={view === "new" ? "" : "hidden"}>
-            {chatId && <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} />}
+            {chatId && <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} onNewTask={() => setChatId(newChatId())} />}
           </div>
           {view !== "new" && (
             <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">

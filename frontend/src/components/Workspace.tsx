@@ -31,16 +31,19 @@ import { loadChat, saveChat } from "@/lib/chats";
 
 type Mode = "chat";
 
-type CctpFields = { src?: string; dst?: string; amount?: string; recipient?: string };
+type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
+type CctpFields = { mode?: TransferMode; src?: string; dst?: string; amount?: string; recipient?: string };
 interface PreflightCheck { id: string; label: string; status: "pass" | "fail" | "warn" | "skip"; detail: string }
 interface CrossChainPreflight {
   ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; checks: PreflightCheck[];
-  spec: { src: string; dst: string; amount: string; recipient: string } | null; specText: string | null;
-  quote: { feeBps: number; maxFee: string; burnAmount: string } | null; wallet: string | null; checkedAt: string;
+  spec: { mode: TransferMode; src: string; dst: string; amount: string; recipient: string } | null; specText: string | null;
+  quote: { feeBps: number; maxFee: string; burnAmount: string } | null; wallet: string | null;
+  needsWalletSetup: boolean; faucetUrl: string; checkedAt: string;
 }
 
 interface ChatResponse {
-  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE" | "CROSS_CHAIN";
+  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE" | "CROSS_CHAIN" | TransferMode;
+  transfer?: CrossChainPreflight;
   crossChain?: CrossChainPreflight;
   reply: string;
   task?: { scope: string; capability: CapabilityId; recommendedBudget: string; plan: string[] };
@@ -177,25 +180,34 @@ const chainLabel = (id?: string) => CCTP_CHAINS.find((c) => c.id === id)?.label 
 const MARK: Record<PreflightCheck["status"], string> = { pass: "✓", fail: "✕", warn: "!", skip: "–" };
 
 /** Pre-Flight Rules Board: every rule is checked by the agent against official RPCs and Circle before anything is locked or moved. */
-function CrossChainCard({ m, busy, lockedTask, network, onRecheck, onLock }: {
+function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
   m: Extract<Msg, { role: "assistant" }>;
   busy: boolean;
   lockedTask?: bigint;
-  network: string;
   onRecheck: (fields: CctpFields) => void;
   onLock: (fee: string, fields: CctpFields) => void;
 }) {
-  const pf = m.data.crossChain!;
+  const pf = m.data.transfer ?? m.data.crossChain!;
+  const mode = pf.spec?.mode ?? pf.fields.mode ?? (pf.fields.src && pf.fields.src === pf.fields.dst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE");
   const rc = useReactiveMcp().data?.current;
+  const { address, isConnected } = useAccount();
+  const { openConnectModal } = useConnectModal();
+  const { data: circle } = useCircleUserWallet();
   const rcDown = reactiveOffline(rc);
   const [src, setSrc] = useState(pf.fields.src ?? "");
   const [dst, setDst] = useState(pf.fields.dst ?? "");
   const [amount, setAmount] = useState(pf.fields.amount ?? "");
   const [recipient, setRecipient] = useState(pf.fields.recipient ?? "");
-  const [fee, setFee] = useState("1");
-  const fieldIssue = pf.missing.length > 0 || pf.ambiguous.length > 0 || pf.checks.some((c) => c.status === "fail" && ["fields", "chains", "amount", "recipient", "bytecode"].includes(c.id));
-  const fields = { src: src || undefined, dst: dst || undefined, amount: amount.trim() || undefined, recipient: recipient.trim() || undefined };
+  const fieldIssue = pf.missing.length > 0 || pf.ambiguous.length > 0 || pf.checks.some((c) => c.status === "fail" && ["fields", "recipient"].includes(c.id));
+  const fields: CctpFields = {
+    mode, src: src || undefined, dst: mode === "DIRECT_TRANSFER" ? src || undefined : dst || undefined,
+    amount: amount.trim() || undefined, recipient: recipient.trim() || undefined,
+  };
   const status = pf.ok ? "Ready" : fieldIssue ? "Action required" : "Blocked";
+  const involved = mode === "DIRECT_TRANSFER" ? [pf.spec?.src ?? src] : [pf.spec?.src ?? src, pf.spec?.dst ?? dst];
+  const faucetUrl = pf.faucetUrl || "https://faucet.circle.com";
+  const gasFailure = pf.checks.find((c) => c.id === "gas" && c.status === "fail");
+  const contractWarning = pf.checks.some((c) => c.id === "recipient" && c.status === "warn");
   return (
     <div className="mt-3 border-t border-line pt-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -213,34 +225,50 @@ function CrossChainCard({ m, busy, lockedTask, network, onRecheck, onLock }: {
       </ul>
       {lockedTask === undefined && fieldIssue && (
         <div className="mt-3">
-          <div className="text-[11px] text-muted-2">From</div>
-          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${src === c.id ? "pill-on" : ""}`} onClick={() => setSrc(c.id)}>{c.label}</button>)}</div>
-          <div className="mt-2 text-[11px] text-muted-2">To</div>
-          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${dst === c.id ? "pill-on" : ""}`} onClick={() => setDst(c.id)}>{c.label}</button>)}</div>
+          <div className="text-[11px] text-muted-2">{mode === "DIRECT_TRANSFER" ? "Network" : "From"}</div>
+          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${src === c.id ? "pill-on" : ""}`} onClick={() => { setSrc(c.id); if (mode === "DIRECT_TRANSFER") setDst(c.id); }}>{c.label}</button>)}</div>
+          {mode === "CROSS_CHAIN_BRIDGE" && <>
+            <div className="mt-2 text-[11px] text-muted-2">To</div>
+            <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${dst === c.id ? "pill-on" : ""}`} onClick={() => setDst(c.id)}>{c.label}</button>)}</div>
+          </>}
           <div className="mt-2 grid gap-2 sm:grid-cols-[120px_1fr]">
             <label className="text-[11px] text-muted-2">Amount (USDC)<input className="field mt-1 !w-full !text-xs" inputMode="decimal" placeholder="10" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
             <label className="text-[11px] text-muted-2">Recipient (full 0x address)<input className="field mono mt-1 !w-full !text-xs" placeholder="0x…" value={recipient} onChange={(e) => setRecipient(e.target.value)} /></label>
           </div>
-          <button className="btn btn-sm mt-3" disabled={busy || !src || !dst || !amount.trim() || !recipient.trim()} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
+          <button className="btn btn-sm mt-3" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount.trim() || !recipient.trim()} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
         </div>
       )}
+      {gasFailure && pf.wallet && <button className="btn btn-sm mt-2" onClick={() => void navigator.clipboard?.writeText(pf.wallet!)}>Copy Circle deposit address</button>}
       {lockedTask !== undefined ? (
         <div className="mt-3 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
       ) : pf.ok && pf.spec ? (
         <div className="mt-3">
-          <div className="text-[12px] text-muted">
-            Route: {pf.spec.amount} USDC · {chainLabel(pf.spec.src)} → {chainLabel(pf.spec.dst)} → <span className="mono">{pf.spec.recipient.slice(0, 6)}…{pf.spec.recipient.slice(-4)}</span>
-            {pf.quote && <> · CCTP fee ≤ {pf.quote.maxFee} USDC, paid by the agent wallet</>}
-          </div>
-          <div className="mt-2 text-[11px] text-muted-2">Agent fee, held in escrow until you accept</div>
-          <div className="mt-1 flex flex-wrap gap-1.5">{["1", "2", "5"].map((f) => <button key={f} type="button" className={`pill ${fee === f ? "pill-on" : ""}`} onClick={() => setFee(f)}>{f} USDC</button>)}</div>
-          {rcDown && <div className="jr-warn mt-3"><b>Locking is paused: the Reactive watchdog is offline.</b> It could not fail the bridge over to the backup agent. Nothing was sent.</div>}
-          <button className="btn btn-sm btn-snow mt-3" disabled={busy || rcDown} onClick={() => onLock(fee, pf.fields)}>Lock {fee} USDC &amp; Start Bridge</button>
-          <p className="mt-1.5 text-[11px] text-muted-2">{network === "testnet"
-            ? "Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the USDC fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops."
-            : "Your wallet only approves and locks the fee. The agent re-runs this pre-flight, then its Circle wallet signs the burn, mint and payout, no more pop-ups. Reactive fails it over to the backup agent if the primary stops."}</p>
+          <section className="rounded-xl border border-pos/30 bg-pos/5 p-3">
+            <div className="text-[13px] font-semibold text-pos">Pre-Flight Verified</div>
+            <div className="mt-2 text-[12px] text-muted">Circle EOA · <span className="mono break-all text-ink">{pf.wallet}</span></div>
+            <div className="mt-1 text-[12px] text-muted">{involved.map((id) => `${chainLabel(id)} · ${circle?.balances[id as "base-sepolia" | "unichain-sepolia"]?.usdc ?? "—"} USDC · ${circle?.balances[id as "base-sepolia" | "unichain-sepolia"]?.eth ?? "—"} ETH`).join(" · ")}</div>
+            <div className="mt-1 text-[12px] text-muted">Route · {mode === "DIRECT_TRANSFER" ? `${chainLabel(pf.spec.src)} · direct transfer` : `${chainLabel(pf.spec.src)} → ${chainLabel(pf.spec.dst)} · CCTP V2`}</div>
+            <div className="mt-1 text-[12px] text-muted">Amount · {pf.spec.amount} USDC</div>
+            <div className="mt-1 text-[12px] text-muted">Recipient · <span className="mono break-all text-ink">{pf.spec.recipient}</span> · {contractWarning ? <span className="text-amber-600">Contract recipient warning</span> : "EOA verified"}</div>
+            <div className="mt-1 text-[12px] text-muted">Watchdog fee 0.01 USDC · auto-settled after delivery</div>
+          </section>
+          {rcDown && <div className="jr-warn mt-3"><b>Execution is paused: the Reactive watchdog is offline.</b> Nothing was sent.</div>}
+          <button className="btn btn-sm btn-snow mt-3" disabled={busy || rcDown || !isConnected || !address} onClick={() => onLock("0.01", pf.fields)}>Confirm &amp; Execute</button>
+          <p className="mt-1.5 text-[11px] text-muted-2">Sign one message with your connected wallet. Your Circle Agent Wallet approves and locks the 0.01 USDC watchdog fee, then executes the transfer. Reactive fails over if the primary stops.</p>
         </div>
-      ) : null}
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {pf.needsWalletSetup && <button className="btn btn-sm" onClick={() => {
+            if (!isConnected) openConnectModal?.();
+            else window.dispatchEvent(new Event("snowmoon:circle-setup"));
+          }}>Set up Circle Agent Wallet</button>}
+          {!isConnected && pf.checks.some((c) => c.id === "wallet" && c.status === "fail") && <button className="btn btn-sm" onClick={() => openConnectModal?.()}>Connect external wallet</button>}
+          {pf.checks.some((c) => c.id === "src-usdc" && c.status === "fail") && <a className="btn btn-sm" href={faucetUrl} target="_blank" rel="noreferrer">Claim USDC Faucet</a>}
+          {lockedTask === undefined && !fieldIssue && !pf.needsWalletSetup && (
+            <button className="btn btn-sm" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount || !recipient} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -263,8 +291,8 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
-      {m.data.intent === "CROSS_CHAIN" && m.data.crossChain && (
-        <CrossChainCard m={m} busy={busy} lockedTask={lockedTask ? lockedTask.taskId : undefined} network={network} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
+      {["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE", "CROSS_CHAIN"].includes(m.data.intent) && (m.data.transfer || m.data.crossChain) && (
+        <TransferCard m={m} busy={busy} lockedTask={lockedTask ? lockedTask.taskId : undefined} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
       )}
       {m.data.intent === "INCOMPLETE" && (
         <IntakeCard m={m} network={network} busy={busy} onContinue={(params) => onIntake(m.draft, params)} />
@@ -306,7 +334,7 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   );
 }
 
-export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { chatId: string; onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void }) {
+export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNewTask }: { chatId: string; onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void; onNewTask: () => void }) {
   const { address, isConnected } = useAccount();
   const { signMessageAsync } = useSignMessage();
   const { profile } = useNetwork();
@@ -500,7 +528,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
         method: "POST",
         signal: ac.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(requestBudget ? { budget: requestBudget } : {}) }),
+        body: JSON.stringify({ capability: d.capability, message, history, ...(address ? { owner: address } : {}), ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(requestBudget ? { budget: requestBudget } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `agent responded ${res.status}`);
@@ -787,7 +815,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             ) : m.role === "assistant" ? (
               <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f)} />
             ) : m.role === "task" ? (
-              <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} />
+              <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} onNewTask={onNewTask} />
             ) : (
               <div key={m.id} className="ai-card !border-[color:var(--neg-border)] text-[13px] text-neg">{m.text}</div>
             ),

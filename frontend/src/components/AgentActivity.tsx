@@ -18,7 +18,7 @@ const MAX_KEEP = 80;
 const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][] = [
   [/locked on .*?\(([\d.]+) USDC.*assigned to (Primary|Backup) Agent (\S+)/, (m) => ["chain", `Job assigned to the ${m[2]} Agent`, `${m[3]} · ${m[1]} USDC in escrow`]],
   [/executing NEAR AI job on/, () => null],
-  [/executing cross-chain USDC job #\d+: (.*)/, (m) => ["agent", "Started the cross-chain USDC job", m[1]]],
+  [/executing (direct USDC transfer|cross-chain USDC bridge|cross-chain USDC job) #\d+: (.*)/, (m) => ["agent", m[1] === "direct USDC transfer" ? "Started the direct USDC transfer" : "Started the cross-chain USDC bridge", m[2]]],
   [/Pre-flight passed: (.*)/, (m) => ["check", "Pre-flight passed", m[1]!.slice(0, 120)]],
   [/Pre-flight re-check/, () => ["check", "Re-checking balances, gas and recipient", "official RPCs + Circle API"]],
   [/Approve confirmed on (.*?) \(tx/, (m) => ["chain", `USDC approved for CCTP on ${m[1]}`]],
@@ -35,8 +35,8 @@ const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][]
   [/Iris V2 API (.*?) \((\d+)x\)/, (m) => ["warn", "Circle Iris API slow, backing off", `${m[1]} · ${m[2]} tries · heartbeats alive`]],
   [/Backup Agent finished the stopped task/, () => ["agent", "Primary Agent restarted for the next task", "its strike stays on-chain"]],
   [/SIMULATED MID-BRIDGE CRASH/, () => ["warn", "Primary Agent crashed after the burn (simulation)", "funds safe in CCTP · waiting for Reactive"]],
-  [/Reactive failover -> (.*?) takes over the bridge/, (m) => ["reactive", "Reactive failed over the bridge", `${m[1]} takes over`]],
-  [/CCTP checkpoint loaded: (\S+)/, (m) => ["agent", "Resumed from the saved checkpoint", m[1]]],
+  [/Reactive failover -> (.*?) takes over the (?:transfer|bridge)/, (m) => ["reactive", "Reactive failed over the USDC execution", `${m[1]} takes over`]],
+  [/(?:Execution|CCTP) checkpoint loaded: (\S+)/, (m) => ["agent", "Resumed from the saved checkpoint", m[1]]],
   [/Waiting for Circle Iris V2 attestation/, () => ["agent", "Waiting for Circle's attestation", "Iris V2"]],
   [/Iris V2 attestation verified: .*?, (\d+\/\S+) signatures/, (m) => ["check", "Circle attestation verified", `${m[1]} attester signatures`]],
   [/Mint Tx on (.*?): /, (m) => ["chain", `Mint Tx submitted on ${m[1]}`]],
@@ -136,11 +136,14 @@ const ago = (ts: number, now: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 };
 
-export type StepKey = "lock" | "work" | "watch" | "esc" | "deliver" | "review";
+export type StepKey = "lock" | "work" | "watch" | "transfer" | "esc" | "deliver" | "review";
 
 function stepOf(it: Item): StepKey {
   const l = it.label;
-  if (/^Job assigned/.test(l)) return "lock";
+  if (/^(Job assigned|Pre-flight passed|Escrow lock verified)/.test(l)) return "lock";
+  if (/^(Sending [\d.]+ USDC to|Delivery Tx submitted|Started the direct USDC transfer|Resumed from the saved checkpoint)/.test(l)) return "transfer";
+  if (/^Re-checking balances/.test(l)) return "lock";
+  if (/^Delivery verified/.test(l)) return "deliver";
   if (/^(Report fingerprinted|Report delivered)/.test(l)) return "deliver";
   if (/^(Paid out|Work accepted|You rejected|Refund sent|Reactive auto-released)/.test(l)) return "review";
   if (/^(Checked the Reactive watchdog|Review window ended)|reassigned|takes over|failed audit|lost audit|standing down/.test(l)) return "watch";
@@ -153,7 +156,7 @@ export function useTaskActivity(taskId: bigint): Record<StepKey, Item[]> {
   const raw = useTaskLines(taskId);
   const { profile } = useNetwork();
   return useMemo(() => {
-    const out: Record<StepKey, Item[]> = { lock: [], work: [], watch: [], esc: [], deliver: [], review: [] };
+    const out: Record<StepKey, Item[]> = { lock: [], work: [], watch: [], transfer: [], esc: [], deliver: [], review: [] };
     for (const l of raw) {
       const it = humanize(l, taskId.toString(), { primary: profile.primaryAgent, backup: profile.backupAgent });
       if (!it) continue;

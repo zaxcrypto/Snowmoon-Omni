@@ -29,12 +29,12 @@ import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
 import {
-  CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet,
-  getUserCircleWallet, rpcClient, verifyOnRpc, walletOverview,
+  CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet, findCircleWalletByAddress,
+  getUserCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, walletOverview, withBackoff,
 } from "./circle.js";
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
-  parseCctpSpec, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
+  parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
 } from "./cctp.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 
@@ -72,6 +72,8 @@ const router = new NearAiRouter(loadRouterConfig(process.env));
 const alive: Record<Role, boolean> = { primary: true, backup: true };
 const jobs = new Map<string, Job>();
 const starting = new Set<string>();
+const settlingTaskIds = new Set<string>();
+let settlementSweepComplete = false;
 const startedAt = Date.now();
 const indexer = new EscrowIndexer(loadIndexerConfig(process.env, chain.escrow, chain.addresses, REPORT_DIR));
 const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"),
@@ -263,7 +265,7 @@ async function startJob(role: Role, task: OnchainTask, key: string) {
   } else {
     log(role, `task #${task.id} accepted (${tier}, heartbeat every ${task.heartbeatInterval}s)`);
     void rcHealth(RNK_NETWORK).then((h) => indexer.push(h.error ? "warn" : "reactive", `#${task.id} ${describeHealth(h)}`));
-    if (cctpSpec) indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing cross-chain USDC job #${task.id}: ${cctpSpec.amount} USDC ${cctpSpec.src} -> ${cctpSpec.dst} -> ${cctpSpec.recipient}`);
+    if (cctpSpec) indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${cctpSpec.mode === "DIRECT_TRANSFER" ? "direct USDC transfer" : "cross-chain USDC bridge"} job #${task.id}: ${cctpSpec.amount} USDC ${cctpSpec.src} -> ${cctpSpec.dst} -> ${cctpSpec.recipient}`);
     else indexer.push("info", `${agentName(role)} ${role === "backup" ? "reassigned -> " : ""}executing ${router.liveMode ? "NEAR AI" : "local"} job on #${task.id} (${tier} · ${router.modelFor(tier)})`);
   }
 
@@ -348,7 +350,7 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     if (role === "backup") {
       const loop = indexer.proof(id).loops.find((l) => l.kind === "failover");
       await noteFailover(id.toString(), { reactiveTx: loop?.reactiveTx, callbackTx: loop?.callbackTx });
-      indexer.push("reactive", `#${id} Reactive failover -> ${agentName("backup")} takes over the bridge${loop?.callbackTx ? ` (Reactive Failover Tx: ${loop.callbackTx})` : ""}`);
+      indexer.push("reactive", `#${id} Reactive failover -> ${agentName("backup")} takes over the ${spec.mode === "DIRECT_TRANSFER" ? "transfer" : "bridge"}${loop?.callbackTx ? ` (Reactive Failover Tx: ${loop.callbackTx})` : ""}`);
       const h = await rcHealth(RNK_NETWORK, true);
       indexer.push(h.error ? "warn" : "reactive", `#${id} Backup checked Reactive MCP get_rc_health before resuming: ${describeHealth(h)}`);
     }
@@ -375,13 +377,14 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     await kvSet(`report:${id}`, result.markdown);
     await kvSet(`pause:${id}`, "");
     const uri = `${PUBLIC_URL}/reports/${id}#sha256=${result.sha256}`;
-    indexer.push("info", `#${id} cross-chain proof report hashed (sha256:${result.sha256.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
+    indexer.push("info", `#${id} ${spec.mode === "DIRECT_TRANSFER" ? "direct transfer" : "cross-chain proof report"} hashed (sha256:${result.sha256.slice(0, 12)}…) -> ${agentName(role)} submitting on-chain...`);
     job.phase = "submitting";
     if (job.timer) clearInterval(job.timer);
     job.timer = null;
     job.submitTx = await chain.submitWork(role, id, uri);
     job.phase = "submitted";
-    log(role, `task #${id} cross-chain delivery submitted ${job.submitTx}`);
+    log(role, `task #${id} ${spec.mode === "DIRECT_TRANSFER" ? "direct transfer" : "cross-chain delivery"} submitted ${job.submitTx}`);
+    await autoSettleTransfer(task, role);
     if (stoppedByUser.delete(id.toString()) && !alive.primary) {
       indexer.push("info", `#${id} Backup Agent finished the stopped task -> Primary Agent process restarted for the next task (its on-chain strike stays recorded)`);
       await revivePrimary();
@@ -404,6 +407,47 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
       ? `${agentName(role)} lost cross-chain job #${id} to failover`
       : `#${id} cross-chain step failed at ${cp?.stage ?? "PREFLIGHT_OK"}: ${msg.slice(0, 200)} — checkpoint kept, nothing is repeated; Resume retries from here, or Reactive hands it to the backup`);
     if (!lost) indexer.mcpTrace(id, `cross-chain failure at ${cp?.stage ?? "PREFLIGHT_OK"}`, () => explainError({ message: msg.slice(0, 600) }));
+  }
+}
+
+async function autoSettleTransfer(task: OnchainTask, role: Role) {
+  if (!CCTP_ENABLED || task.budget !== 10_000n) return;
+  const spec = parseCctpSpec(task.targetCodeOrSpec);
+  if (!spec || (spec.mode !== "DIRECT_TRANSFER" && spec.mode !== "CROSS_CHAIN_BRIDGE")) return;
+  const taskId = task.id.toString();
+  if (settlingTaskIds.has(taskId)) return;
+  settlingTaskIds.add(taskId);
+  try {
+    let cp = await loadCheckpoint(taskId);
+    if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
+    const wallet = await findCircleWalletByAddress(task.client);
+    if (!wallet || wallet.address.toLowerCase() !== cp.wallet.toLowerCase()) return;
+    await withBackoff(async () => {
+      cp = await loadCheckpoint(taskId);
+      if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
+      let txHash: Hex;
+      if (cp.settle?.tx) {
+        txHash = cp.settle.tx;
+      } else {
+        const result = cp.settle?.circleId
+          ? await resumeCircleTx(cp.settle.circleId)
+          : await circleExecute("base-sepolia", `auto-settle:${chain.escrow.toLowerCase()}:${taskId}`,
+            chain.escrow, "approveWork(uint256)", [taskId], undefined,
+            (circleId) => recordAutoSettlementSubmitted(taskId, circleId), wallet);
+        txHash = result.txHash;
+      }
+      const verified = await verifyOnRpc("base-sepolia", txHash);
+      if (!verified.ok) throw new Error(`watchdog fee settlement ${txHash} failed RPC verification`);
+      await recordAutoSettlement(taskId, txHash, verified.block);
+      indexer.noteSettlement(task.id, txHash);
+      indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC auto-settled on-chain — execution complete`);
+    }, 5, (attempt, error) => indexer.push("warn", `#${taskId} watchdog auto-settlement retry ${attempt} (${role}): ${errMsg(error)}`));
+  } catch (error) {
+    const message = errMsg(error);
+    indexer.push("alert", `#${taskId} watchdog fee auto-settlement failed after retries: ${message}`);
+    indexer.mcpTrace(task.id, "watchdog fee auto-settlement", () => explainError({ message }));
+  } finally {
+    settlingTaskIds.delete(taskId);
   }
 }
 
@@ -455,6 +499,7 @@ async function consider(taskId: bigint) {
 
 async function watch() {
   if (!SKIP_EXISTING) await resumeOpenTasks();
+  else await sweepSubmittedTransfers();
   indexer.onWork = (id) => void consider(id).catch((e) => log("system", `consider #${id} failed: ${errMsg(e)}`));
   indexer.onSynced = () => void resumeOpenTasks().catch((e) => log("system", `resume after sync failed: ${errMsg(e)}`));
   log("system", `watching escrow ${chain.escrow}`);
@@ -464,7 +509,23 @@ async function watch() {
 async function resumeOpenTasks() {
   const count = await retryStartupRead("eth_call", "latest (taskCount)", () => chain.taskCount());
   const from = count > 25n ? count - 24n : 1n;
-  for (let id = from; id <= count; id++) await consider(id);
+  for (let id = from; id <= count; id++) {
+    await consider(id);
+  }
+  await sweepSubmittedTransfers(count);
+}
+
+async function sweepSubmittedTransfers(count?: bigint) {
+  if (settlementSweepComplete) return;
+  if (!CCTP_ENABLED) { settlementSweepComplete = true; return; }
+  const latest = count ?? await retryStartupRead("eth_call", "latest (taskCount)", () => chain.taskCount());
+  for (let id = 1n; id <= latest; id++) {
+    const task = await retryStartupRead("eth_call", `latest (getTask ${id})`, () => chain.getTask(id));
+    if (task.client.toLowerCase() !== zeroAddress.toLowerCase() && task.status === TaskStatus.SUBMITTED) {
+      void autoSettleTransfer(task, "primary");
+    }
+  }
+  settlementSweepComplete = true;
 }
 
 function killPrimary() {
@@ -590,19 +651,23 @@ const chatHandler: express.RequestHandler = async (req, res) => {
   try {
     const cctpOverride = (body as { cctp?: unknown }).cctp;
     const overrides: CctpFields = cctpOverride && typeof cctpOverride === "object"
-      ? Object.fromEntries(Object.entries(cctpOverride as Record<string, unknown>).filter(([k, v]) => ["src", "dst", "amount", "recipient"].includes(k) && typeof v === "string")) as CctpFields
+      ? Object.fromEntries(Object.entries(cctpOverride as Record<string, unknown>).filter(([k, v]) => ["mode", "src", "dst", "amount", "recipient"].includes(k) && typeof v === "string")) as CctpFields
       : {};
     if (CCTP_ENABLED && (Object.keys(overrides).length || looksCrossChain(message))) {
       const parsed = await parseCctpIntent(message, overrides);
-      const pf = await runPreflight(parsed.fields, parsed.ambiguous);
+      const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
+      const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
+      const pf = await runPreflight(parsed.fields, parsed.ambiguous, owner ? { owner } : {});
       const fails = pf.checks.filter((c) => c.status === "fail");
       const reply = pf.ok && pf.spec
-        ? `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. The agent's Circle wallet signs every step, so you won't get wallet pop-ups after locking the fee.`
+        ? pf.spec.mode === "DIRECT_TRANSFER"
+          ? `Pre-flight passed. I'll send **${pf.spec.amount} USDC** on **${pf.fields.src}** directly to \`${pf.spec.recipient}\`. Reactive watches the escrow task; the 0.01 USDC watchdog fee is auto-settled after delivery is verified.`
+          : `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. Reactive watches the escrow task and the 0.01 USDC watchdog fee auto-settles after delivery is verified.`
         : pf.missing.length || pf.ambiguous.length
           ? "Action required: I need a few details before anything moves. Nothing has been locked or sent."
           : `Pre-flight blocked: ${fails.map((c) => c.label).join(", ")}. Nothing has been locked or sent.`;
-      indexer.push("info", `Chat route · CROSS_CHAIN via ${parsed.router} · pre-flight ${pf.ok ? "passed" : "blocked"} (${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks)`);
-      res.json({ intent: "CROSS_CHAIN", reply, crossChain: { ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null }, router: { provider: parsed.router.startsWith("gemini") ? "gemini" : "heuristic", model: parsed.router } });
+      indexer.push("info", `Chat route · ${parsed.mode} via ${parsed.router} · pre-flight ${pf.ok ? "passed" : "blocked"} (${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks)`);
+      res.json({ intent: parsed.mode, reply, transfer: { ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null }, router: { provider: parsed.router.startsWith("gemini") ? "gemini" : "heuristic", model: parsed.router } });
       return;
     }
     const history = Array.isArray(body.history)
@@ -781,6 +846,7 @@ app.post("/cctp/preflight", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "cross-chain tasks are testnet-only" }); return; }
   const b = (req.body ?? {}) as Record<string, unknown>;
   const fields: CctpFields = {};
+  if (b.mode === "DIRECT_TRANSFER" || b.mode === "CROSS_CHAIN_BRIDGE") fields.mode = b.mode;
   for (const k of ["src", "dst", "amount", "recipient"] as const) if (typeof b[k] === "string" && (b[k] as string).trim()) fields[k] = (b[k] as string).trim();
   try {
     const owner = typeof b.owner === "string" && isAddress(b.owner) ? getAddress(b.owner) : undefined;
@@ -813,7 +879,7 @@ app.post("/tasks/:taskId/stop", async (req, res) => {
     return;
   }
   const cp = await loadCheckpoint(id).catch(() => null);
-  if (cp?.delivery?.tx || job.phase === "submitting") { res.status(409).json({ error: "Too late to stop: the USDC is already delivered and the proof report is being submitted." }); return; }
+  if (cp?.delivery?.verified || job.phase === "submitting") { res.status(409).json({ error: "Too late to stop: delivery is verified and the proof report is being submitted." }); return; }
   stoppedByUser.add(id);
   indexer.push("alert", `#${id} [Stop] Execution halted by user — Primary Agent heartbeats suspended`);
   killPrimary();

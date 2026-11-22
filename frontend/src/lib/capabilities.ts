@@ -25,9 +25,25 @@ export function encodeSpec(capability: CapabilityId, text: string, files: Attach
 
 export const CCTP_TAG = "[snowmoon:cctp]";
 export const isCctpSpec = (spec: string) => spec.startsWith(CCTP_TAG);
+export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
+export interface TransferSpec { mode: TransferMode; src: string; dst: string; amount: string; recipient: string }
+
+export function parseTransferSpec(spec: string): TransferSpec | null {
+  if (!isCctpSpec(spec)) return null;
+  try {
+    const value = JSON.parse(spec.slice(CCTP_TAG.length).trim().split("\n")[0]!) as Partial<TransferSpec>;
+    if (typeof value.src !== "string" || typeof value.dst !== "string" || typeof value.amount !== "string" || typeof value.recipient !== "string") return null;
+    const mode = value.mode === "DIRECT_TRANSFER" || value.mode === "CROSS_CHAIN_BRIDGE"
+      ? value.mode
+      : value.src === value.dst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE";
+    return { mode, src: value.src, dst: value.dst, amount: value.amount, recipient: value.recipient };
+  } catch {
+    return null;
+  }
+}
 
 export function describeSpec(spec: string): { capability: CapabilityId; title: string; cctp?: boolean } {
-  if (isCctpSpec(spec)) return { capability: "analysis", title: (spec.split("\n")[1] ?? "Cross-chain USDC transfer").slice(0, 80), cctp: true };
+  if (isCctpSpec(spec)) return { capability: "analysis", title: (spec.split("\n")[1] ?? "USDC transfer").slice(0, 80), cctp: true };
   const m = /^\[snowmoon:capability=([a-z-]+)\]\s*/.exec(spec);
   const capability = (m ? capabilityById(m[1]!).id : "security-audit") as CapabilityId;
   const body = m ? spec.slice(m[0].length) : spec;
