@@ -880,6 +880,8 @@ app.post("/circle/exec", async (req, res) => {
       if (lockingOwners.has(ownerKey)) {
         res.status(409).json({ error: "Another task from your Circle wallet is being locked right now. Nothing extra was sent.", code: "LOCK_IN_PROGRESS" }); return;
       }
+      lockingOwners.add(ownerKey);
+      try {
       const isTransfer = !!parseCctpSpec(target);
       const specKey = `circle:lockspec:${ownerKey}:${sha256Hex(target)}`;
       if (isTransfer) {
@@ -904,7 +906,6 @@ app.post("/circle/exec", async (req, res) => {
       if (!claimed) {
         res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
       }
-      lockingOwners.add(ownerKey);
       try {
         if (await chain.usdcBalance(wallet.address) < amount) { await kvSet(lockKey, ""); res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
         const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
@@ -923,6 +924,7 @@ app.post("/circle/exec", async (req, res) => {
       } catch (e) {
         await kvSet(lockKey, "").catch(() => {});
         throw e;
+      }
       } finally { lockingOwners.delete(ownerKey); }
       return;
     }
