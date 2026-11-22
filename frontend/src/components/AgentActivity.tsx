@@ -16,6 +16,7 @@ const SHORT = /tx: (0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4})/;
 const MAX_KEEP = 80;
 
 const RULES: [RegExp, (m: RegExpMatchArray) => [Kind, string, string?] | null][] = [
+  [/((?:Direct Transfer|Cross-Chain Bridge) #\d+ locked \(0\.01 USDC watchdog fee\)).*assigned to (Primary|Backup) Agent (\S+)/, (m) => ["chain", m[1]!, `assigned to ${m[2]} Agent · ${m[3]}`]],
   [/locked on .*?\(([\d.]+) USDC.*assigned to (Primary|Backup) Agent (\S+)/, (m) => ["chain", `Job assigned to the ${m[2]} Agent`, `${m[3]} · ${m[1]} USDC in escrow`]],
   [/executing NEAR AI job on/, () => null],
   [/executing (direct USDC transfer|cross-chain USDC bridge|cross-chain USDC job) #\d+: (.*)/, (m) => ["agent", m[1] === "direct USDC transfer" ? "Started the direct USDC transfer" : "Started the cross-chain USDC bridge", m[2]]],

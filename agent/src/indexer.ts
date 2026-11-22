@@ -4,6 +4,8 @@ import path from "node:path";
 import { createPublicClient, decodeErrorResult, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
 import { explainError, traceOriginEvent, traceReactiveTx, type McpTrace, type RnkNetwork } from "./reactiveMcp.js";
 import { NETWORK_PROFILE } from "./network.js";
+import { escrowAbi } from "./chainClient.js";
+import { parseCctpSpec } from "./cctp.js";
 
 /** Every SnowMoonEscrow event, so one poller can drive the workers, the proof ledger and the live terminal. */
 const escrowEvents = parseAbi([
@@ -117,6 +119,7 @@ export class EscrowIndexer {
   private readonly base;
   private readonly lasna;
   private readonly tasks = new Map<string, TaskRecord>();
+  private readonly taskLabels = new Map<string, string>();
   private readonly lines: TerminalLine[] = [];
   private seq = 0;
   cursor = 0n;
@@ -144,6 +147,20 @@ export class EscrowIndexer {
       rpcUrls: { default: { http: [cfg.reactiveRpcUrl] } },
     });
     this.lasna = createPublicClient({ chain: lasna, transport: http(cfg.reactiveRpcUrl, { retryCount: 3, timeout: 20_000 }) });
+  }
+
+  private async taskLabel(id: bigint): Promise<string> {
+    const key = id.toString();
+    const cached = this.taskLabels.get(key);
+    if (cached) return cached;
+    let label = "Audit";
+    try {
+      const task = await this.base.readContract({ address: this.cfg.escrow, abi: escrowAbi, functionName: "getTask", args: [id] });
+      const spec = parseCctpSpec(task.targetCodeOrSpec);
+      if (spec) label = spec.mode === "DIRECT_TRANSFER" ? "Direct Transfer" : "Cross-Chain Bridge";
+    } catch { /* leave unknown tasks as audits */ }
+    this.taskLabels.set(key, label);
+    return label;
   }
 
   agentStrikes() { return Object.fromEntries(this.strikes); }
@@ -254,36 +271,45 @@ export class EscrowIndexer {
       switch (log.eventName) {
         case "TaskCreated":
           r!.createdTx = tx;
-          if (live) this.push("info", `Audit #${id} locked on Base (${usdc(a.budget as bigint)} USDC, tx: ${short(tx)}) -> assigned to Primary Agent ${short(a.primaryAgent as string)}`);
+          if (live) {
+            const label = await this.taskLabel(id!);
+            this.push("info", label === "Audit"
+              ? `Audit #${id} locked on Base (${usdc(a.budget as bigint)} USDC, tx: ${short(tx)}) -> assigned to Primary Agent ${short(a.primaryAgent as string)}`
+              : `${label} #${id} locked (0.01 USDC watchdog fee) on Base (tx: ${short(tx)}) -> assigned to Primary Agent ${short(a.primaryAgent as string)}`);
+          }
           if (live) this.onWork(id!);
           break;
         case "AgentHeartbeat":
           r!.heartbeats++;
-          if (live) this.push("ok", `${this.role(a.agent as string)} heartbeat #${r!.heartbeats} confirmed on-chain for audit #${id} (tx: ${short(tx)})`);
+          if (live) this.push("ok", `${this.role(a.agent as string)} heartbeat #${r!.heartbeats} confirmed on-chain for ${(await this.taskLabel(id!)).toLowerCase()} #${id} (tx: ${short(tx)})`);
           break;
         case "TaskReassigned":
           r!.callbacks.failover = tx;
-          if (live) this.push("reactive", `Callback landed on Base: audit #${id} reassigned -> Backup Agent ${short(a.backupAgent as string)} takes over (tx: ${short(tx)})`);
+          if (live) this.push("reactive", `Callback landed on Base: ${(await this.taskLabel(id!)).toLowerCase()} #${id} reassigned -> Backup Agent ${short(a.backupAgent as string)} takes over (tx: ${short(tx)})`);
           if (live) this.onWork(id!);
           break;
         case "WorkSubmitted": {
           r!.submittedTx = tx;
           if (!live) break;
           const ok = await this.verifyReport(id!, a.auditReportURI as string);
-          this.push(ok === false ? "warn" : "ok", `Audit report for #${id} submitted by ${this.role(a.agent as string)}${ok === true ? " & verified (SHA-256 match)" : ok === false ? " — SHA-256 MISMATCH" : ""} (tx: ${short(tx)})`);
+          const label = await this.taskLabel(id!);
+          this.push(ok === false ? "warn" : "ok", `${label === "Audit" ? "Audit report" : `${label} delivery`} for #${id} submitted by ${this.role(a.agent as string)}${ok === true ? " & verified (SHA-256 match)" : ok === false ? " — SHA-256 MISMATCH" : ""} (tx: ${short(tx)})`);
           break;
         }
         case "TaskCompleted":
           r!.settledTx = tx;
           if (a.autoReleased) r!.callbacks.autoRelease = tx;
-          if (live) this.push("ok", a.autoReleased
-            ? `Audit #${id} auto-released by Reactive callback: ${usdc(a.amount as bigint)} USDC paid to ${short(a.recipient as string)} (tx: ${short(tx)})`
-            : `Audit #${id} settled: client approved, ${usdc(a.amount as bigint)} USDC paid to ${short(a.recipient as string)} (tx: ${short(tx)})`);
+          if (live) {
+            const label = await this.taskLabel(id!);
+            this.push("ok", a.autoReleased
+              ? `${label} #${id} auto-released by Reactive callback: ${usdc(a.amount as bigint)} USDC paid to ${short(a.recipient as string)} (tx: ${short(tx)})`
+              : `${label} #${id} settled: client approved, ${usdc(a.amount as bigint)} USDC paid to ${short(a.recipient as string)} (tx: ${short(tx)})`);
+          }
           break;
         case "TaskRefunded":
           r!.settledTx = tx;
           r!.callbacks.refund = tx;
-          if (live) this.push("warn", `Audit #${id} execution expired: ${usdc(a.amount as bigint)} USDC refunded to client (tx: ${short(tx)})`);
+          if (live) this.push("warn", `${await this.taskLabel(id!)} #${id} execution expired: ${usdc(a.amount as bigint)} USDC refunded to client (tx: ${short(tx)})`);
           break;
         case "HeartbeatTick":
           if (live) this.push("info", `Wake-up tick emitted on ${NETWORK_PROFILE.name === "base" ? "Base" : "Base Sepolia"} (tx: ${short(tx)}) -> Reactive Network re-checks every timer`);
@@ -361,7 +387,7 @@ export class EscrowIndexer {
           this.deposits.push({ lp: a.lp as string, assets: (a.assets as bigint).toString(), tx });
           break;
         case "CallbackSkipped":
-          if (live) this.push("info", `Stale Reactive callback for audit #${id} ignored safely (tx: ${short(tx)})`);
+          if (live) this.push("info", `Stale Reactive callback for ${(await this.taskLabel(id!)).toLowerCase()} #${id} ignored safely (tx: ${short(tx)})`);
           break;
       }
     }

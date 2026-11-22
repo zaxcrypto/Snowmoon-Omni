@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { useAccount } from "wagmi";
 import { escrowAbi } from "@/lib/abi";
-import { capabilityById, describeSpec } from "@/lib/capabilities";
+import { capabilityById, describeSpec, parseTransferSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { useAgentControl, useAgentStatus, useChainNow, useProof, useReactiveMcp, useTasks, useTx, type Proof } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
@@ -200,7 +200,9 @@ function Deliverable({ task }: { task: Task }) {
   const { data: proof, isLoading } = useProof(task);
   const modal = useDrawer();
   const spec = describeSpec(task.targetCodeOrSpec);
+  const transfer = parseTransferSpec(task.targetCodeOrSpec);
   const cap = capabilityById(spec.capability);
+  const taskType = transfer?.mode === "DIRECT_TRANSFER" ? "Direct Transfer" : transfer ? "Cross-Chain Bridge" : cap.label;
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const job = [...(agent?.activeTasks ?? []), ...(agent?.recentTasks ?? [])].find((j) => j.taskId === task.id.toString());
   const execution = proof?.execution ?? (job?.engine && job.model ? { engine: job.engine, model: job.model, attested: job.attested === true } : undefined);
@@ -215,7 +217,7 @@ function Deliverable({ task }: { task: Task }) {
       </div>
       <Kv k="Task">
         <span className="mono text-ink-2">#{task.id.toString()}</span>
-        <span className="text-muted-2"> · {cap.label} · {tier.label}</span>
+        <span className="text-muted-2"> · {taskType} · {tier.label}</span>
       </Kv>
       <Kv k="Escrowed">
         <span className="text-ink-2">{formatUsdc(task.budget)} USDC</span>
