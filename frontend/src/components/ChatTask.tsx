@@ -83,8 +83,12 @@ function TransferProofSheet({ spec, proof, checkpoint, onClose }: { spec: NonNul
   const { profile } = useNetwork();
   const src = checkpoint?.explorers.src ?? profile.basescanUrl;
   const dst = checkpoint?.explorers.dst ?? profile.basescanUrl;
+  const heartbeatRows = proof?.heartbeatTxs?.length
+    ? proof.heartbeatTxs.map((hash) => ({ label: "Reactive heartbeat", hash, base: profile.basescanUrl }))
+    : [{ label: "Reactive heartbeats", base: profile.basescanUrl, detail: `${proof?.heartbeats ?? 0} confirmed${proof?.heartbeats ? " · transaction hashes unavailable" : ""}` }];
   const rows: { label: string; hash?: string; base: string; detail?: string }[] = [
     { label: "Escrow lock", hash: proof?.createdTx, base: profile.basescanUrl },
+    ...heartbeatRows,
     ...(spec.mode === "CROSS_CHAIN_BRIDGE" ? [
       { label: "Burn", hash: checkpoint?.burn?.verified ? checkpoint.burn.tx : undefined, base: src },
       { label: "Iris attestation", detail: checkpoint?.attestation ? `${checkpoint.attestation.signers.length} signatures verified` : "Pending", base: src },
@@ -117,7 +121,6 @@ function TransferProofSheet({ spec, proof, checkpoint, onClose }: { spec: NonNul
             <span>{row.hash ? <a className="mono tx-link" href={`${row.base}/tx/${row.hash}`} target="_blank" rel="noreferrer">{row.hash}</a> : <span className="text-muted">{row.detail ?? "Pending verification"}</span>}</span>
           </li>)}
         </ol>
-        {(proof?.heartbeats ?? 0) > 0 && <p className="mt-3 text-xs text-muted">Reactive heartbeat receipts: {proof!.heartbeats}</p>}
         {!!proof?.mcp?.length && <div className="mt-4"><h3 className="text-sm font-semibold text-ink">Reactive MCP traces</h3>{proof.mcp.map((trace, index) => <pre key={index} className="mt-2 whitespace-pre-wrap break-all rounded-lg border border-line p-3 text-xs text-muted">{JSON.stringify(trace, null, 2)}</pre>)}</div>}
       </section>
     </div>

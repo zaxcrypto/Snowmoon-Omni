@@ -270,6 +270,7 @@ export interface Proof {
   submittedTx?: Hex;
   settledTx?: Hex;
   heartbeats: number;
+  heartbeatTxs?: Hex[];
   loops: ProofLoop[];
   reactiveLookupFailed: boolean;
   mcp?: McpTrace[];

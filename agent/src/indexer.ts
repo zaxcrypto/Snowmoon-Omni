@@ -63,13 +63,13 @@ export interface FloatAdvance {
 export interface Proof {
   escalation?: EscalationProof;
   execution?: PrimaryExecution;
-  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; loops: ProofLoop[]; reactiveLookupFailed: boolean;
+  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; heartbeatTxs?: Hex[]; loops: ProofLoop[]; reactiveLookupFailed: boolean;
   mcp?: McpTrace[];
 }
 interface TaskRecord {
   escalation?: EscalationProof;
   execution?: PrimaryExecution;
-  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; mcp?: McpTrace[];
+  createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; heartbeatTxs?: Hex[]; mcp?: McpTrace[];
   callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>>;
 }
 
@@ -200,7 +200,7 @@ export class EscrowIndexer {
   private rec(id: bigint): TaskRecord {
     const k = id.toString();
     let r = this.tasks.get(k);
-    if (!r) this.tasks.set(k, (r = { heartbeats: 0, callbacks: {}, dispatched: {} }));
+    if (!r) this.tasks.set(k, (r = { heartbeats: 0, heartbeatTxs: [], callbacks: {}, dispatched: {} }));
     return r;
   }
 
@@ -211,7 +211,7 @@ export class EscrowIndexer {
 
   proof(id: bigint): Proof {
     const r = this.tasks.get(id.toString());
-    const proof: Proof = { heartbeats: r?.heartbeats ?? 0, loops: [], reactiveLookupFailed: !!this.reactiveError,
+    const proof: Proof = { heartbeats: r?.heartbeats ?? 0, heartbeatTxs: r?.heartbeatTxs, loops: [], reactiveLookupFailed: !!this.reactiveError,
       escalation: r?.escalation, execution: r?.execution, mcp: r?.mcp, createdTx: r?.createdTx, submittedTx: r?.submittedTx, settledTx: r?.settledTx };
     for (const kind of KINDS) {
       const d = r?.dispatched[kind];
@@ -281,6 +281,7 @@ export class EscrowIndexer {
           break;
         case "AgentHeartbeat":
           r!.heartbeats++;
+          r!.heartbeatTxs = [...(r!.heartbeatTxs ?? []), tx].slice(-40);
           if (live) this.push("ok", `${this.role(a.agent as string)} heartbeat #${r!.heartbeats} confirmed on-chain for ${(await this.taskLabel(id!)).toLowerCase()} #${id} (tx: ${short(tx)})`);
           break;
         case "TaskReassigned":
