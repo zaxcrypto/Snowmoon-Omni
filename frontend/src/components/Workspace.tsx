@@ -965,7 +965,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                   {pop.open === "budget" && (
                     <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
                       <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">{profile.id === "testnet" ? "Budget" : "Budget → NEAR AI model"}</div>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {budgets.map((b) => {
                           const t = profile.tiers[profile.tierIndexForBudget(Number(b.v))];
                           return profile.id === "testnet" ? (
@@ -976,13 +976,17 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                             </button>
                           );
                         })}
+                        {profile.id === "testnet" && (
+                          <button className={`pill !px-2.5 ${customBudgetOpen ? "pill-on" : ""}`} onClick={() => setCustomBudgetOpen((open) => !open)} title="Custom amount" aria-label="Custom USDC budget">
+                            <Icon name="pencil" size={12} /> Custom
+                          </button>
+                        )}
                       </div>
-                      {profile.id === "testnet" ? <>
-                        <button className={`pill mt-2 ${customBudgetOpen ? "pill-on" : ""}`} onClick={() => setCustomBudgetOpen((open) => !open)}>Custom</button>
+                      {profile.id === "testnet" ? (
                         <div className={`overflow-hidden transition-all duration-200 ${customBudgetOpen ? "mt-2 max-h-12 opacity-100" : "max-h-0 opacity-0"}`}>
                           <input className="field num !w-full !rounded-full !px-3 !py-1.5 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" placeholder="Amount in USDC" />
                         </div>
-                      </> : <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
+                      ) : <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
                         Custom
                         <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" />
                         USDC

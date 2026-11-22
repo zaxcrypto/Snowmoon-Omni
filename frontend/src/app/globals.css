@@ -807,3 +807,6 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
   box-shadow: none !important;
   --tw-shadow: none !important;
 }
+
+/* Budget pills: one uniform height, tight gap, no stray spacing. */
+.popover .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 12px; box-sizing: border-box; }
