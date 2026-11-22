@@ -812,10 +812,13 @@ app.post("/circle/user-wallet", async (req, res) => {
     res.json({ ...response, steps: result.steps, session: await issueSession(owner) });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
 });
+/** Owners with a lock currently being executed; a second lock from the same owner waits for the first to finish. */
+const lockingOwners = new Set<string>();
+const IDENTICAL_TRANSFER_WINDOW_MS = 10 * 60_000;
 const circleExecParamsHash = (params: unknown) => createHash("sha256").update(JSON.stringify(params)).digest("hex");
 app.post("/circle/exec", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle execution is testnet-only" }); return; }
-  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown; requestId?: unknown };
+  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown; requestId?: unknown; lockId?: unknown };
   if (typeof body.owner !== "string" || !isAddress(body.owner)
     || !["lock", "accept", "reject"].includes(String(body.action))
     || !body.params || typeof body.params !== "object" || Array.isArray(body.params)) {
@@ -864,16 +867,63 @@ app.post("/circle/exec", async (req, res) => {
       if (!primary || !amount || !heartbeat || !execution || !review || !target || target.length > 200_000) {
         res.status(400).json({ error: "lock params are invalid" }); return;
       }
-      if (await chain.usdcBalance(wallet.address) < amount) { res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
-      const approve = await circleExecute("base-sepolia", `circle-exec:${requestHash}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
-      if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
-      const create = await circleExecute("base-sepolia", `circle-exec:${requestHash}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
-        [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
-      if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
-      const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
-      const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
-      if (!created) throw new Error(`TaskCreated event missing from verified transaction ${create.txHash}`);
-      res.json({ action, taskId: created.args.taskId.toString(), txs: { approve: approve.txHash, create: create.txHash } });
+      const ownerKey = owner.toLowerCase();
+      const lockId = typeof body.lockId === "string" && /^[A-Za-z0-9:-]{4,80}$/.test(body.lockId) ? body.lockId : null;
+      if (!lockId) { res.status(400).json({ error: "lockId is required" }); return; }
+      const lockKey = `circle:lock:${ownerKey}:${lockId}`;
+      const previous = await kvGet(lockKey);
+      if (previous) {
+        const done = JSON.parse(previous) as { taskId?: string; txs?: Record<string, string> };
+        if (done.taskId) { res.json({ action, taskId: done.taskId, txs: done.txs, duplicate: true }); return; }
+        res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
+      }
+      if (lockingOwners.has(ownerKey)) {
+        res.status(409).json({ error: "Another task from your Circle wallet is being locked right now. Nothing extra was sent.", code: "LOCK_IN_PROGRESS" }); return;
+      }
+      const isTransfer = !!parseCctpSpec(target);
+      const specKey = `circle:lockspec:${ownerKey}:${sha256Hex(target)}`;
+      if (isTransfer) {
+        const prior = await kvGet(specKey);
+        if (prior) {
+          const { taskId: priorId, at } = JSON.parse(prior) as { taskId: string; at: number };
+          const priorCp = await loadCheckpoint(priorId).catch(() => null);
+          const active = priorCp?.stage !== "DELIVERY_VERIFIED";
+          if (active || Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS) {
+            res.status(409).json({
+              error: active
+                ? `The same transfer is already running as task #${priorId}. It was not sent again.`
+                : `The same transfer was already completed as task #${priorId} a few minutes ago, so it was not sent again. Change the amount or recipient, or wait 10 minutes to repeat it on purpose.`,
+              code: "DUPLICATE_TRANSFER", taskId: priorId,
+            }); return;
+          }
+        }
+      }
+      const claimed = previous === null
+        ? await kvSetIfAbsent(lockKey, JSON.stringify({ pending: true, at: Date.now() }))
+        : (await kvSet(lockKey, JSON.stringify({ pending: true, at: Date.now() })), true);
+      if (!claimed) {
+        res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
+      }
+      lockingOwners.add(ownerKey);
+      try {
+        if (await chain.usdcBalance(wallet.address) < amount) { await kvSet(lockKey, ""); res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
+        const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
+        if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
+        const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
+          [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
+        if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
+        const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
+        const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
+        if (!created) throw new Error(`TaskCreated event missing from verified transaction ${create.txHash}`);
+        const taskId = created.args.taskId.toString();
+        const txs = { approve: approve.txHash, create: create.txHash };
+        await kvSet(lockKey, JSON.stringify({ taskId, txs, at: Date.now() }));
+        if (isTransfer) await kvSet(specKey, JSON.stringify({ taskId, at: Date.now() }));
+        res.json({ action, taskId, txs });
+      } catch (e) {
+        await kvSet(lockKey, "").catch(() => {});
+        throw e;
+      } finally { lockingOwners.delete(ownerKey); }
       return;
     }
     const taskId = typeof params.taskId === "string" && /^\d+$/.test(params.taskId) ? BigInt(params.taskId) : 0n;

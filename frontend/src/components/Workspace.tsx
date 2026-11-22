@@ -378,6 +378,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     saveChat(profile.id, chatId, title, thread);
   }, [thread, profile.id, chatId]);
   const [thinking, setThinking] = useState(false);
+  const lockInFlight = useRef(false);
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState("");
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
@@ -595,7 +596,14 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     return "";
   }
 
-  async function lockTask(d: Draft) {
+  async function lockTask(d: Draft, lockId?: string) {
+    if (lockInFlight.current) { showToast("Your confirmation is already being processed. Nothing extra will be sent."); return; }
+    lockInFlight.current = true;
+    setThinking(true);
+    try { await lockTaskOnce(d, lockId); } finally { lockInFlight.current = false; setThinking(false); }
+  }
+
+  async function lockTaskOnce(d: Draft, lockId?: string) {
     const problem = taskProblem(d);
     if (problem === "connect") { openConnectModal?.(); return; }
     if (problem) {
@@ -614,7 +622,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
           heartbeat: String(timers.heartbeat),
           execution: String(d.spec ? Math.max(timers.execution, 1800) : timers.execution),
           review: String(timers.review), target: d.spec ?? encodeSpec(d.capability, d.text, d.files),
-        }, signMessageAsync);
+        }, signMessageAsync, lockId ?? `lock-${crypto.randomUUID()}`);
+        if (result.duplicate && thread.some((m) => m.role === "task" && m.taskId === BigInt(String(result.taskId)))) return;
         const id = BigInt(String(result.taskId));
         const txs = result.txs as { create?: string } | undefined;
         if (!txs?.create) throw new Error("Agent did not return a verified task transaction.");
@@ -649,7 +658,9 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
   }
 
-  async function lockCctp(d: Draft, fee: string, fields: CctpFields) {
+  async function lockCctp(d: Draft, fee: string, fields: CctpFields, lockId: string) {
+    if (lockInFlight.current) { showToast("Your confirmation is already being processed. Nothing extra will be sent."); return; }
+    lockInFlight.current = true;
     setThinking(true);
     try {
       const res = await fetch(`${profile.agentUrl}/cctp/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...fields, owner: address }) });
@@ -660,11 +671,11 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
         showToast(`Pre-flight changed and now blocks this: ${fail ? `${fail.label}: ${fail.detail}` : "re-run it"}. Nothing was locked.`);
         return;
       }
-      setThinking(false);
-      await lockTask({ ...d, budget: fee, spec: pf.specText, picked: true });
+      await lockTaskOnce({ ...d, budget: fee, spec: pf.specText, picked: true }, lockId);
     } catch (e) {
       showToast(`Pre-flight failed: ${errorMessage(e)}`);
     } finally {
+      lockInFlight.current = false;
       setThinking(false);
     }
   }
@@ -840,7 +851,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f)} />
+              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f, `card-${chatId}-${m.id}`)} />
             ) : m.role === "task" ? (
               <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} onNewTask={onNewTask} />
             ) : (

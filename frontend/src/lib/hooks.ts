@@ -535,9 +535,10 @@ export async function postCircleExec(
   action: "lock" | "accept" | "reject",
   params: Record<string, unknown>,
   signMessage: (args: { message: string }) => Promise<Hex>,
+  lockId?: string,
 ): Promise<Record<string, unknown>> {
   const requestId = crypto.randomUUID();
-  const response = await sessionPost(agentUrl, "/circle/exec", owner, { owner, action, params, requestId }, signMessage);
+  const response = await sessionPost(agentUrl, "/circle/exec", owner, { owner, action, params, requestId, lockId }, signMessage);
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : `agent responded ${response.status}`);
   return body;
