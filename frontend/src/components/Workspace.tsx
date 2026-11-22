@@ -520,7 +520,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     if (busy) return;
     const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : "", picked: capPicked || budgetPicked };
     if (!d.text && !d.files.length) return;
-    if (liveTask) { showToast(`Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
+    if (liveTask) { showToast(stopHandled ? `Task #${liveTask.id} is being finished by the Backup Agent. You can send a new task once it is delivered.` : `Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
     setNotice("");
     if (/^\s*(continue|resume)\s*[.!]?\s*$/i.test(d.text) && !d.files.length && paused.current) {
       const p = paused.current;

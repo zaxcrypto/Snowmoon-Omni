@@ -188,20 +188,20 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         title: fo ? `Primary Agent stopped — ${lasna} watchdog failed the task over to the Backup Agent` : `Primary Agent stopped — Watchdog monitoring heartbeat timeout on ${lasna}`,
         tree: [
           ...(stopLine ? [{ text: stopLine.label, tone: "warn" as const }] : crashLine ? [{ text: "Primary Agent halted after the verified burn (crash simulation)", tone: "warn" as const }] : []),
-          ...(fo ? [{ text: `Missed heartbeat detected on-chain -> ${strike ? strike.label.replace(" for the Primary Agent", "") : "Strike"} recorded for Primary Agent`, hash: fo.reactiveTx, base: R, via: fo.reactiveTx ? `Reactive react() on ${lasna}` : undefined }] : [{ text: "Waiting for the on-chain heartbeat window to expire. No server decides this; the Reactive contract does." }]),
+          ...(fo ? [{ text: `Missed heartbeat detected on-chain -> ${strike ? strike.label.replace(" recorded for the Primary Agent", "") : "Strike"} recorded for Primary Agent`, hash: fo.reactiveTx, base: R, via: fo.reactiveTx ? `Reactive react() on ${lasna}` : undefined }] : [{ text: "Waiting for the on-chain heartbeat window to expire. No server decides this; the Reactive contract does." }]),
           ...(fo ? [{ text: "Reactive Callback Tx:", hash: fo.callbackTx, base: B, via: "Failover assigned to Backup Agent · verified via Base RPC" }] : []),
           ...(fo && cp?.burn?.tx ? [{ text: `Backup Agent resuming from verified burn checkpoint ${short(cp.burn.tx)}` }] : []),
         ] }] : []),
       ...(mcp.length || health ? [{ key: "mcp", badge: "mcp" as const, state: "done" as StepState, title: "Reactive MCP diagnostics (mcp.rnk.dev)",
         tree: [
           ...(health ? [{ text: `get_rc_health: ${health.meta ?? "checked"}` }] : []),
-          ...mcp.map((t) => ({ text: `${t.tool}${t.label ? ` (${t.label})` : ""}: ${t.verdict} — ${t.summary.slice(0, 170)}`, tone: /OK|REACTED|DELIVERED/.test(t.verdict) ? undefined : ("warn" as const) })),
+          ...mcp.map((t) => ({ text: `${t.tool}${t.label ? ` (${t.label})` : ""}: ${t.verdict} — ${t.summary.length > 240 ? `${t.summary.slice(0, 240)}…` : t.summary}`, tone: /OK|REACTED|DELIVERED/.test(t.verdict) ? undefined : ("warn" as const) })),
         ] }] : []),
       { key: "attest", badge: "circle", title: attOk ? "Circle Iris V2 attestation verified" : "Waiting for Circle's Iris V2 attestation",
         state: attOk ? "done" : burnOk ? "active" : "todo",
         tree: attOk
           ? [{ text: "Message matches the burn: domains, burn token, recipient and amount" }, { text: `${cp!.attestation!.signers.length}/${cp!.attestation!.threshold ?? cp!.attestation!.signers.length} signatures from enabled attesters${by(cp!.attestation)} → checkpoint ATTESTATION_READY` }]
-          : [{ text: "Polling Iris with exponential backoff; heartbeats stay alive during the wait" }] },
+          : [{ text: halted && !fo ? "Paused with the Primary Agent; the Backup Agent fetches the attestation after failover" : "Polling Iris with exponential backoff; heartbeats stay alive during the wait" }] },
       { key: "mint", badge: chainBadge(sp?.dst), title: `${delOk ? "Minted" : "Minting"} ${cp?.quote.burnAmount ?? ""} USDC via CCTP V2 & ${delOk ? "delivered" : "delivering"} to ${rcpt}`,
         state: delOk ? "done" : attOk ? "active" : "todo",
         tree: [
