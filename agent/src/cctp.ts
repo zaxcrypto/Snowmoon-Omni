@@ -5,7 +5,7 @@ import {
 } from "viem";
 import {
   CCTP_CHAINS, CCTP_CHAIN_IDS, IRIS_API, MESSAGE_TRANSMITTER_V2, TOKEN_MESSENGER_V2, circleExecute, circleMissingEnv,
-  circleTransferUsdc, ensureCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, type CctpChainId, type CircleTxResult,
+  circleTransferUsdc, ensureCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, withBackoff, type CctpChainId, type CircleTxResult,
 } from "./circle.js";
 import { kvGet, kvSet } from "./db.js";
 import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
@@ -240,7 +240,15 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = []):
 }
 
 // ---------- execution with durable checkpoints ----------
-export type CctpStage = "NEW" | "BURN_SUBMITTED" | "ATTESTATION_READY" | "MINT_SUBMITTED" | "TRANSFER_DELIVERED";
+export type CctpStage = "PREFLIGHT_OK" | "ESCROW_LOCKED" | "BURN_VERIFIED" | "ATTESTATION_READY" | "MINT_VERIFIED" | "DELIVERY_VERIFIED";
+const LEGACY_STAGE: Record<string, CctpStage> = { NEW: "ESCROW_LOCKED", BURN_SUBMITTED: "BURN_VERIFIED", MINT_SUBMITTED: "MINT_VERIFIED", TRANSFER_DELIVERED: "DELIVERY_VERIFIED" };
+/** Checkpoints written before the stage rename keep working. */
+export function normalizeCheckpoint<T extends { stage: string; history: { stage: string }[] } | null>(cp: T): T {
+  if (!cp) return cp;
+  cp.stage = LEGACY_STAGE[cp.stage] ?? cp.stage;
+  for (const h of cp.history) h.stage = LEGACY_STAGE[h.stage] ?? h.stage;
+  return cp;
+}
 export interface TxStep { circleId?: string; tx?: Hex; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
 export interface Checkpoint {
   v: 1; taskId: string; spec: CctpSpec; stage: CctpStage; wallet: Address; quote: Quote;
@@ -257,8 +265,8 @@ const cpKey = (id: string) => `cctp:${ns}:${id}`;
 
 export async function loadCheckpoint(id: string): Promise<Checkpoint | null> {
   const raw = await kvGet(cpKey(id));
-  if (raw) { try { const c = JSON.parse(raw) as Checkpoint; memory.set(id, c); return c; } catch { /* fall through */ } }
-  return memory.get(id) ?? null;
+  if (raw) { try { const c = normalizeCheckpoint(JSON.parse(raw) as Checkpoint); memory.set(id, c); return c; } catch { /* fall through */ } }
+  return normalizeCheckpoint(memory.get(id) ?? null);
 }
 async function save(cp: Checkpoint) { memory.set(cp.taskId, cp); await kvSet(cpKey(cp.taskId), JSON.stringify(cp)); }
 export async function noteFailover(id: string, f: { reactiveTx?: string; callbackTx?: string }) {
@@ -275,11 +283,16 @@ export interface RunCtx {
   taskId: bigint; role: "primary" | "backup"; agentLabel: string; spec: CctpSpec; signal: AbortSignal;
   active: () => boolean; push: (level: "info" | "ok" | "warn" | "alert" | "reactive", text: string) => void;
   afterBurnVerified?: () => Promise<void> | void;
+  /** Re-reads the task from the escrow on Base; returns a one-line proof of the lock. */
+  verifyEscrowLock?: () => Promise<string>;
+  /** Decodes a failure through Reactive MCP explain_error and logs it. */
+  explain?: (where: string, err: unknown) => Promise<void>;
 }
 
 const messageTransmitterAbi = [
   { type: "function", name: "usedNonces", stateMutability: "view", inputs: [{ name: "", type: "bytes32" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "isEnabledAttester", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "bool" }] },
+  { type: "function", name: "receiveMessage", stateMutability: "nonpayable", inputs: [{ name: "message", type: "bytes" }, { name: "attestation", type: "bytes" }], outputs: [{ type: "bool" }] },
   { type: "function", name: "signatureThreshold", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
 ] as const;
 
@@ -303,8 +316,12 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient });
     if (!pf.ok || !pf.quote || !pf.wallet) throw new PreflightBlocked(pf);
     ctx.push("ok", `${tag} Pre-flight passed: ${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks · burn ${pf.quote.burnAmount} USDC (max fee ${pf.quote.maxFee}) from Circle EOA ${pf.wallet}`);
-    cp = { v: 1, taskId: id, spec, stage: "NEW", wallet: pf.wallet, quote: pf.quote, history: [{ stage: "NEW", at: new Date().toISOString(), by }], explorers: { src: S.explorer, dst: D.explorer } };
+    cp = { v: 1, taskId: id, spec, stage: "PREFLIGHT_OK", wallet: pf.wallet, quote: pf.quote, history: [{ stage: "PREFLIGHT_OK", at: new Date().toISOString(), by }], explorers: { src: S.explorer, dst: D.explorer } };
     await save(cp);
+    const lock = await ctx.verifyEscrowLock?.();
+    cp.stage = "ESCROW_LOCKED"; cp.history.push({ stage: "ESCROW_LOCKED", at: new Date().toISOString(), by });
+    await save(cp);
+    if (lock) ctx.push("ok", `${tag} Escrow lock verified on Base Sepolia official RPC: ${lock} -> checkpoint ESCROW_LOCKED`);
   }
   const mark = async (stage: CctpStage) => { cp!.stage = stage; cp!.history.push({ stage, at: new Date().toISOString(), by }); await save(cp!); };
   const burnRaw = BigInt(cp.quote.burnRaw);
@@ -329,14 +346,14 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     const r: CircleTxResult = cp.burn?.circleId ? await resumeCircleTx(cp.burn.circleId, ctx.signal)
       : await circleExecute(spec.src, key("burn"), TOKEN_MESSENGER_V2, "depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)", params, ctx.signal, (cid) => { cp!.burn = { circleId: cid, by }; void save(cp!); });
     cp.burn = { ...cp.burn, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
-    await mark("BURN_SUBMITTED");
+    await save(cp);
     ctx.push("ok", `${tag} Burn Tx on ${S.label}: ${r.txHash} (${explorerTx(spec.src, r.txHash)})`);
   }
   if (!cp.burn.verified) {
     const v = await verifyOnRpc(spec.src, cp.burn.tx!);
     if (!v.ok) throw new Error(`burn ${cp.burn.tx} has status 0 on ${S.label}`);
-    cp.burn.verified = true; cp.burn.block = v.block; await save(cp);
-    ctx.push("ok", `${tag} Burn verified on ${S.label} official RPC: status 1, block ${v.block} -> checkpoint BURN_SUBMITTED saved`);
+    cp.burn.verified = true; cp.burn.block = v.block; await mark("BURN_VERIFIED");
+    ctx.push("ok", `${tag} Burn verified on ${S.label} official RPC: status 1, block ${v.block} -> checkpoint BURN_VERIFIED saved`);
     await ctx.afterBurnVerified?.();
   }
   guard();
@@ -346,16 +363,23 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     ctx.push("info", `${tag} Waiting for Circle Iris V2 attestation (domain ${S.domain}, tx ${cp.burn.tx!.slice(0, 10)}…)…`);
     const until = Date.now() + 30 * 60_000;
     let msg: { status?: string; message?: Hex; attestation?: Hex; eventNonce?: string } | undefined;
+    let wait = 1500, errors = 0;
     for (;;) {
       guard();
       const res = await fetch(`${IRIS_API}/v2/messages/${S.domain}?transactionHash=${cp.burn.tx}`, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+      // 404 = not indexed yet (normal). 429/5xx/network = back off harder; heartbeats keep running so this wait never triggers a failover.
+      if (!res || res.status === 429 || res.status >= 500) {
+        errors++;
+        if (errors === 3 || errors % 10 === 0) ctx.push("warn", `${tag} Iris V2 API ${res ? `returned ${res.status}` : "unreachable"} (${errors}x) — backing off and retrying, heartbeats stay alive`);
+      }
       if (res?.ok) {
         const j = (await res.json()) as { messages?: typeof msg[] };
         msg = j.messages?.[0];
         if (msg?.status === "complete" && msg.message && msg.attestation && msg.attestation !== ("PENDING" as Hex)) break;
       }
       if (Date.now() > until) throw new Error("Iris attestation not ready after 30 min");
-      await new Promise((r) => setTimeout(r, 4000));
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(!res || res.status === 429 || res.status >= 500 ? 20_000 : 8_000, Math.round(wait * 1.6));
     }
     const message = msg.message!, attestation = msg.attestation!;
     // CCTP V2 message: version|srcDomain|dstDomain|nonce(32)|sender|recipient|destinationCaller|minFinality|finalityExecuted|body
@@ -391,22 +415,34 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
       const used = await rpcClient(spec.dst).readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "usedNonces", args: [cp.attestation.nonce] });
       if (used !== 0n && !cp.mint?.circleId) {
         cp.mint = { verified: true, by, at: new Date().toISOString(), note: "nonce already used on destination (minted earlier); skipping duplicate receiveMessage" };
-        await mark("MINT_SUBMITTED");
+        await mark("MINT_VERIFIED");
         ctx.push("warn", `${tag} CCTP nonce already used on ${D.label}: mint happened earlier, not repeating it`);
       } else {
+        if (!cp.mint?.circleId) {
+          const att = cp.attestation;
+          try {
+            const gas = await withBackoff(() => rpcClient(spec.dst).estimateContractGas({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "receiveMessage", args: [att.message, att.attestation], account: cp!.wallet }), 4,
+              (n, e) => ctx.push("warn", `${tag} receiveMessage gas estimate failed on ${D.label} (try ${n}): ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 120)} — retrying with backoff / fallback RPC`));
+            ctx.push("ok", `${tag} receiveMessage simulated on ${D.label} RPC: ${gas.toString()} gas, will not revert`);
+          } catch (e) {
+            await ctx.explain?.(`receiveMessage simulation on ${D.label}`, e);
+            throw e;
+          }
+        }
+        guard();
         ctx.push("info", `${tag} Minting on ${D.label}: MessageTransmitterV2.receiveMessage (Circle EOA, no wallet popup)…`);
         const r = cp.mint?.circleId ? await resumeCircleTx(cp.mint.circleId, ctx.signal)
           : await circleExecute(spec.dst, key("mint"), MESSAGE_TRANSMITTER_V2, "receiveMessage(bytes,bytes)", [cp.attestation.message, cp.attestation.attestation], ctx.signal, (cid) => { cp!.mint = { circleId: cid, by }; void save(cp!); });
         cp.mint = { ...cp.mint, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
-        await mark("MINT_SUBMITTED");
+        await save(cp);
         ctx.push("ok", `${tag} Mint Tx on ${D.label}: ${r.txHash} (${explorerTx(spec.dst, r.txHash)})`);
       }
     }
     if (cp.mint.tx && !cp.mint.verified) {
       const v = await verifyOnRpc(spec.dst, cp.mint.tx);
       if (!v.ok) throw new Error(`mint ${cp.mint.tx} has status 0 on ${D.label}`);
-      cp.mint.verified = true; cp.mint.block = v.block; await save(cp);
-      ctx.push("ok", `${tag} Mint verified on ${D.label} official RPC: status 1, block ${v.block}`);
+      cp.mint.verified = true; cp.mint.block = v.block; await mark("MINT_VERIFIED");
+      ctx.push("ok", `${tag} Mint verified on ${D.label} official RPC: status 1, block ${v.block} -> checkpoint MINT_VERIFIED`);
     }
   }
   guard();
@@ -429,8 +465,8 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
       .some((l) => l.address.toLowerCase() === D.usdc.toLowerCase() && l.args.to.toLowerCase() === spec.recipient.toLowerCase() && l.args.value === BigInt(cp!.quote.amountRaw));
     if (receipt.status !== "success" || !paid) throw new Error(`delivery ${cp.delivery.tx} not confirmed as ${spec.amount} USDC to ${spec.recipient}`);
     cp.delivery.verified = true; cp.delivery.block = receipt.blockNumber.toString();
-    await mark("TRANSFER_DELIVERED");
-    ctx.push("ok", `${tag} Delivery verified on ${D.label} official RPC: status 1, USDC Transfer of exactly ${spec.amount} to ${spec.recipient} -> checkpoint TRANSFER_DELIVERED`);
+    await mark("DELIVERY_VERIFIED");
+    ctx.push("ok", `${tag} Delivery verified on ${D.label} official RPC: status 1, USDC Transfer of exactly ${spec.amount} to ${spec.recipient} -> checkpoint DELIVERY_VERIFIED`);
   }
 
   const markdown = proofReport(cp);

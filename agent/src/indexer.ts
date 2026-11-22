@@ -167,7 +167,7 @@ export class EscrowIndexer {
   }
 
   /** Stream an official Reactive MCP diagnostic into the terminal and the task's proof ledger. */
-  private mcpTrace(id: bigint | undefined, label: string, run: () => Promise<McpTrace>) {
+  mcpTrace(id: bigint | undefined, label: string, run: () => Promise<McpTrace>) {
     void run().then((t) => {
       const trace: McpTrace = { ...t, label };
       if (id !== undefined) { const r = this.rec(id); r.mcp = [...(r.mcp ?? []), trace].slice(-12); }
@@ -394,7 +394,7 @@ export class EscrowIndexer {
         if (log.eventName === "StrikeRecorded") {
           const agent = String(log.args.agent).toLowerCase();
           this.strikes.set(agent, Number(log.args.strikes));
-          if (live) this.push("reactive", `Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
+          if (live) this.push("reactive", `${log.args.taskId !== undefined ? `#${log.args.taskId} ` : ""}Strike recorded for ${short(agent)}: ${Number(log.args.strikes)}/2`);
           continue;
         }
         if (log.eventName === "AgentQuarantined") {

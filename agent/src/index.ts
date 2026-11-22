@@ -33,7 +33,7 @@ import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
   parseCctpSpec, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
 } from "./cctp.js";
-import { REACTIVE_MCP_URL, describeHealth, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
+import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 
 const RNK_NETWORK: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
 
@@ -78,6 +78,7 @@ let forceSpecialist = process.env.FORCE_SPECIALIST === "true";
 const forcedTasks = new Set<string>();
 const CCTP_ENABLED = NETWORK_PROFILE.name !== "base";
 let crashAfterBurn = false;
+const stoppedByUser = new Set<string>();
 const USDC_ADDRESS = (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc) as Address;
 const SPECIALIST_PRICE_USDC = process.env.SPECIALIST_PRICE_USDC || (chain.network === "base" ? "0.03" : "0.6");
 const SPECIALIST_PRICE = parseUnits(SPECIALIST_PRICE_USDC, 6);
@@ -351,6 +352,13 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     const result = await runCctp({
       taskId: id, role, agentLabel: agentName(role), spec, signal: job.abort.signal, active: live,
       push: (level, text) => { if (live()) indexer.push(level, text); },
+      verifyEscrowLock: async () => {
+        const t = await chain.getTask(id);
+        return `task #${id} holds ${formatUnits(t.budget, 6)} USDC, assigned to ${agentName(role)}`;
+      },
+      explain: async (where, err) => {
+        indexer.mcpTrace(id, where, () => explainError({ message: errMsg(err).slice(0, 600) }));
+      },
       afterBurnVerified: () => {
         if (role !== "primary" || !crashAfterBurn) return;
         crashAfterBurn = false;
@@ -371,6 +379,10 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     job.submitTx = await chain.submitWork(role, id, uri);
     job.phase = "submitted";
     log(role, `task #${id} cross-chain delivery submitted ${job.submitTx}`);
+    if (role === "backup" && stoppedByUser.delete(id.toString()) && !alive.primary) {
+      indexer.push("info", `#${id} Backup Agent finished the stopped task -> Primary Agent process restarted for the next task (its on-chain strike stays recorded)`);
+      await revivePrimary();
+    }
   } catch (e) {
     if (e instanceof AgentHalted || ["halted", "lost", "cancelled"].includes(job.phase)) return;
     if (e instanceof PreflightBlocked) {
@@ -387,7 +399,8 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     const cp = await loadCheckpoint(id.toString());
     indexer.push(lost ? "warn" : "alert", lost
       ? `${agentName(role)} lost cross-chain job #${id} to failover`
-      : `#${id} cross-chain step failed at ${cp?.stage ?? "NEW"}: ${msg.slice(0, 200)} — checkpoint kept, nothing is repeated; Resume retries from here, or Reactive hands it to the backup`);
+      : `#${id} cross-chain step failed at ${cp?.stage ?? "PREFLIGHT_OK"}: ${msg.slice(0, 200)} — checkpoint kept, nothing is repeated; Resume retries from here, or Reactive hands it to the backup`);
+    if (!lost) indexer.mcpTrace(id, `cross-chain failure at ${cp?.stage ?? "PREFLIGHT_OK"}`, () => explainError({ message: msg.slice(0, 600) }));
   }
 }
 
@@ -667,6 +680,21 @@ app.get("/tasks/:taskId/cctp", async (req, res) => {
       attestation: attestation ? { nonce: attestation.nonce, signers: attestation.signers, threshold: attestation.threshold, at: attestation.at, by: attestation.by } : undefined,
     },
   });
+});
+/** Chat Stop button: halts the Primary Agent for real. Its heartbeats stop, so Reactive detects the miss on-chain and fails the task over. */
+app.post("/tasks/:taskId/stop", (req, res) => {
+  const id = String(req.params.taskId);
+  if (!/^\d+$/.test(id)) { res.status(400).json({ error: "bad task id" }); return; }
+  const job = jobs.get(jobKey("primary", BigInt(id))) ?? [...jobs.values()].find((j) => j.taskId.toString() === id);
+  if (!job || job.role !== "primary" || !["auditing", "awaiting_source", "submitting"].includes(job.phase)) {
+    res.status(409).json({ error: job ? (job.role === "backup" ? "The Backup Agent already holds this task; it finishes from the checkpoint." : `Task is ${job.phase}, nothing to stop.`) : "The agent is not running this task." });
+    return;
+  }
+  stoppedByUser.add(id);
+  indexer.push("alert", `#${id} [Stop] Execution halted by user — Primary Agent heartbeats suspended`);
+  killPrimary();
+  indexer.push("reactive", `#${id} Reactive watchdog on ${NETWORK_PROFILE.name === "base" ? "Reactive 1597" : "Lasna 5318007"} is now counting the heartbeat timeout; a miss records a strike and fails over to the Backup Agent`);
+  res.json(statusBody());
 });
 app.post("/demo/crash-after-burn", (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "testnet only" }); return; }

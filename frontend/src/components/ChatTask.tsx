@@ -14,8 +14,24 @@ import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./Ag
 import { Icon } from "./Icons";
 import { TxLink } from "./TaskBoard";
 
+type BadgeId = "base" | "unichain" | "arc" | "circle" | "reactive" | "mcp";
+interface Branch { text: string; hash?: string; base?: string; via?: string; tone?: "warn" }
+const BADGES: Record<BadgeId, { label: string; src: string }> = {
+  base: { label: "Base", src: "/badges/base.svg" },
+  unichain: { label: "Unichain", src: "/badges/unichain.png" },
+  arc: { label: "Arc", src: "/badges/arc.png" },
+  circle: { label: "Circle", src: "/badges/circle.png" },
+  reactive: { label: "Reactive", src: "/badges/reactive.png" },
+  mcp: { label: "Reactive MCP", src: "/badges/reactive.png" },
+};
+const chainBadge = (id?: string): BadgeId => (id === "unichain-sepolia" ? "unichain" : id === "arc-testnet" ? "arc" : "base");
+function Badge({ id }: { id: BadgeId }) {
+  const b = BADGES[id];
+  return <span className={`jr-badge is-${id}`}><img src={b.src} alt="" width={14} height={14} />{b.label}</span>;
+}
+
 type StepState = "done" | "active" | "todo" | "fail";
-interface Step { key: string; title: string; detail?: React.ReactNode; state: StepState; tx?: { hash?: string; base: string; label?: string }[] }
+interface Step { key: string; title: string; detail?: React.ReactNode; state: StepState; badge?: BadgeId; tree?: Branch[]; tx?: { hash?: string; base: string; label?: string }[] }
 
 const usdc = (v?: string | bigint) => Number(formatUnits(BigInt(v ?? 0), 6)).toLocaleString("en-US", { maximumFractionDigits: 4 });
 
@@ -39,6 +55,7 @@ const LIVE: Record<string, string> = {
   attest: "Waiting for Circle's attestation",
   mint: "Minting on the destination chain",
   payout: "Sending USDC to the recipient",
+  rfail: "Reactive is detecting the missed heartbeat",
   watch: "Watching heartbeats and deadlines",
   esc: "Hiring a specialist",
   deliver: "Writing the report",
@@ -142,19 +159,60 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     const by = (x?: { by?: string }) => (x?.by ? ` · by ${x.by.split(" ")[0]} agent` : "");
     const burnOk = !!cp?.burn?.verified, attOk = !!cp?.attestation, mintOk = !!cp?.mint?.verified, delOk = !!cp?.delivery?.verified;
     const work = steps.findIndex((x) => x.key === "work");
-    steps.splice(work + 1, 0,
-      { key: "burn", title: burnOk ? `Burned ${cp!.quote.burnAmount} USDC on ${lbl(sp?.src)}` : cp?.burn?.tx ? "Burn submitted, verifying on the official RPC" : "Burning USDC via CCTP V2",
-        detail: burnOk ? `depositForBurn confirmed with status 1 in block ${cp!.burn!.block}${by(cp!.burn)}. Checkpoint BURN_SUBMITTED saved.` : "The agent's Circle wallet signs depositForBurn. No wallet pop-up for you.",
-        state: burnOk ? "done" : cp ? "active" : "todo", tx: cp?.burn?.tx ? [{ hash: cp.burn.tx, base: SRC, label: "burn" }] : undefined },
-      ...(cp?.failover?.callbackTx ? [{ key: "rfail", title: "Reactive failed the bridge over to the backup agent", detail: "The primary stopped after the burn. Reactive saw the missed heartbeat on-chain, recorded a strike and reassigned the job; the backup resumed from the saved checkpoint.", state: "done" as const,
-        tx: [{ hash: cp.failover.callbackTx, base: B, label: "failover" }, ...(cp.failover.reactiveTx ? [{ hash: cp.failover.reactiveTx, base: R, label: "reactive" }] : [])] }] : []),
-      { key: "attest", title: attOk ? "Circle attestation verified" : "Waiting for Circle's attestation", detail: attOk ? `Iris V2 message matches the burn; ${cp!.attestation!.signers.length} signature(s) from enabled attesters${by(cp!.attestation)}. Checkpoint ATTESTATION_READY.` : "Circle's Iris service signs the burn so it can be minted on the other chain.",
-        state: attOk ? "done" : burnOk ? "active" : "todo" },
-      { key: "mint", title: mintOk ? `Minted on ${lbl(sp?.dst)}` : `Minting on ${lbl(sp?.dst)}`, detail: mintOk ? `receiveMessage confirmed with status 1${cp!.mint!.block ? ` in block ${cp!.mint!.block}` : ""}${by(cp!.mint)}. Checkpoint MINT_SUBMITTED.` : "MessageTransmitterV2.receiveMessage mints the USDC to the agent's Circle wallet.",
-        state: mintOk ? "done" : attOk ? "active" : "todo", tx: cp?.mint?.tx ? [{ hash: cp.mint.tx, base: DST, label: "mint" }] : undefined },
-      { key: "payout", title: delOk ? `Delivered ${sp!.amount} USDC to ${sp!.recipient.slice(0, 6)}…${sp!.recipient.slice(-4)}` : `Sending ${sp?.amount ?? ""} USDC to the recipient`, detail: delOk ? `Exact USDC Transfer verified on ${lbl(sp?.dst)}'s official RPC${by(cp!.delivery)}. Checkpoint TRANSFER_DELIVERED.` : "Exact amount, checked against the official RPC before the task is marked done.",
-        state: delOk ? "done" : mintOk ? "active" : "todo", tx: cp?.delivery?.tx ? [{ hash: cp.delivery.tx, base: DST, label: "delivery" }] : undefined },
-    );
+    const short = (h?: string) => (h ? `${h.slice(0, 10)}…${h.slice(-6)}` : "");
+    const rpcName = (id?: string) => `${lbl(id).replace(" Testnet", "")} RPC`;
+    const flat = (Object.values(acts).flat() as ActivityItem[]).sort((a, b) => a.ts - b.ts);
+    const stopLine = flat.find((it) => it.label.startsWith("[Stop]"));
+    const crashLine = flat.find((it) => it.label.startsWith("Primary Agent crashed"));
+    const strike = flat.find((it) => it.label.startsWith("Strike #"));
+    const fo = cp?.failover?.callbackTx ? cp.failover : failover ? { callbackTx: failover.callbackTx, reactiveTx: failover.reactiveTx } : undefined;
+    const halted = !!stopLine || !!crashLine || !!fo;
+    const lasna = profile.reactiveLabel.replace(/^Reactive\s*/, "") || "Lasna";
+    const srcName = lbl(sp?.src), dstName = lbl(sp?.dst);
+    const rcpt = sp ? `${sp.recipient.slice(0, 6)}…${sp.recipient.slice(-3)}` : "the recipient";
+    const mcp = proof?.mcp ?? [];
+    const health = flat.filter((it) => it.label === "Checked the Reactive watchdog").at(-1);
+    const cctpSteps: Step[] = [
+      { key: "burn", badge: chainBadge(sp?.src), title: burnOk ? `Burned ${cp!.quote.burnAmount} USDC on ${srcName}` : `Preparing to burn ${cp?.quote.burnAmount ?? sp?.amount ?? ""} USDC on ${srcName}`,
+        state: burnOk ? "done" : cp ? "active" : "todo",
+        tree: [
+          ...(cp ? [{ text: "Pre-flight verified: Circle EOA balance & destination gas OK" }] : []),
+          ...(cp && cp.stage !== "PREFLIGHT_OK" ? [{ text: "Escrow lock re-read on Base → checkpoint ESCROW_LOCKED" }] : []),
+          ...(cp?.burn?.tx && !burnOk ? [{ text: "Burn submitted by the Circle EOA, waiting for the receipt on the official RPC" }] : []),
+          ...(burnOk ? [
+            { text: `Successfully burned ${cp!.quote.burnAmount} USDC via CCTP V2${by(cp!.burn)} → checkpoint BURN_VERIFIED` },
+            { text: `Transaction Hash on ${srcName.split(" ")[0]}:`, hash: cp!.burn!.tx, base: SRC, via: `Verified via ${rpcName(sp?.src)} · status 1 · block ${cp!.burn!.block}` },
+          ] : []),
+        ] },
+      ...(halted ? [{ key: "rfail", badge: "reactive" as const, state: (fo ? "done" : "active") as StepState,
+        title: fo ? `Primary Agent stopped — ${lasna} watchdog failed the task over to the Backup Agent` : `Primary Agent stopped — Watchdog monitoring heartbeat timeout on ${lasna}`,
+        tree: [
+          ...(stopLine ? [{ text: stopLine.label, tone: "warn" as const }] : crashLine ? [{ text: "Primary Agent halted after the verified burn (crash simulation)", tone: "warn" as const }] : []),
+          ...(fo ? [{ text: `Missed heartbeat detected on-chain -> ${strike ? strike.label.replace(" for the Primary Agent", "") : "Strike"} recorded for Primary Agent`, hash: fo.reactiveTx, base: R, via: fo.reactiveTx ? `Reactive react() on ${lasna}` : undefined }] : [{ text: "Waiting for the on-chain heartbeat window to expire. No server decides this; the Reactive contract does." }]),
+          ...(fo ? [{ text: "Reactive Callback Tx:", hash: fo.callbackTx, base: B, via: "Failover assigned to Backup Agent · verified via Base RPC" }] : []),
+          ...(fo && cp?.burn?.tx ? [{ text: `Backup Agent resuming from verified burn checkpoint ${short(cp.burn.tx)}` }] : []),
+        ] }] : []),
+      ...(mcp.length || health ? [{ key: "mcp", badge: "mcp" as const, state: "done" as StepState, title: "Reactive MCP diagnostics (mcp.rnk.dev)",
+        tree: [
+          ...(health ? [{ text: `get_rc_health: ${health.meta ?? "checked"}` }] : []),
+          ...mcp.map((t) => ({ text: `${t.tool}${t.label ? ` (${t.label})` : ""}: ${t.verdict} — ${t.summary.slice(0, 170)}`, tone: /OK|REACTED|DELIVERED/.test(t.verdict) ? undefined : ("warn" as const) })),
+        ] }] : []),
+      { key: "attest", badge: "circle", title: attOk ? "Circle Iris V2 attestation verified" : "Waiting for Circle's Iris V2 attestation",
+        state: attOk ? "done" : burnOk ? "active" : "todo",
+        tree: attOk
+          ? [{ text: "Message matches the burn: domains, burn token, recipient and amount" }, { text: `${cp!.attestation!.signers.length}/${cp!.attestation!.threshold ?? cp!.attestation!.signers.length} signatures from enabled attesters${by(cp!.attestation)} → checkpoint ATTESTATION_READY` }]
+          : [{ text: "Polling Iris with exponential backoff; heartbeats stay alive during the wait" }] },
+      { key: "mint", badge: chainBadge(sp?.dst), title: `${delOk ? "Minted" : "Minting"} ${cp?.quote.burnAmount ?? ""} USDC via CCTP V2 & ${delOk ? "delivered" : "delivering"} to ${rcpt}`,
+        state: delOk ? "done" : attOk ? "active" : "todo",
+        tree: [
+          ...(mintOk ? [cp!.mint!.tx
+            ? { text: `Attestation verified & minted on ${dstName}:`, hash: cp!.mint!.tx, base: DST, via: `Verified via ${rpcName(sp?.dst)}${cp!.mint!.block ? ` · block ${cp!.mint!.block}` : ""}${by(cp!.mint)}` }
+            : { text: `Already minted on ${dstName} (CCTP nonce used); duplicate mint skipped` }] : cp?.mint?.tx ? [{ text: "Mint submitted, waiting for the receipt on the official RPC" }] : attOk ? [{ text: "Simulating receiveMessage, then minting from the Circle EOA" }] : []),
+          ...(delOk ? [{ text: `Final ${sp!.amount} USDC transfer confirmed:`, hash: cp!.delivery!.tx, base: DST, via: `Verified via ${rpcName(sp?.dst)}${by(cp!.delivery)} · checkpoint DELIVERY_VERIFIED` }]
+            : mintOk ? [{ text: `Sending exactly ${sp?.amount} USDC to ${sp?.recipient}` }] : []),
+        ] },
+    ];
+    steps.splice(work + 1, 0, ...cctpSteps);
     const w = steps[work]!;
     if (!failover) w.title = delivered || refunded ? "Agent finished the bridge" : beats ? "Agent is running the bridge" : "Waking up the agent";
     if (cp || delivered) w.state = "done";
@@ -343,7 +401,19 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         {visible.map((x) => (
           <li key={x.key} className={`jr-step is-${x.state}`}>
             <div className="min-w-0 flex-1">
-              <div className="jr-title">{x.title}</div>
+              <div className="jr-title">{x.badge && <Badge id={x.badge} />}{x.title}</div>
+              {!!x.tree?.length && (
+                <ul className="jr-tree">
+                  {x.tree.map((b, i) => (
+                    <li key={i} className={b.tone === "warn" ? "is-warn" : undefined}>
+                      <span className="jr-branch" aria-hidden="true">{i === x.tree!.length - 1 ? "└─" : "├─"}</span>
+                      <span className="min-w-0">
+                        {b.text}{b.hash && <> <TxLink hash={b.hash} base={b.base ?? B} /></>}{b.via && <span className="jr-via"> ({b.via})</span>}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {x.detail && <div className="jr-detail">{x.detail}</div>}
               {!!x.tx?.length && (
                 <div className="jr-tx">

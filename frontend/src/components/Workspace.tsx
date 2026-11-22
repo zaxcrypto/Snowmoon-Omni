@@ -1,7 +1,7 @@
 "use client";
 
 import { useConnectModal } from "@rainbow-me/rainbowkit";
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
@@ -23,7 +23,7 @@ import {
   type TimerPreset,
 } from "@/lib/config";
 import { errorMessage, formatUsdc } from "@/lib/format";
-import { reactiveOffline, useAgentStatus, useReactiveMcp, useTx, useUsdc } from "@/lib/hooks";
+import { reactiveOffline, useAgentStatus, useReactiveMcp, useTasks, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Icon } from "./Icons";
 import { ChatTask } from "./ChatTask";
@@ -378,8 +378,45 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     textarea.current?.focus();
   }
 
+  /** The newest task of this chat that is still executing on-chain (0 open, 1 primary working, 2 reassigned to backup). */
+  const { data: chainTasks } = useTasks();
+  const liveTask = useMemo(() => {
+    for (let i = thread.length - 1; i >= 0; i--) {
+      const m = thread[i]!;
+      if (m.role !== "task") continue;
+      const t = chainTasks?.tasks.find((x) => x.id === m.taskId);
+      if (!t) return { id: m.taskId, status: 0 };
+      if (Number(t.status) <= 2) return { id: m.taskId, status: Number(t.status) };
+    }
+    return null;
+  }, [thread, chainTasks]);
+  const [stopped, setStopped] = useState<Record<string, true>>({});
+  const [stopping, setStopping] = useState(false);
+  const chatAbort = useRef<AbortController | null>(null);
+  const paused = useRef<{ draft: Draft; extra?: { target?: string; chain?: string; budget?: string }; cctp?: CctpFields } | null>(null);
+  const stopHandled = !!liveTask && (!!stopped[liveTask.id.toString()] || liveTask.status === 2);
+
+  async function stopLive() {
+    if (thinking && chatAbort.current) { chatAbort.current.abort(); return; }
+    if (!liveTask || stopHandled || stopping) return;
+    setStopping(true);
+    try {
+      const res = await fetch(`${profile.agentUrl}/tasks/${liveTask.id}/stop`, { method: "POST" });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) throw new Error(body.error ?? `agent responded ${res.status}`);
+      setStopped((s) => ({ ...s, [liveTask.id.toString()]: true }));
+    } catch (e) {
+      showToast(`Stop failed: ${errorMessage(e)}`);
+    } finally {
+      setStopping(false);
+    }
+  }
+
   async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }, cctp?: CctpFields) {
     setThinking(true);
+    const ac = new AbortController();
+    chatAbort.current = ac;
+    paused.current = null;
     try {
       const history = thread.flatMap((m) =>
         m.role === "user"
@@ -389,6 +426,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
       const message = encodeSpec(d.capability, d.text, d.files).replace(/^\[snowmoon:[^\]]+\]\s*/, "");
       const res = await fetch(`${profile.agentUrl}/chat`, {
         method: "POST",
+        signal: ac.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(budgetPicked && validBudget ? { budget } : {}) }),
       });
@@ -402,8 +440,12 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
       }
       push({ role: "assistant", data: result, draft: d });
     } catch (e) {
-      showToast(`Chat failed: ${errorMessage(e)}`);
+      if (ac.signal.aborted) {
+        paused.current = { draft: d, extra, cctp };
+        push({ role: "error", text: "[Stop] Paused before escrow lock. Nothing was sent on-chain and no USDC moved. Type \"continue\" to resume from here." });
+      } else showToast(`Chat failed: ${errorMessage(e)}`);
     } finally {
+      chatAbort.current = null;
       setThinking(false);
     }
   }
@@ -478,7 +520,15 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     if (busy) return;
     const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : "", picked: capPicked || budgetPicked };
     if (!d.text && !d.files.length) return;
+    if (liveTask) { showToast(`Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
     setNotice("");
+    if (/^\s*(continue|resume)\s*[.!]?\s*$/i.test(d.text) && !d.files.length && paused.current) {
+      const p = paused.current;
+      push({ role: "user", draft: d, mode: "chat" });
+      setText("");
+      await runChat(p.draft, p.extra, p.cctp);
+      return;
+    }
     push({ role: "user", draft: d, mode: "chat" });
     setText("");
     setFiles([]);
@@ -642,9 +692,23 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                     </div>
                   )}
                 </div>
-                <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label="Send" title={sendLabel}>
-                  <Icon name="send" size={16} />
-                </button>
+                {liveTask || thinking ? (
+                  <button
+                    className="send-btn stop-btn"
+                    disabled={stopping || (!thinking && stopHandled)}
+                    onClick={() => void stopLive()}
+                    aria-label="Stop"
+                    title={thinking ? "Stop — pause before anything is locked" : stopHandled
+                      ? (liveTask!.status === 2 ? `Task #${liveTask!.id} was handed to the Backup Agent by Reactive; it finishes from the saved checkpoint` : `Primary Agent stopped on task #${liveTask!.id}. Reactive is detecting the missed heartbeat and will fail over to the Backup Agent`)
+                      : `Stop task #${liveTask!.id}: halts the Primary Agent. Reactive detects the missed heartbeat and the Backup Agent finishes from the saved checkpoint`}
+                  >
+                    <Icon name="stop" size={14} />
+                  </button>
+                ) : (
+                  <button className="send-btn" disabled={busy || (!text.trim() && !files.length)} onClick={() => void submit()} aria-label="Send" title={sendLabel}>
+                    <Icon name="send" size={16} />
+                  </button>
+                )}
               </div>
             </div>
           </div>

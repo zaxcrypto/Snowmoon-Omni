@@ -450,7 +450,7 @@ export function useCircleWallet(enabled = true) {
 
 export interface CctpTxStep { circleId?: string; tx?: string; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
 export interface CctpCheckpoint {
-  taskId: string; stage: "NEW" | "BURN_SUBMITTED" | "ATTESTATION_READY" | "MINT_SUBMITTED" | "TRANSFER_DELIVERED";
+  taskId: string; stage: "PREFLIGHT_OK" | "ESCROW_LOCKED" | "BURN_VERIFIED" | "ATTESTATION_READY" | "MINT_VERIFIED" | "DELIVERY_VERIFIED";
   spec: { src: string; dst: string; amount: string; recipient: Address }; wallet: Address;
   quote: { feeBps: number; maxFee: string; burnAmount: string; finality: number };
   approve?: CctpTxStep; burn?: CctpTxStep; mint?: CctpTxStep; delivery?: CctpTxStep;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createPublicClient, erc20Abi, formatUnits, http, type Address, type Hex } from "viem";
+import { createPublicClient, erc20Abi, fallback, formatUnits, http, type Address, type Hex } from "viem";
 import { parseUnits } from "viem";
 import { arcTestnet, baseSepolia, unichainSepolia } from "viem/chains";
 import { initiateDeveloperControlledWalletsClient } from "@circle-fin/developer-controlled-wallets";
@@ -47,12 +47,31 @@ export const CCTP_CHAINS: Record<CctpChainId, CctpChain> = {
 CCTP_CHAINS["arc-testnet"].explorer = "https://explorer.testnet.arc.io";
 export const CCTP_CHAIN_IDS = Object.keys(CCTP_CHAINS) as CctpChainId[];
 
+const FALLBACK_RPCS: Record<CctpChainId, string[]> = {
+  "base-sepolia": ["https://base-sepolia-rpc.publicnode.com"],
+  "unichain-sepolia": ["https://unichain-sepolia-rpc.publicnode.com"],
+  "arc-testnet": ["https://rpc.testnet.arc.network", "https://arc-testnet.drpc.org"],
+};
+
+/** Retries a flaky RPC/API call with exponential backoff (0.8s, 1.6s, 3.2s, … capped at 15s). */
+export async function withBackoff<T>(fn: () => Promise<T>, tries = 5, onRetry?: (attempt: number, err: unknown) => void): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await fn(); } catch (e) {
+      if (i >= tries - 1) throw e;
+      onRetry?.(i + 1, e);
+      await new Promise((r) => setTimeout(r, Math.min(15_000, 800 * 2 ** i)));
+    }
+  }
+}
+
 const clients = new Map<CctpChainId, ReturnType<typeof createPublicClient>>();
 export function rpcClient(id: CctpChainId) {
   let c = clients.get(id);
   if (!c) {
     const ch = CCTP_CHAINS[id];
-    c = createPublicClient({ chain: ch.viemChain, transport: http(ch.rpc, { retryCount: 3, timeout: 20_000 }) }) as ReturnType<typeof createPublicClient>;
+    // Official RPC first; a second public endpoint only takes over when the official one errors or times out.
+    const urls = [ch.rpc, ...FALLBACK_RPCS[id].filter((u) => u !== ch.rpc)];
+    c = createPublicClient({ chain: ch.viemChain, transport: fallback(urls.map((u) => http(u, { retryCount: 3, retryDelay: 400, timeout: 20_000 })), { rank: false }) }) as ReturnType<typeof createPublicClient>;
     clients.set(id, c);
   }
   return c;
