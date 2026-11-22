@@ -113,8 +113,8 @@ export function Header() {
                 <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
               </button>
               {walletOpen && <div id="circle-wallet-popover" className="popover header-wallet-popover p-3" role="dialog" aria-label="Circle wallet">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="mono text-xs">{circle.wallet.address}</span>
+                <div className="header-wallet-address-row">
+                  <span className="header-wallet-address mono text-xs">{circle.wallet.address}</span>
                   <button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button>
                 </div>
                 {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => (

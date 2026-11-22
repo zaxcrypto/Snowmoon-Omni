@@ -52,6 +52,35 @@ interface ChatResponse {
 
 interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId; budget: string; picked?: boolean; spec?: string }
 
+interface BudgetValue { value: string; valid: boolean }
+
+function isValidBudgetValue(value: string): boolean {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 && /^\d+(\.\d{1,6})?$/.test(value);
+}
+
+function normalizeBudgetValue(raw: string): BudgetValue {
+  const rawValue = raw.trim().replace(/\s*USDC$/i, "");
+  const commasValid = !rawValue.includes(",") || /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(rawValue);
+  const value = rawValue.replace(/,/g, "");
+  if (!commasValid || !isValidBudgetValue(value)) return { value, valid: false };
+  const [whole, fraction] = value.split(".");
+  const normalizedWhole = whole!.replace(/^0+(?=\d)/, "");
+  const normalizedFraction = fraction?.replace(/0+$/, "");
+  return { value: normalizedFraction ? `${normalizedWhole}.${normalizedFraction}` : normalizedWhole, valid: true };
+}
+
+function explicitPromptBudget(text: string): BudgetValue | undefined {
+  const prompt = text.replace(/\n*\[intake answers\][^\n]*/g, "");
+  const match = /(?<![\d,.])([+-]?(?:[\d,]+(?:\.\d*)?|\.\d+))\s*USDC\b/i.exec(prompt);
+  return match ? normalizeBudgetValue(match[1]!) : undefined;
+}
+
+function budgetFieldValue(raw: string): BudgetValue {
+  const match = /(?<![\d,.])([+-]?(?:[\d,]+(?:\.\d*)?|\.\d+))/.exec(raw);
+  return match ? normalizeBudgetValue(match[1]!) : { value: raw.trim(), valid: false };
+}
+
 type Msg =
   | { id: number; role: "user"; draft: Draft; mode: Mode }
   | { id: number; role: "assistant"; data: ChatResponse; draft: Draft }
@@ -63,6 +92,7 @@ type NewMsg = Msg extends infer M ? (M extends Msg ? Omit<M, "id"> : never) : ne
 const ACCEPT = ATTACHMENT_ACCEPT;
 const MAX_FILE_BYTES = 200_000;
 const MAX_FILES = 4;
+const BUDGET_VALIDATION_NOTE = "Choose a USDC budget.";
 let nextId = 1;
 
 function usePopover() {
@@ -215,7 +245,7 @@ function CrossChainCard({ m, busy, lockedTask, network, onRecheck, onLock }: {
   );
 }
 
-function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, network, budget, busy, lockedTask }: {
+function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, network, busy, lockedTask }: {
   onCctpRecheck: (draft: Draft, fields: CctpFields) => void;
   onCctpLock: (draft: Draft, fee: string, fields: CctpFields) => void;
   m: Extract<Msg, { role: "assistant" }>;
@@ -223,12 +253,11 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   onLock: (draft: Draft) => void;
   onIntake: (draft: Draft, params: { target?: string; chain?: string; budget?: string }) => void;
   network: string;
-  budget: string;
   busy: boolean;
 }) {
   const task = m.data.task;
   const taskBudget = lockedTask?.draft.budget || m.draft.budget || task?.recommendedBudget || "";
-  const selectedBudget = budget || taskBudget;
+  const selectedBudget = taskBudget;
   const rc = useReactiveMcp().data?.current;
   const rcDown = reactiveOffline(rc);
   return (
@@ -343,7 +372,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   const primary = profile.primaryAgent ?? agent?.agents?.primary ?? "";
   const backup = profile.backupAgent ?? agent?.agents?.backup ?? "";
   const budgetNum = Number(budget);
-  const validBudget = Number.isFinite(budgetNum) && budgetNum > 0 && /^\d+(\.\d{1,6})?$/.test(budget);
+  const validBudget = isValidBudgetValue(budget);
   const tier = profile.tiers[profile.tierIndexForBudget(validBudget ? budgetNum : 0)];
   const busy = thinking || !!tx.pending;
 
@@ -376,6 +405,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
 
   function onTextChange(v: string) {
     setText(v);
+    setNotice("");
     const at = /(^|\s)@([\w-]*)$/.exec(v);
     if (at) { setCapFilter(at[2] ?? ""); pop.setOpen("cap"); }
     else if (pop.open === "cap" && capFilter) { setCapFilter(""); pop.setOpen(null); }
@@ -426,6 +456,35 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   }
 
   async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }, cctp?: CctpFields) {
+    const promptBudget = explicitPromptBudget(d.text);
+    const draftBudget = d.budget ? normalizeBudgetValue(d.budget) : undefined;
+    const extraBudget = extra?.budget ? budgetFieldValue(extra.budget) : undefined;
+    if (promptBudget && !promptBudget.valid) {
+      setBudget(promptBudget.value);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    if (!promptBudget && d.budget && !draftBudget?.valid) {
+      setBudget(draftBudget?.value ?? d.budget);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    if (!promptBudget && !d.budget && extra?.budget && !extraBudget?.valid) {
+      setBudget(extraBudget?.value ?? extra.budget);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    const requestBudget = promptBudget?.value ?? draftBudget?.value ?? extraBudget?.value;
+    setNotice("");
     setThinking(true);
     const ac = new AbortController();
     chatAbort.current = ac;
@@ -441,17 +500,38 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
         method: "POST",
         signal: ac.signal,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(budgetPicked && validBudget ? { budget } : {}) }),
+        body: JSON.stringify({ capability: d.capability, message, history, ...(extra ?? {}), ...(cctp ? { cctp } : {}), ...(requestBudget ? { budget: requestBudget } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((body as { error?: string }).error ?? `agent responded ${res.status}`);
       const result = body as ChatResponse;
+      const returnedBudgetValue = result.fields?.budget || result.task?.recommendedBudget;
+      const returnedBudget = returnedBudgetValue ? budgetFieldValue(returnedBudgetValue) : undefined;
+      const resolvedBudget = promptBudget?.value ?? requestBudget ?? returnedBudget?.value ?? "";
+      const invalidReturnedBudget = !promptBudget && !requestBudget && returnedBudget && !returnedBudget.valid;
+      const resolvedDraft = { ...d, budget: invalidReturnedBudget ? returnedBudget.value : resolvedBudget };
+      const response = result.fields && resolvedBudget
+        ? { ...result, fields: { ...result.fields, budget: resolvedBudget } }
+        : result;
+      if (resolvedDraft.budget) {
+        setBudget(resolvedDraft.budget);
+        setBudgetPicked(true);
+        setCustomBudgetOpen(!budgets.some((item) => Number(item.v) === Number(resolvedDraft.budget)));
+      }
+      if (invalidReturnedBudget) {
+        setNotice(BUDGET_VALIDATION_NOTE);
+        showToast(BUDGET_VALIDATION_NOTE);
+      }
+      if (resolvedDraft.budget !== d.budget) {
+        setThread((current) => current.map((item) =>
+          item.role === "user" && item.draft === d ? { ...item, draft: resolvedDraft } : item,
+        ));
+      }
       if (result.intent === "ACTIONABLE_TASK" && result.task) {
         setCapability(result.task.capability);
         setCapPicked(true);
-        if (extra?.budget) { setBudget(extra.budget); setBudgetPicked(true); } else setBudgetPicked(false);
       }
-      push({ role: "assistant", data: result, draft: d });
+      push({ role: "assistant", data: response, draft: resolvedDraft });
     } catch (e) {
       if (ac.signal.aborted) {
         paused.current = { draft: d, extra, cctp };
@@ -464,14 +544,14 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   }
 
   function taskProblem(d: Draft): string {
-    const amount = Number(d.budget);
     const spec = d.spec ?? encodeSpec(d.capability, d.text, d.files);
     if (!profile.escrowAddress || !profile.usdcAddress) return "Contract addresses are not configured.";
     if (!isConnected) return "connect";
     if (!isAddress(primary)) return "Primary worker address is invalid (Settings → Worker routing).";
     if (backup && !isAddress(backup)) return "Backup worker address is invalid.";
     if (backup && backup.toLowerCase() === primary.toLowerCase()) return "Primary and backup workers must differ.";
-    if (!Number.isFinite(amount) || amount <= 0) return "Choose a USDC budget.";
+    if (!isValidBudgetValue(d.budget)) return BUDGET_VALIDATION_NOTE;
+    const amount = Number(d.budget);
     if (spec.length > MAX_SPEC_CHARS) return `This task is ${spec.length.toLocaleString()} characters; on-chain specs are capped at ${MAX_SPEC_CHARS.toLocaleString()}. Link large code on GitHub instead.`;
     if (profile.id === "testnet" && !circleUser?.wallet) return "Set up your Circle Agent Wallet before locking a testnet task.";
     if (profile.id === "testnet") {
@@ -486,7 +566,11 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   async function lockTask(d: Draft) {
     const problem = taskProblem(d);
     if (problem === "connect") { openConnectModal?.(); return; }
-    if (problem) { showToast(problem); return; }
+    if (problem) {
+      if (problem === BUDGET_VALIDATION_NOTE) setNotice(problem);
+      showToast(problem);
+      return;
+    }
     if (reactiveOffline(rcHealth)) { showToast("The Reactive watchdog is offline right now, so locking is paused. Nothing was sent."); return; }
     const amount = parseUnits(d.budget, USDC_DECIMALS);
     const timers = TIMER_PRESETS[preset];
@@ -555,9 +639,38 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
 
   async function submit() {
     if (busy) return;
-    const d: Draft = { text: text.trim(), files, capability, budget: validBudget ? budget : "", picked: capPicked || budgetPicked };
-    if (!d.text && !d.files.length) return;
+    const prompt = text.trim();
+    if (!prompt && !files.length) return;
     if (liveTask) { showToast(stopHandled ? `Task #${liveTask.id} is being finished by the Backup Agent. You can send a new task once it is delivered.` : `Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
+    const promptBudget = explicitPromptBudget(prompt);
+    const composerBudget = budgetPicked ? normalizeBudgetValue(budget) : undefined;
+    if (promptBudget && !promptBudget.valid) {
+      setBudget(promptBudget.value);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    if (!promptBudget && budgetPicked && !composerBudget?.valid) {
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    const selectedBudget = promptBudget?.value ?? composerBudget?.value ?? "";
+    if (promptBudget) {
+      setBudget(selectedBudget);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(!budgets.some((item) => Number(item.v) === Number(selectedBudget)));
+    }
+    const d: Draft = {
+      text: prompt,
+      files,
+      capability,
+      budget: selectedBudget,
+      picked: capPicked || !!selectedBudget,
+    };
     setNotice("");
     if (/^\s*(continue|resume)\s*[.!]?\s*$/i.test(d.text) && !d.files.length && paused.current) {
       const p = paused.current;
@@ -581,11 +694,41 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
         if (hit) prior[hit[1] as "target" | "chain" | "budget"] = hit[2]!.replace(/\s*USDC$/i, "");
       }
     }
-    const params = { ...prior, ...Object.fromEntries(Object.entries(answers).filter(([, v]) => v)) } as { target?: string; chain?: string; budget?: string };
+    const promptBudget = explicitPromptBudget(draft.text);
+    const rawBudget = answers.budget || prior.budget || draft.budget;
+    const intakeBudget = rawBudget ? budgetFieldValue(rawBudget) : undefined;
+    if (promptBudget && !promptBudget.valid) {
+      setBudget(promptBudget.value);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    if (!promptBudget && rawBudget && !intakeBudget?.valid) {
+      setBudget(intakeBudget?.value ?? rawBudget);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(true);
+      setNotice(BUDGET_VALIDATION_NOTE);
+      showToast(BUDGET_VALIDATION_NOTE);
+      return;
+    }
+    const selectedBudget = promptBudget?.value ?? intakeBudget?.value ?? "";
+    const params = {
+      ...prior,
+      ...Object.fromEntries(Object.entries(answers).filter(([, v]) => v)),
+      ...(selectedBudget ? { budget: selectedBudget } : {}),
+    } as { target?: string; chain?: string; budget?: string };
     const bits = [params.target && `target: ${params.target}`, params.chain && `chain: ${params.chain}`, params.budget && `budget: ${params.budget} USDC`].filter(Boolean).join(" · ");
-    const d: Draft = { ...draft, text: `${draft.text.replace(/\n*\[intake answers\][^\n]*/g, "")}
+    const d: Draft = { ...draft, budget: selectedBudget || draft.budget, text: `${draft.text.replace(/\n*\[intake answers\][^\n]*/g, "")}
 
 [intake answers] ${bits}`, picked: true };
+    if (d.budget) {
+      setBudget(d.budget);
+      setBudgetPicked(true);
+      setCustomBudgetOpen(!budgets.some((item) => Number(item.v) === Number(d.budget)));
+    }
+    setNotice("");
     push({ role: "user", draft: d, mode: "chat" });
     await runChat(d, params);
   }
@@ -642,7 +785,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} budget={budget} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f)} />
+              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f)} />
             ) : m.role === "task" ? (
               <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} />
             ) : (
@@ -695,6 +838,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
               placeholder={empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"}
               aria-label="Task prompt"
             />
+            {notice && <div className="mt-1 text-[11px] text-neg" role="alert">{notice}</div>}
             <div className="composer-bar">
               <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
               <button className="icon-btn" title="Attach .sol .rs .ts .js .py .md files" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
@@ -740,7 +884,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
               <div className="ml-auto flex items-center gap-1.5">
                 <div className="relative">
                   <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={profile.id === "testnet" ? `${budget || "Amount"} USDC · ${TIMER_PRESETS[preset].label}` : `${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
-                    <Icon name="dots" size={13} /> {budgetPicked && validBudget ? profile.id === "testnet" ? `${budget} USDC` : `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
+                    <Icon name="dots" size={13} /> {budgetPicked && budget ? profile.id === "testnet" ? `${budget} USDC` : `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
                   </button>
                   {pop.open === "budget" && (
                     <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
@@ -749,9 +893,9 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                         {budgets.map((b) => {
                           const t = profile.tiers[profile.tierIndexForBudget(Number(b.v))];
                           return profile.id === "testnet" ? (
-                            <button key={b.v} className={`pill ${budget === b.v ? "pill-on" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setCustomBudgetOpen(false); }}>{b.label}</button>
+                            <button key={b.v} className={`pill ${budget === b.v ? "pill-on" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setCustomBudgetOpen(false); setNotice(""); }}>{b.label}</button>
                           ) : (
-                            <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => setBudget(b.v)}>
+                            <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setNotice(""); }}>
                               <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
                             </button>
                           );
@@ -760,11 +904,11 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
                       {profile.id === "testnet" ? <>
                         <button className={`pill mt-2 ${customBudgetOpen ? "pill-on" : ""}`} onClick={() => setCustomBudgetOpen((open) => !open)}>Custom</button>
                         <div className={`overflow-hidden transition-all duration-200 ${customBudgetOpen ? "mt-2 max-h-12 opacity-100" : "max-h-0 opacity-0"}`}>
-                          <input className="field num !w-full !rounded-full !px-3 !py-1.5 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); }} aria-label="Custom USDC budget" placeholder="Amount in USDC" />
+                          <input className="field num !w-full !rounded-full !px-3 !py-1.5 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" placeholder="Amount in USDC" />
                         </div>
                       </> : <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
                         Custom
-                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); }} aria-label="Custom USDC budget" />
+                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" />
                         USDC
                       </label>}
                       <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
