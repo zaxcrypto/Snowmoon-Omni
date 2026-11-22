@@ -29,5 +29,5 @@ export const NETWORK_PROFILE = NETWORK_NAME === "base"
       reactiveRpcUrl: process.env.REACTIVE_LASNA_RPC_URL || "https://lasna-rpc.rnk.dev/",
       reactiveExplorer: "https://lasna.reactscan.net",
       identityRegistry: "0x8004A818BFB912233c491871b3d84c89A494BD9e",
-      defaultUsdc: "",
+      defaultUsdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
     };

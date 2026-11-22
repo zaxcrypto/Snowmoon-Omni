@@ -6,6 +6,7 @@ import pg from "pg";
 
 const URL = process.env.DATABASE_URL || process.env.SUPABASE_DB_URI || "";
 let pool: pg.Pool | null = null;
+const volatileClaims = new Set<string>();
 
 export async function initDb(): Promise<boolean> {
   if (!URL) return false;
@@ -51,6 +52,20 @@ export async function kvSet(key: string, value: string): Promise<void> {
       [key, value],
     )
     .catch(() => {});
+}
+
+export async function kvSetIfAbsent(key: string, value: string): Promise<boolean> {
+  if (!pool) {
+    if (volatileClaims.has(key)) return false;
+    volatileClaims.add(key);
+    return true;
+  }
+  const result = await pool.query(
+    `insert into kv_store(key, value) values ($1, $2)
+     on conflict (key) do nothing`,
+    [key, value],
+  );
+  return result.rowCount === 1;
 }
 
 export async function kvGet(key: string): Promise<string | null> {

@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import cors from "cors";
-import { createWalletClient, formatUnits, http, parseUnits, verifyMessage, type Address, type Hex } from "viem";
+import { createWalletClient, formatUnits, getAddress, http, isAddress, parseEventLogs, parseUnits, verifyMessage, zeroAddress, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import express from "express";
 import {
@@ -26,9 +26,12 @@ import {
 } from "./x402.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
-import { initDb, kvGet, kvKeys, kvSet } from "./db.js";
+import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
-import { circleMissingEnv, walletOverview } from "./circle.js";
+import {
+  CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet,
+  getUserCircleWallet, rpcClient, verifyOnRpc, walletOverview,
+} from "./circle.js";
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
   parseCctpSpec, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
@@ -350,7 +353,7 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
       indexer.push(h.error ? "warn" : "reactive", `#${id} Backup checked Reactive MCP get_rc_health before resuming: ${describeHealth(h)}`);
     }
     const result = await runCctp({
-      taskId: id, role, agentLabel: agentName(role), spec, signal: job.abort.signal, active: live,
+      taskId: id, role, agentLabel: agentName(role), spec, signal: job.abort.signal, active: live, client: task.client,
       push: (level, text) => { if (live()) indexer.push(level, text); },
       verifyEscrowLock: async () => {
         const t = await chain.getTask(id);
@@ -656,13 +659,132 @@ app.get("/circle/wallet", async (req, res) => {
   if (!walletCache || Date.now() - walletCache.at > 15_000 || req.query.fresh) walletCache = { at: Date.now(), body: await walletOverview() };
   res.json({ enabled: true, checkedAt: new Date(walletCache.at).toISOString(), ...walletCache.body });
 });
+async function userWalletResponse(owner: Address) {
+  const wallet = await getUserCircleWallet(owner);
+  const address = wallet?.address ?? owner;
+  const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, address)));
+  return {
+    wallet: wallet ? { address: wallet.address, walletIds: wallet.ids } : null,
+    balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas, error: row.error }])),
+  };
+}
+app.get("/circle/user-wallet", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle user wallets are testnet-only" }); return; }
+  const rawOwner = String(req.query.owner ?? "");
+  if (!isAddress(rawOwner)) { res.status(400).json({ error: "valid owner address required" }); return; }
+  try { res.json(await userWalletResponse(getAddress(rawOwner))); }
+  catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
+});
+app.post("/circle/user-wallet", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle user wallets are testnet-only" }); return; }
+  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown };
+  if (typeof body.owner !== "string" || !isAddress(body.owner) || typeof body.message !== "string" || typeof body.signature !== "string") {
+    res.status(400).json({ error: "owner, message and signature are required" }); return;
+  }
+  const owner = getAddress(body.owner);
+  const match = /^SnowMoon Omni: setup Circle Agent Wallet\nOwner: (0x[0-9a-fA-F]{40})\nTimestamp: (.+)$/.exec(body.message);
+  const timestamp = match?.[2] ?? "";
+  const parsedAt = Date.parse(timestamp);
+  if (!match || match[1]!.toLowerCase() !== owner.toLowerCase() || !Number.isFinite(parsedAt)
+    || new Date(parsedAt).toISOString() !== timestamp || Math.abs(Date.now() - parsedAt) > 10 * 60_000) {
+    res.status(400).json({ error: "message must contain this owner and a current ISO timestamp" }); return;
+  }
+  const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
+  try {
+    const result = await ensureUserCircleWallet(owner);
+    const response = await userWalletResponse(owner);
+    res.json({ ...response, steps: result.steps });
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
+});
+const circleExecParamsHash = (params: unknown) => createHash("sha256").update(JSON.stringify(params)).digest("hex");
+app.post("/circle/exec", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle execution is testnet-only" }); return; }
+  const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown };
+  if (typeof body.owner !== "string" || !isAddress(body.owner) || typeof body.message !== "string"
+    || typeof body.signature !== "string" || !/^0x[0-9a-fA-F]+$/.test(body.signature)
+    || !["lock", "accept", "reject"].includes(String(body.action))
+    || !body.params || typeof body.params !== "object" || Array.isArray(body.params)) {
+    res.status(400).json({ error: "owner, message, signature, action and object params are required" }); return;
+  }
+  const owner = getAddress(body.owner);
+  const action = body.action as "lock" | "accept" | "reject";
+  const params = body.params as Record<string, unknown>;
+  const paramsHash = circleExecParamsHash(params);
+  const match = /^SnowMoon Omni Circle Execution\nOwner: (0x[0-9a-fA-F]{40})\nAction: (lock|accept|reject)\nParams-SHA256: ([0-9a-f]{64})\nTimestamp: (.+)$/.exec(body.message);
+  const timestamp = match?.[4] ?? "";
+  const parsedAt = Date.parse(timestamp);
+  if (!match || match[1]!.toLowerCase() !== owner.toLowerCase() || match[2] !== action || match[3] !== paramsHash
+    || !Number.isFinite(parsedAt) || new Date(parsedAt).toISOString() !== timestamp || Math.abs(Date.now() - parsedAt) > 10 * 60_000) {
+    res.status(400).json({ error: "signed message does not match owner, action, params or a current ISO timestamp" }); return;
+  }
+  const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
+  if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
+  const requestHash = createHash("sha256").update(body.message).digest("hex");
+  const nonceKey = `circle:exec:nonce:${owner.toLowerCase()}:${requestHash}`;
+  try {
+    if (!await kvSetIfAbsent(nonceKey, new Date().toISOString())) {
+      res.status(409).json({ error: "signed request has already been used" }); return;
+    }
+    const wallet = await getUserCircleWallet(owner);
+    if (!wallet) { res.status(409).json({ error: "set up the owner's Circle Agent Wallet first" }); return; }
+    if (action === "lock") {
+      const primary = typeof params.primary === "string" && isAddress(params.primary) ? getAddress(params.primary) : null;
+      const backup = typeof params.backup === "string" && isAddress(params.backup) ? getAddress(params.backup) : zeroAddress;
+      const amount = typeof params.amount === "string" && /^\d+$/.test(params.amount) ? BigInt(params.amount) : 0n;
+      const heartbeat = typeof params.heartbeat === "string" && /^\d+$/.test(params.heartbeat) ? params.heartbeat : "";
+      const execution = typeof params.execution === "string" && /^\d+$/.test(params.execution) ? params.execution : "";
+      const review = typeof params.review === "string" && /^\d+$/.test(params.review) ? params.review : "";
+      const target = typeof params.target === "string" ? params.target : "";
+      if (!primary || !amount || !heartbeat || !execution || !review || !target || target.length > 200_000) {
+        res.status(400).json({ error: "lock params are invalid" }); return;
+      }
+      if (await chain.usdcBalance(wallet.address) < amount) { res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
+      const approve = await circleExecute("base-sepolia", `circle-exec:${requestHash}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
+      if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
+      const create = await circleExecute("base-sepolia", `circle-exec:${requestHash}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
+        [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
+      if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
+      const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
+      const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
+      if (!created) throw new Error(`TaskCreated event missing from verified transaction ${create.txHash}`);
+      res.json({ action, taskId: created.args.taskId.toString(), txs: { approve: approve.txHash, create: create.txHash } });
+      return;
+    }
+    const taskId = typeof params.taskId === "string" && /^\d+$/.test(params.taskId) ? BigInt(params.taskId) : 0n;
+    if (!taskId) { res.status(400).json({ error: "taskId is required" }); return; }
+    const task = await chain.getTask(taskId).catch(() => null);
+    if (!task) { res.status(404).json({ error: "unknown task" }); return; }
+    if (task.client.toLowerCase() !== wallet.address.toLowerCase()) { res.status(403).json({ error: "task is not owned by this Circle wallet" }); return; }
+    if (action === "accept") {
+      if (Number(task.status) !== TaskStatus.SUBMITTED) { res.status(409).json({ error: "task is not awaiting review" }); return; }
+      const result = await circleExecute("base-sepolia", `circle-exec:${requestHash}:accept`, chain.escrow, "approveWork(uint256)", [taskId.toString()], undefined, undefined, wallet);
+      const verified = await verifyOnRpc("base-sepolia", result.txHash);
+      if (!verified.ok) throw new Error(`approval ${result.txHash} failed RPC verification`);
+      res.json({ action, taskId: taskId.toString(), tx: result.txHash });
+      return;
+    }
+    if (Number(task.status) !== TaskStatus.SUBMITTED) { res.status(409).json({ error: "task is not awaiting review" }); return; }
+    const reason = typeof params.reason === "string" ? params.reason.trim().slice(0, 500) : "";
+    if (!reason) { res.status(400).json({ error: "a rejection reason is required" }); return; }
+    if (await kvGet(`dispute:${taskId}`)) { res.status(409).json({ error: "task already has a recorded dispute" }); return; }
+    const dispute = { taskId: taskId.toString(), client: task.client, owner, reason, signature: body.signature, at: new Date().toISOString() };
+    const disputeJson = JSON.stringify(dispute, null, 2);
+    await kvSet(`dispute:${taskId}`, disputeJson);
+    await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
+    await writeFile(disputePath(taskId.toString()), disputeJson, "utf8").catch(() => {});
+    indexer.push("warn", `Audit #${taskId} rejected by the client: signed Circle owner request recorded`);
+    res.json({ action, ...dispute, refund: await issueRefund(taskId.toString(), task) });
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
+});
 app.post("/cctp/preflight", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "cross-chain tasks are testnet-only" }); return; }
   const b = (req.body ?? {}) as Record<string, unknown>;
   const fields: CctpFields = {};
   for (const k of ["src", "dst", "amount", "recipient"] as const) if (typeof b[k] === "string" && (b[k] as string).trim()) fields[k] = (b[k] as string).trim();
   try {
-    const pf = await runPreflight(fields);
+    const owner = typeof b.owner === "string" && isAddress(b.owner) ? getAddress(b.owner) : undefined;
+    const pf = await runPreflight(fields, [], owner ? { owner } : {});
     res.json({ ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null });
   } catch (e) { res.status(500).json({ error: errMsg(e) }); }
 });
@@ -1209,11 +1331,6 @@ async function main() {
   setInterval(() => {
     void retryPendingRefunds().catch((error) => log("system", `pending refund retry failed: ${errMsg(error)}`));
   }, 30_000);
-  app.listen(PORT, () => {
-    log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
-    log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
-    indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${router.liveMode ? "NEAR AI Cloud" : "local auditor"}`);
-  });
   const chainId = await retryStartupRead("eth_chainId", "latest", () => chain.publicClient.getChainId());
   if (chainId !== chain.chain.id) throw new Error(`RPC chainId ${chainId} does not match expected ${chain.chain.id}`);
   if (NETWORK_PROFILE.name === "base" && USDC_ADDRESS.toLowerCase() !== NETWORK_PROFILE.defaultUsdc.toLowerCase()) {
@@ -1224,6 +1341,11 @@ async function main() {
     const version = await retryStartupRead("eth_call", "latest (USDC version)", () => chain.publicClient.readContract({ address: USDC_ADDRESS, abi: tokenMetadataAbi, functionName: "version" }));
     setTokenDomain(name, version);
   }
+  app.listen(PORT, () => {
+    log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
+    log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
+    indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${router.liveMode ? "NEAR AI Cloud" : "local auditor"}`);
+  });
   await treasury.load();
   for (const r of treasury.all()) {
     if (r.specialistTx && r.specialistPrice) {

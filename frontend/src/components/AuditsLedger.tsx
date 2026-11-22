@@ -8,7 +8,7 @@ import { useAccount, useSignMessage } from "wagmi";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr, shortHash } from "@/lib/format";
-import { useChainNow, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
+import { postCircleExec, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import type React from "react";
@@ -173,8 +173,11 @@ export async function downloadReport(task: Task) {
 function useSettle(task: Task) {
   const { profile } = useNetwork();
   const { address } = useAccount();
+  const { data: circleUser } = useCircleUserWallet();
   const tx = useTx();
-  const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
+  const isClient = profile.id === "testnet"
+    ? circleUser?.wallet?.address.toLowerCase() === task.client.toLowerCase()
+    : !!address && address.toLowerCase() === task.client.toLowerCase();
   const settle = () => tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] });
   return { tx, isClient, settle };
 }
@@ -326,6 +329,7 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
 
 function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Proof; onSheet: (m: SheetMode) => void; onOpenLive?: (id: bigint) => void }) {
   const { profile } = useNetwork();
+  const { address } = useAccount();
   const { tx, isClient, settle } = useSettle(task);
   const { signMessageAsync } = useSignMessage();
   const preview = useReportPreview(task.auditReportURI, !!task.auditReportURI);
@@ -360,11 +364,17 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
     try {
       const text = reason.trim().slice(0, 500);
       if (!text) { setErr("A rejection reason is required."); return; }
-      const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text}` });
-      const res = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature, reason: text }) });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || `agent responded ${res.status}`);
-      setRefundResult(body.refund ?? null);
+      let body: Record<string, unknown>;
+      if (profile.id === "testnet") {
+        if (!address) throw new Error("Connect the external wallet that owns this Circle Agent Wallet.");
+        body = await postCircleExec(profile.agentUrl, address, "reject", { taskId: task.id.toString(), reason: text }, signMessageAsync);
+      } else {
+        const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text}` });
+        const res = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature, reason: text }) });
+        body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(String(body.error || `agent responded ${res.status}`));
+      }
+      setRefundResult((body.refund as RefundStatus | null) ?? null);
       setRejecting(false);
       await preview.refetch();
     } catch (e) {

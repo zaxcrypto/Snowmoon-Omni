@@ -7,24 +7,23 @@ import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, isCctpSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
-import { useCctpCheckpoint, useChainNow, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
+import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
 import { SubSteps, useTaskActivity, type ActivityItem, type StepKey } from "./AgentActivity";
 import { Icon } from "./Icons";
 import { TxLink } from "./TaskBoard";
 
-type BadgeId = "base" | "unichain" | "arc" | "circle" | "reactive" | "mcp";
+type BadgeId = "base" | "unichain" | "circle" | "reactive" | "mcp";
 interface Branch { text: string; hash?: string; base?: string; via?: string; tone?: "warn" }
 const BADGES: Record<BadgeId, { label: string; src: string }> = {
   base: { label: "Base", src: "/badges/base.svg" },
   unichain: { label: "Unichain", src: "/badges/unichain.png" },
-  arc: { label: "Arc", src: "/badges/arc.png" },
   circle: { label: "Circle", src: "/badges/circle.png" },
   reactive: { label: "Reactive", src: "/badges/reactive.png" },
   mcp: { label: "Reactive MCP", src: "/badges/reactive.png" },
 };
-const chainBadge = (id?: string): BadgeId => (id === "unichain-sepolia" ? "unichain" : id === "arc-testnet" ? "arc" : "base");
+const chainBadge = (id?: string): BadgeId | undefined => (id === "unichain-sepolia" ? "unichain" : id === "base-sepolia" ? "base" : undefined);
 function Badge({ id }: { id: BadgeId }) {
   const b = BADGES[id];
   return <span className={`jr-badge is-${id}`}><img src={b.src} alt="" width={14} height={14} />{b.label}</span>;
@@ -82,6 +81,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const { profile } = useNetwork();
   const { address } = useAccount();
   const { signMessageAsync } = useSignMessage();
+  const { data: circleUser } = useCircleUserWallet();
   const { data: proof } = useProof(task);
   const preview = useReportPreview(task.auditReportURI, !!task.auditReportURI);
   const tx = useTx();
@@ -101,7 +101,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   const [note, setNote] = useState("");
 
   const s = task.status;
-  const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
+  const isClient = profile.id === "testnet"
+    ? circleUser?.wallet?.address.toLowerCase() === task.client.toLowerCase()
+    : !!address && address.toLowerCase() === task.client.toLowerCase();
   const esc = proof?.escalation;
   const escLoop = proof?.loops.find((l) => l.kind === "escalation");
   const failover = proof?.loops.find((l) => l.kind === "failover" && l.callbackTx);
@@ -155,7 +157,7 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
   if (isCctp) {
     const sp = cp?.spec;
     const SRC = cp?.explorers.src ?? B, DST = cp?.explorers.dst ?? B;
-    const lbl = (id?: string) => ({ "base-sepolia": "Base Sepolia", "unichain-sepolia": "Unichain Sepolia", "arc-testnet": "Arc Testnet" } as Record<string, string>)[id ?? ""] ?? id ?? "";
+    const lbl = (id?: string) => ({ "base-sepolia": "Base Sepolia", "unichain-sepolia": "Unichain Sepolia" } as Record<string, string>)[id ?? ""] ?? id ?? "";
     const by = (x?: { by?: string }) => (x?.by ? ` · by ${x.by.split(" ")[0]} agent` : "");
     const burnOk = !!cp?.burn?.verified, attOk = !!cp?.attestation, mintOk = !!cp?.mint?.verified, delOk = !!cp?.delivery?.verified;
     const work = steps.findIndex((x) => x.key === "work");
@@ -333,11 +335,17 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
     setBusy(true);
     setErr("");
     try {
-      const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text}` });
-      const res = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature, reason: text }) });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || `agent responded ${res.status}`);
-      setRefund(body.refund ?? null);
+      let body: Record<string, unknown>;
+      if (profile.id === "testnet") {
+        if (!address) throw new Error("Connect the external wallet that owns this Circle Agent Wallet.");
+        body = await postCircleExec(profile.agentUrl, address, "reject", { taskId: task.id.toString(), reason: text }, signMessageAsync);
+      } else {
+        const signature = await signMessageAsync({ message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${text}` });
+        const res = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature, reason: text }) });
+        body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(String(body.error || `agent responded ${res.status}`));
+      }
+      setRefund((body.refund as RefundStatus | null) ?? null);
       setRejecting(false);
       await preview.refetch();
     } catch (e) {
@@ -367,6 +375,16 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
 
   async function accept() {
     setErr("");
+    if (profile.id === "testnet") {
+      if (!address) { setErr("Connect the external wallet that owns this Circle Agent Wallet."); return; }
+      setBusy(true);
+      try {
+        await postCircleExec(profile.agentUrl, address, "accept", { taskId: task.id.toString() }, signMessageAsync);
+        await preview.refetch();
+      } catch (e) { setErr((e as Error).message.split("\n")[0] ?? "Settle failed"); }
+      finally { setBusy(false); }
+      return;
+    }
     const ok = await tx.send("approve", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "approveWork", args: [task.id] });
     if (ok) await preview.refetch();
   }
@@ -478,8 +496,8 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal }: { task:
         {s === 3 && !dispute && (
           <>
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => setSheet("preview")}>Preview</button>
-            <button className="btn btn-sm btn-pos" disabled={!isClient || !!tx.pending} title={!isClient ? "Connect the wallet that locked this task" : undefined} onClick={() => void accept()}>
-              {tx.pending ? "Settling…" : "Accept & Settle"}
+            <button className="btn btn-sm btn-pos" disabled={!isClient || !!tx.pending || busy} title={!isClient ? "Connect the wallet that owns this task" : undefined} onClick={() => void accept()}>
+              {tx.pending || busy ? "Settling…" : "Accept & Settle"}
             </button>
             <button className="btn btn-sm btn-neg" disabled={!isClient || busy} onClick={() => setRejecting((v) => !v)}>Reject &amp; Refund</button>
           </>

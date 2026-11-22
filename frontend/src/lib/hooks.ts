@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type Abi, type Address, type Hex } from "viem";
-import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
+import { useAccount, usePublicClient, useSignMessage, useSwitchChain, useWriteContract } from "wagmi";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
 import { errorMessage } from "./format";
 import { useNetwork } from "./network-provider";
@@ -160,7 +160,8 @@ export function useAgentControl() {
 export function useTx() {
   const { profile } = useNetwork();
   const { writeContractAsync } = useWriteContract();
-  const { chainId } = useAccount();
+  const { chainId, address } = useAccount();
+  const { signMessageAsync } = useSignMessage();
   const { switchChainAsync } = useSwitchChain();
   const client = usePublicClient({ chainId: profile.baseChain.id });
   const qc = useQueryClient();
@@ -173,6 +174,16 @@ export function useTx() {
       setPending(label);
       setError("");
       try {
+        if (profile.id === "testnet" && req.functionName === "approveWork") {
+          if (!address) throw new Error("Connect the external wallet that owns this Circle Agent Wallet.");
+          const taskId = req.args?.[0];
+          if (typeof taskId !== "bigint" && typeof taskId !== "string") throw new Error("Task id is missing.");
+          const result = await postCircleExec(profile.agentUrl, address, "accept", { taskId: String(taskId) }, signMessageAsync);
+          if (typeof result.tx !== "string") throw new Error("Agent did not return a verified settlement transaction.");
+          setLastHash(result.tx as Hex);
+          await qc.invalidateQueries();
+          return result.tx as Hex;
+        }
         if (chainId && chainId !== profile.baseChain.id) await switchChainAsync({ chainId: profile.baseChain.id });
         const hash = await writeContractAsync({ ...req, chainId: profile.baseChain.id } as never);
         setLastHash(hash);
@@ -191,7 +202,7 @@ export function useTx() {
         setPending(null);
       }
     },
-    [writeContractAsync, switchChainAsync, chainId, profile, client, qc],
+    [writeContractAsync, switchChainAsync, signMessageAsync, chainId, address, profile, client, qc],
   );
   return { send, pending, error, lastHash };
 }
@@ -446,6 +457,54 @@ export function useCircleWallet(enabled = true) {
       return res.json();
     },
   });
+}
+
+export interface CircleUserWalletInfo {
+  wallet: { address: Address; walletIds: Partial<Record<"base-sepolia" | "unichain-sepolia", string>> } | null;
+  balances: Record<"base-sepolia" | "unichain-sepolia", { usdc: string; eth: string; error?: string }>;
+  steps?: string[];
+}
+
+export function useCircleUserWallet(enabled = true) {
+  const { profile } = useNetwork();
+  const { address } = useAccount();
+  return useQuery({
+    queryKey: ["circle-user-wallet", profile.id, address],
+    enabled: enabled && profile.id === "testnet" && !!address,
+    refetchInterval: 10_000,
+    retry: false,
+    queryFn: async (): Promise<CircleUserWalletInfo> => {
+      const res = await fetch(`${profile.agentUrl}/circle/user-wallet?owner=${address}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`agent responded ${res.status}`);
+      return res.json();
+    },
+  });
+}
+
+export function circleSetupMessage(owner: Address): string {
+  return `SnowMoon Omni: setup Circle Agent Wallet\nOwner: ${owner.toLowerCase()}\nTimestamp: ${new Date().toISOString()}`;
+}
+
+export async function postCircleExec(
+  agentUrl: string,
+  owner: Address,
+  action: "lock" | "accept" | "reject",
+  params: Record<string, unknown>,
+  signMessage: (args: { message: string }) => Promise<Hex>,
+): Promise<Record<string, unknown>> {
+  const bytes = new TextEncoder().encode(JSON.stringify(params));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const paramsHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const message = `SnowMoon Omni Circle Execution\nOwner: ${owner.toLowerCase()}\nAction: ${action}\nParams-SHA256: ${paramsHash}\nTimestamp: ${new Date().toISOString()}`;
+  const signature = await signMessage({ message });
+  const response = await fetch(`${agentUrl}/circle/exec`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ owner, message, signature, action, params }),
+  });
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) throw new Error(typeof body.error === "string" ? body.error : `agent responded ${response.status}`);
+  return body;
 }
 
 export interface CctpTxStep { circleId?: string; tx?: string; block?: string; verified?: boolean; by?: string; at?: string; note?: string }

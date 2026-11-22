@@ -7,7 +7,7 @@ import { TxLink } from "./TaskBoard";
 
 type Kind = "agent" | "chain" | "reactive" | "market" | "pay" | "check" | "warn";
 interface Item { key: string; ts: number; kind: Kind; label: string; meta?: string; tx?: string; short?: string; base?: string }
-const explorerOf = (t: string) => (/Tx on Arc Testnet|on Arc Testnet official RPC/.test(t) ? "https://testnet.arcscan.app" : /Tx on Unichain Sepolia|on Unichain Sepolia official RPC/.test(t) ? "https://unichain-sepolia.blockscout.com" : undefined);
+const explorerOf = (t: string) => (/Tx on Unichain Sepolia|on Unichain Sepolia official RPC/.test(t) ? "https://unichain-sepolia.blockscout.com" : undefined);
 type Stored = Pick<TerminalLine, "ts" | "level" | "text">;
 
 const FULL = /0x[0-9a-fA-F]{64}/;

@@ -7,9 +7,11 @@ import { ATTACHMENT_ACCEPT, readAttachedFiles, type ReadAttachment } from "@/lib
 import { capabilityById, describeSpec } from "@/lib/capabilities";
 import { formatDuration, formatUsdc, shortAddr } from "@/lib/format";
 import {
+  postCircleExec,
   useAgentControl,
   useAgentStatus,
   useChainNow,
+  useCircleUserWallet,
   useProof,
   useReportPreview,
   useTaskState,
@@ -64,7 +66,10 @@ export function PinnedTask({ task }: { task: Task }) {
     setCancelled(false);
   }, [task.id]);
 
-  const isClient = !!address && address.toLowerCase() === task.client.toLowerCase();
+  const { data: circleUser } = useCircleUserWallet();
+  const isClient = profile.id === "testnet"
+    ? circleUser?.wallet?.address.toLowerCase() === task.client.toLowerCase()
+    : !!address && address.toLowerCase() === task.client.toLowerCase();
   const failedOver = task.status === 2 || !!proof?.loops.some((loop) => loop.kind === "failover" && loop.callbackTx);
   const primaryHealth = agent?.agentDetails?.primary;
   const primaryJob = [...(agent?.activeTasks ?? []), ...(agent?.recentTasks ?? [])]
@@ -154,17 +159,23 @@ export function PinnedTask({ task }: { task: Task }) {
     if (!reason) return;
     setBusy(true);
     try {
-      const signature = await signMessageAsync({
-        message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${reason}`,
-      });
-      const response = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ signature, reason }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
-      setLocalRefund(body.refund ?? null);
+      let body: Record<string, unknown>;
+      if (profile.id === "testnet") {
+        if (!address) throw new Error("Connect the external wallet that owns this Circle Agent Wallet.");
+        body = await postCircleExec(profile.agentUrl, address, "reject", { taskId: task.id.toString(), reason }, signMessageAsync);
+      } else {
+        const signature = await signMessageAsync({
+          message: `SnowMoon Omni: reject delivery of task #${task.id}\nReason: ${reason}`,
+        });
+        const response = await fetch(`${profile.agentUrl}/reports/${task.id}/dispute`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ signature, reason }),
+        });
+        body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(String(body.error || `agent responded ${response.status}`));
+      }
+      setLocalRefund((body.refund as RefundStatus | null) ?? null);
       setRejecting(false);
       await preview.refetch();
     } catch (error) {

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
-import { useAccount, usePublicClient } from "wagmi";
+import { useAccount, usePublicClient, useSignMessage } from "wagmi";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
   CAPABILITIES,
@@ -23,7 +23,7 @@ import {
   type TimerPreset,
 } from "@/lib/config";
 import { errorMessage, formatUsdc } from "@/lib/format";
-import { reactiveOffline, useAgentStatus, useReactiveMcp, useTasks, useTx, useUsdc } from "@/lib/hooks";
+import { postCircleExec, reactiveOffline, useAgentStatus, useCircleUserWallet, useReactiveMcp, useTasks, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Icon } from "./Icons";
 import { ChatTask } from "./ChatTask";
@@ -142,7 +142,6 @@ function IntakeCard({ m, network, onContinue, busy }: {
 const CCTP_CHAINS = [
   { id: "base-sepolia", label: "Base Sepolia" },
   { id: "unichain-sepolia", label: "Unichain Sepolia" },
-  { id: "arc-testnet", label: "Arc Testnet" },
 ];
 const chainLabel = (id?: string) => CCTP_CHAINS.find((c) => c.id === id)?.label ?? id ?? "?";
 const MARK: Record<PreflightCheck["status"], string> = { pass: "✓", fail: "✕", warn: "!", skip: "–" };
@@ -272,11 +271,13 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
 }
 
 export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { chatId: string; onTaskCreated: (id: bigint) => void; onOpenTask: (id: bigint) => void; onExecuted?: () => void }) {
-  const { isConnected } = useAccount();
+  const { address, isConnected } = useAccount();
+  const { signMessageAsync } = useSignMessage();
   const { profile } = useNetwork();
   const { openConnectModal } = useConnectModal();
   const client = usePublicClient({ chainId: profile.baseChain.id });
   const { data: usdc } = useUsdc();
+  const { data: circleUser } = useCircleUserWallet();
   const { data: agent } = useAgentStatus();
   const rcHealth = useReactiveMcp().data?.current;
   const tx = useTx();
@@ -287,6 +288,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
   const [capPicked, setCapPicked] = useState(false);
   const [budgetPicked, setBudgetPicked] = useState(false);
+  const [customBudgetOpen, setCustomBudgetOpen] = useState(false);
   const [capFilter, setCapFilter] = useState("");
   const [budget, setBudget] = useState("");
   const [preset, setPreset] = useState<TimerPreset>("fast");
@@ -323,10 +325,12 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
-  const budgets = profile.budgetPresets.map((value, index) => ({
-    v: profile.id === "mainnet" ? value.toFixed(2) : String(value),
-    label: `${profile.id === "mainnet" ? value.toFixed(2) : value} USDC · ${["Fast", "Standard", "Deep"][index]}`,
-  }));
+  const budgets = profile.id === "testnet"
+    ? ["1", "2", "5", "10"].map((value) => ({ v: value, label: `${value} USDC` }))
+    : profile.budgetPresets.map((value, index) => ({
+      v: profile.id === "mainnet" ? value.toFixed(2) : String(value),
+      label: `${profile.id === "mainnet" ? value.toFixed(2) : value} USDC · ${["Fast", "Standard", "Deep"][index]}`,
+    }));
 
   const cap = capabilityById(capability);
   const primary = profile.primaryAgent ?? agent?.agents?.primary ?? "";
@@ -346,6 +350,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   useEffect(() => {
     setBudget("");
     setBudgetPicked(false);
+    setCustomBudgetOpen(false);
   }, [profile.id, profile.budgetPresets]);
 
   const push = (m: NewMsg) => setThread((t) => [...t, { ...m, id: nextId++ } as Msg]);
@@ -460,7 +465,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     if (backup && backup.toLowerCase() === primary.toLowerCase()) return "Primary and backup workers must differ.";
     if (!Number.isFinite(amount) || amount <= 0) return "Choose a USDC budget.";
     if (spec.length > MAX_SPEC_CHARS) return `This task is ${spec.length.toLocaleString()} characters; on-chain specs are capped at ${MAX_SPEC_CHARS.toLocaleString()}. Link large code on GitHub instead.`;
-    if (usdc && usdc.balance < parseUnits(d.budget, USDC_DECIMALS)) return `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${profile.canMint ? " Use “Mint 1,000 Test USDC” first." : ""}`;
+    if (profile.id === "testnet" && !circleUser?.wallet) return "Set up your Circle Agent Wallet before locking a testnet task.";
+    if (profile.id === "testnet") {
+      const balance = circleUser?.balances["base-sepolia"]?.usdc;
+      if (balance !== undefined && Number(balance) < amount) return `Insufficient Circle wallet balance (${balance} USDC). Claim USDC from the Circle faucet.`;
+    } else if (usdc && usdc.balance < parseUnits(d.budget, USDC_DECIMALS)) {
+      return `Insufficient balance (${formatUsdc(usdc.balance)} USDC).${profile.canMint ? " Use “Mint 1,000 Test USDC” first." : ""}`;
+    }
     return "";
   }
 
@@ -471,6 +482,24 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
     if (reactiveOffline(rcHealth)) { showToast("The Reactive watchdog is offline right now, so locking is paused. Nothing was sent."); return; }
     const amount = parseUnits(d.budget, USDC_DECIMALS);
     const timers = TIMER_PRESETS[preset];
+    if (profile.id === "testnet") {
+      if (!address) { openConnectModal?.(); return; }
+      try {
+        const result = await postCircleExec(profile.agentUrl, address, "lock", {
+          primary, backup: backup || zeroAddress, amount: amount.toString(),
+          heartbeat: String(timers.heartbeat),
+          execution: String(d.spec ? Math.max(timers.execution, 1800) : timers.execution),
+          review: String(timers.review), target: d.spec ?? encodeSpec(d.capability, d.text, d.files),
+        }, signMessageAsync);
+        const id = BigInt(String(result.taskId));
+        const txs = result.txs as { create?: string } | undefined;
+        if (!txs?.create) throw new Error("Agent did not return a verified task transaction.");
+        push({ role: "task", taskId: id, hash: txs.create, draft: d });
+        onTaskCreated(id);
+        onExecuted?.();
+      } catch (e) { showToast(`Circle task lock failed: ${errorMessage(e)}`); }
+      return;
+    }
     if (!usdc || usdc.allowance < amount) {
       const ok = await tx.send("Approving USDC…", { address: profile.usdcAddress!, abi: usdcAbi, functionName: "approve", args: [profile.escrowAddress!, amount] });
       if (!ok) { showToast(`Approval failed: ${tx.error || "rejected"}`); return; }
@@ -499,7 +528,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
   async function lockCctp(d: Draft, fee: string, fields: CctpFields) {
     setThinking(true);
     try {
-      const res = await fetch(`${profile.agentUrl}/cctp/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(fields) });
+      const res = await fetch(`${profile.agentUrl}/cctp/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...fields, owner: address }) });
       const pf = (await res.json().catch(() => ({}))) as CrossChainPreflight & { error?: string };
       if (!res.ok) throw new Error(pf.error ?? `agent responded ${res.status}`);
       if (!pf.ok || !pf.specText) {
@@ -661,27 +690,75 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             <div className="composer-bar">
               <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
               <button className="icon-btn" title="Attach .sol .rs .ts .js .py .md files" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
+              <div className="composer-tray !p-0">
+                <div className="relative">
+                  <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
+                    <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Select Job Type"}
+                  </button>
+                  {pop.open === "cap" && (
+                    <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
+                      <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Capability{capFilter ? ` · @${capFilter}` : ""}</div>
+                      {caps.map((c) => (
+                        <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${capPicked && c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
+                          <Icon name={c.icon} size={15} /> <span>{c.label}</span>
+                        </button>
+                      ))}
+                      {!caps.length && <div className="px-2.5 py-2 text-xs text-muted">No capability matches “{capFilter}”.</div>}
+                    </div>
+                  )}
+                </div>
+                <div className="relative">
+                  <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
+                    <Icon name="gear" size={14} /> Worker Routing
+                  </button>
+                  {pop.open === "settings" && (
+                    <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
+                      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
+                      <label className="label">Primary worker</label>
+                      <div className="field mono !text-xs flex items-center justify-between gap-2" title={primary}>
+                        <span className="truncate">{primary || "—"}</span>
+                        {primary && <button type="button" className="addr-copy" onClick={() => copyAddr(primary)} aria-label="Copy primary worker address" title="Copy address"><Icon name={copiedAddr === primary ? "check" : "copy"} size={12} /></button>}
+                      </div>
+                      <label className="label mt-2.5">Backup worker</label>
+                      <div className="field mono !text-xs flex items-center justify-between gap-2" title={backup || "empty = refund on failure"}>
+                        <span className="truncate">{backup || "empty = refund on failure"}</span>
+                        {backup && <button type="button" className="addr-copy" onClick={() => copyAddr(backup)} aria-label="Copy backup worker address" title="Copy address"><Icon name={copiedAddr === backup ? "check" : "copy"} size={12} /></button>}
+                      </div>
+                      <p className="mt-2 text-[11px] text-muted-2">Railway Primary &amp; Backup wallets · read-only</p>
+                    </div>
+                  )}
+                </div>
+              </div>
               <div className="ml-auto flex items-center gap-1.5">
                 <div className="relative">
-                  <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={`${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
-                    <Icon name="dots" size={13} /> {budgetPicked && validBudget ? `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
+                  <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={profile.id === "testnet" ? `${budget || "Amount"} USDC · ${TIMER_PRESETS[preset].label}` : `${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
+                    <Icon name="dots" size={13} /> {budgetPicked && validBudget ? profile.id === "testnet" ? `${budget} USDC` : `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
                   </button>
                   {pop.open === "budget" && (
                     <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
-                      <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Budget → NEAR AI model</div>
-                      {budgets.map((b) => {
-                        const t = profile.tiers[profile.tierIndexForBudget(Number(b.v))];
-                        return (
-                          <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => setBudget(b.v)}>
-                            <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
-                          </button>
-                        );
-                      })}
-                      <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
+                      <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">{profile.id === "testnet" ? "Budget" : "Budget → NEAR AI model"}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {budgets.map((b) => {
+                          const t = profile.tiers[profile.tierIndexForBudget(Number(b.v))];
+                          return profile.id === "testnet" ? (
+                            <button key={b.v} className={`pill ${budget === b.v ? "pill-on" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setCustomBudgetOpen(false); }}>{b.label}</button>
+                          ) : (
+                            <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => setBudget(b.v)}>
+                              <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {profile.id === "testnet" ? <>
+                        <button className={`pill mt-2 ${customBudgetOpen ? "pill-on" : ""}`} onClick={() => setCustomBudgetOpen((open) => !open)}>Custom</button>
+                        <div className={`overflow-hidden transition-all duration-200 ${customBudgetOpen ? "mt-2 max-h-12 opacity-100" : "max-h-0 opacity-0"}`}>
+                          <input className="field num !w-full !rounded-full !px-3 !py-1.5 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); }} aria-label="Custom USDC budget" placeholder="Amount in USDC" />
+                        </div>
+                      </> : <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
                         Custom
                         <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); }} aria-label="Custom USDC budget" />
                         USDC
-                      </label>
+                      </label>}
                       <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
                       <div className="flex gap-1.5 px-1">
                         {(Object.keys(TIMER_PRESETS) as TimerPreset[]).map((k) => (
@@ -713,54 +790,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted }: { c
             </div>
           </div>
 
-          <div className="composer-tray">
-            <div className="relative">
-              <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
-                <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Select Job Type"}
-              </button>
-              {pop.open === "cap" && (
-                <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
-                  <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Capability{capFilter ? ` · @${capFilter}` : ""}</div>
-                  {caps.map((c) => (
-                    <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${capPicked && c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
-                      <Icon name={c.icon} size={15} /> <span>{c.label}</span>
-                    </button>
-                  ))}
-                  {!caps.length && <div className="px-2.5 py-2 text-xs text-muted">No capability matches “{capFilter}”.</div>}
-                </div>
-              )}
-            </div>
-            <div className="relative">
-              <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
-                <Icon name="gear" size={14} /> Worker Routing
-              </button>
-              {pop.open === "settings" && (
-                <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
-                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
-                  <label className="label">Primary worker</label>
-                  <div className="field mono !text-xs flex items-center justify-between gap-2" title={primary}>
-                    <span className="truncate">{primary || "—"}</span>
-                    {primary && (
-                      <button type="button" className="addr-copy" onClick={() => copyAddr(primary)} aria-label="Copy primary worker address" title="Copy address">
-                        <Icon name={copiedAddr === primary ? "check" : "copy"} size={12} />
-                      </button>
-                    )}
-                  </div>
-                  <label className="label mt-2.5">Backup worker</label>
-                  <div className="field mono !text-xs flex items-center justify-between gap-2" title={backup || "empty = refund on failure"}>
-                    <span className="truncate">{backup || "empty = refund on failure"}</span>
-                    {backup && (
-                      <button type="button" className="addr-copy" onClick={() => copyAddr(backup)} aria-label="Copy backup worker address" title="Copy address">
-                        <Icon name={copiedAddr === backup ? "check" : "copy"} size={12} />
-                      </button>
-                    )}
-                  </div>
-                  <p className="mt-2 text-[11px] text-muted-2">Railway Primary &amp; Backup wallets · read-only</p>
-                </div>
-              )}
-            </div>
-            <span className="tray-hint">Free check first · USDC locks when you confirm</span>
-          </div>
         </div>
 
 

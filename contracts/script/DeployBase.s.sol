@@ -48,7 +48,7 @@ contract DeployBase is Script {
         pool.setAgentAllowed(primary, true);
         pool.setAgentAllowed(backup, true);
         if (seed != 0) {
-            if (!mainnet) MockUSDC(usdc).mint(vm.addr(pk), seed);
+            if (!mainnet && usdcAddr == address(0)) MockUSDC(usdc).mint(vm.addr(pk), seed);
             IERC20Deploy(usdc).approve(address(pool), seed);
             pool.deposit(seed);
         }

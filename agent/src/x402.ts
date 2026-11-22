@@ -12,11 +12,16 @@ export const tokenMetadataAbi = parseAbi([
   "function name() view returns (string)",
   "function version() view returns (string)",
 ]);
-let tokenName = NETWORK_PROFILE.name === "base" ? "USD Coin" : "Mock USD Coin";
-let tokenVersion = "2";
+let tokenName: string | undefined = NETWORK_PROFILE.name === "base" ? "USD Coin" : undefined;
+let tokenVersion: string | undefined = NETWORK_PROFILE.name === "base" ? "2" : undefined;
 export function setTokenDomain(name: string, version: string) {
   tokenName = name;
   tokenVersion = version;
+}
+
+function loadedTokenDomain() {
+  if (!tokenName || !tokenVersion) throw new Error("USDC EIP-712 domain has not been loaded from the token contract");
+  return { name: tokenName, version: tokenVersion };
 }
 
 export interface AcceptOption {
@@ -44,18 +49,22 @@ export function decodeB64<T>(s: string): T | null {
   try { return JSON.parse(Buffer.from(s, "base64").toString("utf8")) as T; } catch { return null; }
 }
 
-const domain = (asset: Address, a: AcceptOption) => ({
-  name: a.extra?.name ?? tokenName,
-  version: a.extra?.version ?? tokenVersion,
-  chainId: NETWORK_PROFILE.chainId,
-  verifyingContract: asset,
-});
+const domain = (asset: Address, a: AcceptOption) => {
+  const loaded = loadedTokenDomain();
+  return {
+    name: a.extra?.name ?? loaded.name,
+    version: a.extra?.version ?? loaded.version,
+    chainId: NETWORK_PROFILE.chainId,
+    verifyingContract: asset,
+  };
+};
 
 export function buildChallenge(o: { payTo: Address; amount: bigint; asset: Address; description: string }): PaymentChallenge {
+  const metadata = loadedTokenDomain();
   return {
     x402Version: 2,
     accepts: [{ scheme: "exact", network: NETWORK_PROFILE.caip2, amount: o.amount.toString(), asset: o.asset, payTo: o.payTo,
-      maxTimeoutSeconds: 180, description: o.description, extra: { name: tokenName, version: tokenVersion } }],
+      maxTimeoutSeconds: 180, description: o.description, extra: metadata }],
   };
 }
 

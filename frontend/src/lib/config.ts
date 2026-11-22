@@ -26,6 +26,8 @@ export interface NetworkProfile {
   reactiveChainId: number;
   baseLabel: string;
   reactiveLabel: string;
+  escrowDeployBlock?: number;
+  reactiveDeployBlock?: number;
   escrowAddress?: Address;
   usdcAddress?: Address;
   reactiveAddress?: Address;
@@ -74,10 +76,12 @@ export const PROFILES: Record<NetworkId, NetworkProfile> = {
     reactiveChainId: 5318007,
     baseLabel: "Base Sepolia · 84532",
     reactiveLabel: "Reactive · 5318007",
-    escrowAddress: address(process.env.NEXT_PUBLIC_TESTNET_ESCROW_ADDRESS, "0xbDcb0Fb51346c34F0a31B8c026a9A9ad40a8F83F"),
-    usdcAddress: address(process.env.NEXT_PUBLIC_TESTNET_USDC_ADDRESS, "0x76d216cfd5932179d43584a2fec15f7053c5ea95"),
-    reactiveAddress: address(process.env.NEXT_PUBLIC_TESTNET_REACTIVE_ADDRESS, "0x1E125Da78b8AC9eCbdA814B94f6BB2572E4b7D50"),
-    floatPoolAddress: address(process.env.NEXT_PUBLIC_TESTNET_FLOAT_POOL_ADDRESS, "0x9F9F39beBF57CDbAce6e66dC43D45888926c9179"),
+    escrowDeployBlock: Number(process.env.NEXT_PUBLIC_TESTNET_ESCROW_DEPLOY_BLOCK || 61957424),
+    reactiveDeployBlock: Number(process.env.NEXT_PUBLIC_TESTNET_REACTIVE_DEPLOY_BLOCK || 8938995),
+    escrowAddress: address(process.env.NEXT_PUBLIC_TESTNET_ESCROW_ADDRESS, "0x61da29aCA7bdB72f2fe4c978eF6eBE88A3a8e52e"),
+    usdcAddress: address(process.env.NEXT_PUBLIC_TESTNET_USDC_ADDRESS, "0x036CbD53842c5426634e7929541eC2318f3dCF7e"),
+    reactiveAddress: address(process.env.NEXT_PUBLIC_TESTNET_REACTIVE_ADDRESS, "0x521EBA1C72d79dcA95af10102Be9332fC7B84dA8"),
+    floatPoolAddress: address(process.env.NEXT_PUBLIC_TESTNET_FLOAT_POOL_ADDRESS, "0xb42009d20F470631B253F4B01781A1eaC7BE29ed"),
     primaryAgent: address(process.env.NEXT_PUBLIC_TESTNET_PRIMARY_AGENT, "0x4b3569f7199a6ED1ceDAafAa20Cb92800e39b6E4"),
     backupAgent: address(process.env.NEXT_PUBLIC_TESTNET_BACKUP_AGENT, "0x0FCbD06cc0675F4baFD920E21d9046498337600E"),
     agentUrl: (process.env.NEXT_PUBLIC_TESTNET_AGENT_URL || "https://agent-production-3465c7d9.up.railway.app").replace(/\/+$/, ""),
@@ -88,7 +92,7 @@ export const PROFILES: Record<NetworkId, NetworkProfile> = {
     tiers: testnetTiers,
     budgetPresets: [2, 10, 15],
     tierIndexForBudget: (usdc) => usdc >= 15 ? 2 : usdc >= 5 ? 1 : 0,
-    canMint: true,
+    canMint: false,
   },
 };
 

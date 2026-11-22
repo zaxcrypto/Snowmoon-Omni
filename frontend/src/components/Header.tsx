@@ -1,11 +1,12 @@
 "use client";
 
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { useAccount, useSwitchChain } from "wagmi";
+import { useEffect, useState } from "react";
+import { useAccount, useDisconnect, useSignMessage, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
-import { formatUsdc } from "@/lib/format";
-import { useTx, useUsdc } from "@/lib/hooks";
+import { formatUsdc, shortAddr } from "@/lib/format";
+import { circleSetupMessage, useCircleUserWallet, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 
 function Wordmark() {
@@ -33,10 +34,41 @@ function Wordmark() {
 export function Header() {
   const { address, isConnected, chainId } = useAccount();
   const { switchChain, isPending: switching } = useSwitchChain();
+  const { disconnect } = useDisconnect();
+  const { signMessageAsync } = useSignMessage();
   const { data: usdc } = useUsdc();
+  const { data: circle, refetch: refetchCircle } = useCircleUserWallet();
   const tx = useTx();
   const { profile } = useNetwork();
+  const [setupOpen, setSetupOpen] = useState(false);
+  const [walletOpen, setWalletOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [error, setError] = useState("");
   const wrongChain = isConnected && chainId !== profile.baseChain.id;
+
+  useEffect(() => {
+    if (profile.id === "testnet" && isConnected && circle && !circle.wallet) setSetupOpen(true);
+  }, [profile.id, isConnected, circle]);
+
+  async function setupWallet() {
+    if (!address) return;
+    setCreating(true);
+    setError("");
+    try {
+      const message = circleSetupMessage(address);
+      const signature = await signMessageAsync({ message });
+      const response = await fetch(`${profile.agentUrl}/circle/user-wallet`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ owner: address, message, signature }),
+      });
+      const body = await response.json().catch(() => ({})) as { error?: string; steps?: string[] };
+      if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
+      setSteps(body.steps ?? []);
+      await refetchCircle();
+    } catch (e) { setError((e as Error).message); }
+    finally { setCreating(false); }
+  }
 
   return (
     <header className="topbar">
@@ -46,15 +78,40 @@ export function Header() {
           <span className="badge badge-accent">OMNI</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          {isConnected && !wrongChain && (
+          {isConnected && !wrongChain && profile.id === "testnet" && circle?.wallet && (
+            <span className="badge mono !text-xs !text-ink">USDC · {circle.balances["base-sepolia"].usdc}</span>
+          )}
+          {isConnected && !wrongChain && profile.id !== "testnet" && (
             <span className="badge mono !text-xs !text-ink" title="USDC balance">
               USDC · {formatUsdc(usdc?.balance)}
             </span>
+          )}
+          {profile.id === "testnet" && circle?.wallet && (
+            <div className="relative">
+              <button className="btn btn-sm" onClick={() => setWalletOpen((open) => !open)}>
+                <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
+              </button>
+              {walletOpen && <div className="popover popover-right z-50 min-w-[280px] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="mono text-xs">{circle.wallet.address}</span>
+                  <button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button>
+                </div>
+                {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => (
+                  <div key={chain} className="mt-2 text-xs text-muted">
+                    {chain === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"} · {circle.balances[chain].usdc} USDC · {circle.balances[chain].eth} ETH
+                  </div>
+                ))}
+                <a className="btn btn-sm mt-3 w-full" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
+                <button className="btn btn-sm mt-2 w-full" onClick={() => { disconnect(); setWalletOpen(false); }}>Disconnect</button>
+              </div>}
+            </div>
           )}
           {wrongChain ? (
             <button className="btn btn-sm btn-neg" disabled={switching} onClick={() => switchChain({ chainId: profile.baseChain.id })}>
               {switching ? "Switching…" : `Switch to ${profile.baseLabel.split(" · ")[0]}`}
             </button>
+          ) : profile.id === "testnet" ? (
+            <a className="btn btn-sm" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
           ) : profile.canMint ? (
             <button
               className="btn btn-sm"
@@ -67,10 +124,32 @@ export function Header() {
               {tx.pending ? "Minting…" : "Mint 1,000 Test USDC"}
             </button>
           ) : null}
-          <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />
+          {!(profile.id === "testnet" && circle?.wallet) && <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />}
         </div>
       </div>
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
+      {setupOpen && profile.id === "testnet" && isConnected && (
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 p-4 sm:items-center">
+          <section className="w-full max-w-lg rounded-2xl border border-line bg-panel p-6 shadow-2xl">
+            <img src="/badges/circle.png" alt="Circle" width={36} height={36} className="mb-4" />
+            <h2 className="text-lg font-semibold text-ink">Setup Your Agent Wallet</h2>
+            <p className="mt-2 text-sm text-muted">Your connected wallet signs ownership only. Circle creates a separate agent wallet on both testnets.</p>
+            {!circle?.wallet && <button className="btn btn-sm mt-4" disabled={creating} onClick={() => void setupWallet()}>{creating ? "Creating your Circle wallet…" : "Setup Your Agent Wallet"}</button>}
+            {creating && <p className="mt-3 text-sm text-muted">Creating your Circle wallet…</p>}
+            {steps.map((step) => <p key={step} className="mt-2 text-xs text-muted">{step}</p>)}
+            {circle?.wallet && <>
+              <div className="mt-4 flex items-center gap-2"><code className="mono text-xs">{circle.wallet.address}</code><button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button></div>
+              {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => {
+                const lowGas = Number(circle.balances[chain].eth) < 0.001;
+                return <p key={chain} className="mt-2 text-xs text-muted">{chain === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"}: {circle.balances[chain].eth} ETH gas{lowGas ? " — add gas to continue" : " — ready"}</p>;
+              })}
+              <a className="btn btn-sm mt-4" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
+              <button className="btn btn-sm ml-2 mt-4" onClick={() => setSetupOpen(false)}>Done</button>
+            </>}
+            {error && <p className="mt-3 text-xs text-neg">{error}</p>}
+          </section>
+        </div>
+      )}
     </header>
   );
 }

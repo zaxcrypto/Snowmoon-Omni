@@ -1,28 +1,27 @@
 import { createHash } from "node:crypto";
-import { createPublicClient, erc20Abi, fallback, formatUnits, http, type Address, type Hex } from "viem";
+import { createPublicClient, erc20Abi, fallback, formatUnits, getAddress, http, isAddress, type Address, type Hex } from "viem";
 import { parseUnits } from "viem";
-import { arcTestnet, baseSepolia, unichainSepolia } from "viem/chains";
+import { baseSepolia, unichainSepolia } from "viem/chains";
 import { initiateDeveloperControlledWalletsClient } from "@circle-fin/developer-controlled-wallets";
+import { kvGet, kvSet } from "./db.js";
 
-/** The only three chains Circle wallets and CCTP tasks are enabled on (testnet). */
-export type CctpChainId = "base-sepolia" | "unichain-sepolia" | "arc-testnet";
+/** The only chains Circle wallets and CCTP tasks are enabled on (testnet). */
+export type CctpChainId = "base-sepolia" | "unichain-sepolia";
 
 export interface CctpChain {
   id: CctpChainId;
   label: string;
-  circle: "BASE-SEPOLIA" | "UNI-SEPOLIA" | "ARC-TESTNET";
+  circle: "BASE-SEPOLIA" | "UNI-SEPOLIA";
   chainId: number;
   domain: number;
   usdc: Address;
   rpc: string;
   explorer: string;
   gasSymbol: string;
-  /** Arc pays gas in USDC: native and the USDC ERC-20 are one balance, never sum them. */
-  usdcIsGas: boolean;
-  viemChain: typeof baseSepolia | typeof unichainSepolia | typeof arcTestnet;
+  viemChain: typeof baseSepolia | typeof unichainSepolia;
 }
 
-// Addresses, domains and RPCs from developers.circle.com (CCTP contract addresses, USDC contract addresses, Arc docs).
+// Addresses, domains and RPCs from developers.circle.com.
 export const TOKEN_MESSENGER_V2: Address = "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA";
 export const MESSAGE_TRANSMITTER_V2: Address = "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275";
 export const IRIS_API = (process.env.CIRCLE_IRIS_API || "https://iris-api-sandbox.circle.com").replace(/\/+$/, "");
@@ -31,26 +30,19 @@ export const CCTP_CHAINS: Record<CctpChainId, CctpChain> = {
   "base-sepolia": {
     id: "base-sepolia", label: "Base Sepolia", circle: "BASE-SEPOLIA", chainId: 84532, domain: 6,
     usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", rpc: process.env.CCTP_BASE_SEPOLIA_RPC || "https://sepolia.base.org",
-    explorer: "https://sepolia.basescan.org", gasSymbol: "ETH", usdcIsGas: false, viemChain: baseSepolia,
+    explorer: "https://sepolia.basescan.org", gasSymbol: "ETH", viemChain: baseSepolia,
   },
   "unichain-sepolia": {
     id: "unichain-sepolia", label: "Unichain Sepolia", circle: "UNI-SEPOLIA", chainId: 1301, domain: 10,
     usdc: "0x31d0220469e10c4E71834a79b1f276d740d3768F", rpc: process.env.CCTP_UNICHAIN_SEPOLIA_RPC || "https://sepolia.unichain.org",
-    explorer: "https://unichain-sepolia.blockscout.com", gasSymbol: "ETH", usdcIsGas: false, viemChain: unichainSepolia,
-  },
-  "arc-testnet": {
-    id: "arc-testnet", label: "Arc Testnet", circle: "ARC-TESTNET", chainId: 5042002, domain: 26,
-    usdc: "0x3600000000000000000000000000000000000000", rpc: process.env.CCTP_ARC_TESTNET_RPC || "https://rpc.testnet.arc.io",
-    explorer: "https://testnet.arcscan.app", gasSymbol: "USDC", usdcIsGas: true, viemChain: arcTestnet,
+    explorer: "https://unichain-sepolia.blockscout.com", gasSymbol: "ETH", viemChain: unichainSepolia,
   },
 };
-CCTP_CHAINS["arc-testnet"].explorer = "https://explorer.testnet.arc.io";
 export const CCTP_CHAIN_IDS = Object.keys(CCTP_CHAINS) as CctpChainId[];
 
 const FALLBACK_RPCS: Record<CctpChainId, string[]> = {
   "base-sepolia": ["https://base-sepolia-rpc.publicnode.com"],
   "unichain-sepolia": ["https://unichain-sepolia-rpc.publicnode.com"],
-  "arc-testnet": ["https://rpc.testnet.arc.network", "https://arc-testnet.drpc.org"],
 };
 
 /** Retries a flaky RPC/API call with exponential backoff (0.8s, 1.6s, 3.2s, … capped at 15s). */
@@ -94,8 +86,133 @@ function client(): Sdk {
 export interface CircleWallet { address: Address; ids: Partial<Record<CctpChainId, string>> }
 let wallet: CircleWallet | null = null;
 let walletPromise: Promise<CircleWallet> | null = null;
+const userWallets = new Map<string, CircleWallet>();
+const userWalletPromises = new Map<string, Promise<{ wallet: CircleWallet; steps: string[] }>>();
 
-/** One EOA address on all three chains: reuse the wallet set's EOA, derive it onto any missing chain, create it if none exists. */
+function parseCircleWallet(raw: string | null): CircleWallet | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as { address?: unknown; ids?: Record<string, unknown> };
+    if (typeof value.address !== "string" || !isAddress(value.address)) return null;
+    const ids: CircleWallet["ids"] = {};
+    for (const id of CCTP_CHAIN_IDS) if (typeof value.ids?.[id] === "string") ids[id] = value.ids[id] as string;
+    return { address: getAddress(value.address), ids };
+  } catch {
+    return null;
+  }
+}
+
+function walletSetId(): string {
+  const id = process.env.CIRCLE_WALLET_SET_ID?.trim();
+  if (!id) throw new Error("Circle wallet not configured: missing CIRCLE_WALLET_SET_ID");
+  return id;
+}
+
+async function listOwnerWallets(owner: Address) {
+  return (await client().listWallets({ walletSetId: walletSetId(), refId: owner.toLowerCase(), pageSize: 50 })).data?.wallets ?? [];
+}
+
+export async function getUserCircleWallet(owner: Address): Promise<CircleWallet | null> {
+  const key = owner.toLowerCase();
+  const cached = userWallets.get(key);
+  if (cached) return cached;
+  const stored = parseCircleWallet(await kvGet(`circle:user:${key}`));
+  if (stored) {
+    userWallets.set(key, stored);
+    return stored;
+  }
+  if (circleMissingEnv().length) return null;
+  const entries = (await listOwnerWallets(owner)).filter((w) => w.accountType === "EOA" && w.state === "LIVE");
+  if (!entries.length) return null;
+  const anchor = entries.find((w) => w.blockchain === "BASE-SEPOLIA") ?? entries[0]!;
+  const ids: CircleWallet["ids"] = {};
+  for (const id of CCTP_CHAIN_IDS) {
+    const found = entries.find((w) => w.blockchain === CCTP_CHAINS[id].circle && w.address.toLowerCase() === anchor.address.toLowerCase());
+    if (found) ids[id] = found.id;
+  }
+  const found = { address: getAddress(anchor.address), ids };
+  userWallets.set(key, found);
+  return found;
+}
+
+export async function ensureUserCircleWallet(owner: Address): Promise<{ wallet: CircleWallet; steps: string[] }> {
+  const key = owner.toLowerCase();
+  const pending = userWalletPromises.get(key);
+  if (pending) return pending;
+  const run = (async () => {
+    const c = client();
+    const setId = walletSetId();
+    const entries = (await listOwnerWallets(owner)).filter((w) => w.accountType === "EOA" && w.state === "LIVE");
+    const steps: string[] = [];
+    let anchor = entries.find((w) => w.blockchain === "BASE-SEPOLIA") ?? entries[0];
+    if (!anchor) {
+      const created = (await c.createWallets({
+        accountType: "EOA", blockchains: ["BASE-SEPOLIA"], count: 1, walletSetId: setId,
+        metadata: [{ name: "SnowMoon Agent Wallet", refId: key }],
+        idempotencyKey: uuidFrom(`circle:user:${key}:base-sepolia`),
+      })).data?.wallets ?? [];
+      anchor = created[0];
+      if (!anchor) throw new Error("Circle createWallets returned no Base Sepolia wallet");
+      steps.push("Created your Circle EOA on Base Sepolia.");
+    } else {
+      steps.push("Found your Circle EOA by owner refId.");
+    }
+    const address = getAddress(anchor.address);
+    const ids: CircleWallet["ids"] = {};
+    for (const id of CCTP_CHAIN_IDS) {
+      const chain = CCTP_CHAINS[id];
+      const existing = entries.find((w) => w.blockchain === chain.circle && w.address.toLowerCase() === address.toLowerCase())
+        ?? (anchor.blockchain === chain.circle ? anchor : undefined);
+      if (existing) {
+        ids[id] = existing.id;
+        if (id === "base-sepolia" && entries.length) steps.push("Base Sepolia wallet is ready.");
+        if (id === "unichain-sepolia") steps.push("Unichain Sepolia wallet is ready.");
+        continue;
+      }
+      const derived = (await c.deriveWallet({
+        id: anchor.id, blockchain: chain.circle,
+        metadata: { name: "SnowMoon Agent Wallet", refId: key },
+      })).data?.wallet;
+      if (!derived || derived.address.toLowerCase() !== address.toLowerCase()) {
+        throw new Error(`Circle could not derive the same wallet address on ${chain.label}`);
+      }
+      ids[id] = derived.id;
+      steps.push(`Derived the same Circle EOA on ${chain.label}.`);
+    }
+    const result = { address, ids };
+    userWallets.set(key, result);
+    await kvSet(`circle:user:${key}`, JSON.stringify(result));
+    await kvSet(`circle:address:${address.toLowerCase()}`, key);
+    return { wallet: result, steps };
+  })().finally(() => userWalletPromises.delete(key));
+  userWalletPromises.set(key, run);
+  return run;
+}
+
+export async function findCircleWalletByAddress(address: Address): Promise<CircleWallet | null> {
+  const normalized = getAddress(address);
+  for (const found of userWallets.values()) if (found.address.toLowerCase() === normalized.toLowerCase()) return found;
+  const owner = await kvGet(`circle:address:${normalized.toLowerCase()}`);
+  if (owner && isAddress(owner)) {
+    const found = await getUserCircleWallet(getAddress(owner));
+    if (found?.address.toLowerCase() === normalized.toLowerCase()) return found;
+  }
+  if (circleMissingEnv().length) return null;
+  const entries = (await client().listWallets({ walletSetId: walletSetId(), address: normalized, pageSize: 50 })).data?.wallets ?? [];
+  const matches = entries.filter((w) => w.accountType === "EOA" && w.state === "LIVE" && w.address.toLowerCase() === normalized.toLowerCase());
+  const ids: CircleWallet["ids"] = {};
+  for (const id of CCTP_CHAIN_IDS) {
+    const found = matches.find((w) => w.blockchain === CCTP_CHAINS[id].circle);
+    if (found) ids[id] = found.id;
+  }
+  return Object.keys(ids).length ? { address: normalized, ids } : null;
+}
+
+export async function circleWalletForTaskClient(clientAddress: Address): Promise<CircleWallet> {
+  return (await findCircleWalletByAddress(clientAddress)) ?? ensureCircleWallet();
+}
+
+/** One EOA address on both chains: reuse the wallet set's EOA, derive it onto any missing chain, create it if none exists. */
 export function ensureCircleWallet(): Promise<CircleWallet> {
   if (wallet) return Promise.resolve(wallet);
   walletPromise ??= (async () => {
@@ -136,7 +253,7 @@ export async function chainBalance(id: CctpChainId, address: Address): Promise<C
       pc.readContract({ address: ch.usdc, abi: erc20Abi, functionName: "balanceOf", args: [address] }),
       pc.getBalance({ address }),
     ]);
-    return { chain: id, label: ch.label, usdc: formatUnits(usdc, 6), usdcRaw: usdc.toString(), gas: ch.usdcIsGas ? formatUnits(usdc, 6) : formatUnits(gas, 18), gasRaw: ch.usdcIsGas ? usdc.toString() : gas.toString(), gasSymbol: ch.gasSymbol };
+    return { chain: id, label: ch.label, usdc: formatUnits(usdc, 6), usdcRaw: usdc.toString(), gas: formatUnits(gas, 18), gasRaw: gas.toString(), gasSymbol: ch.gasSymbol };
   } catch (e) {
     return { chain: id, label: ch.label, usdc: "0", usdcRaw: "0", gas: "0", gasRaw: "0", gasSymbol: ch.gasSymbol, error: e instanceof Error ? e.message.slice(0, 160) : String(e) };
   }
@@ -182,8 +299,8 @@ async function waitCircle(id: string, signal?: AbortSignal, timeoutMs = 300_000)
 }
 
 /** Contract call from the Circle EOA on `chain`; `key` makes it exactly-once. */
-export async function circleExecute(chain: CctpChainId, key: string, contractAddress: Address, abiFunctionSignature: string, abiParameters: (string | number | boolean)[], signal?: AbortSignal, onSubmitted?: (circleId: string) => void): Promise<CircleTxResult> {
-  const w = await ensureCircleWallet();
+export async function circleExecute(chain: CctpChainId, key: string, contractAddress: Address, abiFunctionSignature: string, abiParameters: (string | number | boolean)[], signal?: AbortSignal, onSubmitted?: (circleId: string) => void, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
+  const w = selectedWallet ?? await ensureCircleWallet();
   const walletId = w.ids[chain];
   if (!walletId) throw new Error(`No Circle wallet on ${CCTP_CHAINS[chain].label}`);
   const res = await client().createContractExecutionTransaction({
@@ -196,9 +313,9 @@ export async function circleExecute(chain: CctpChainId, key: string, contractAdd
   return waitCircle(id, signal);
 }
 
-/** Exact USDC transfer from the Circle EOA: a plain ERC-20 transfer() so the delivery is the same on every chain (Arc's USDC included). */
-export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void): Promise<CircleTxResult> {
-  return circleExecute(chain, `${key}:erc20`, CCTP_CHAINS[chain].usdc, "transfer(address,uint256)", [to, parseUnits(amount, 6).toString()], signal, onSubmitted);
+/** Exact USDC transfer from the Circle EOA. */
+export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
+  return circleExecute(chain, `${key}:erc20`, CCTP_CHAINS[chain].usdc, "transfer(address,uint256)", [to, parseUnits(amount, 6).toString()], signal, onSubmitted, selectedWallet);
 }
 
 export async function resumeCircleTx(id: string, signal?: AbortSignal): Promise<CircleTxResult> {

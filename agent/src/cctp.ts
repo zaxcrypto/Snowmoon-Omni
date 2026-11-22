@@ -5,7 +5,8 @@ import {
 } from "viem";
 import {
   CCTP_CHAINS, CCTP_CHAIN_IDS, IRIS_API, MESSAGE_TRANSMITTER_V2, TOKEN_MESSENGER_V2, circleExecute, circleMissingEnv,
-  circleTransferUsdc, ensureCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, withBackoff, type CctpChainId, type CircleTxResult,
+  circleTransferUsdc, circleWalletForTaskClient, ensureCircleWallet, findCircleWalletByAddress, getUserCircleWallet,
+  resumeCircleTx, rpcClient, verifyOnRpc, withBackoff, type CctpChainId, type CircleTxResult,
 } from "./circle.js";
 import { kvGet, kvSet } from "./db.js";
 import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
@@ -14,7 +15,6 @@ export const CCTP_SPEC_TAG = "[snowmoon:cctp]";
 export const FAST_FINALITY = 1000;
 const MAX_USDC = Number(process.env.CCTP_MAX_USDC || 25);
 const MIN_ETH_GAS = parseUnits(process.env.CCTP_MIN_ETH_GAS || "0.00005", 18);
-const MIN_ARC_GAS_USDC = parseUnits(process.env.CCTP_MIN_ARC_GAS_USDC || "0.05", 6);
 const BURN_ADDRESSES = new Set([
   "0x0000000000000000000000000000000000000000", "0x000000000000000000000000000000000000dead",
   "0xdead000000000000000000000000000000000000", "0x0000000000000000000000000000000000000001",
@@ -44,8 +44,7 @@ export function parseCctpSpec(raw: string): CctpSpec | null {
 const CHAIN_WORDS: { re: RegExp; id: CctpChainId | "unsupported" }[] = [
   { re: /\bbase(?:[\s-]*sepolia)?\b/gi, id: "base-sepolia" },
   { re: /\buni(?:chain)?(?:[\s-]*sepolia)?\b/gi, id: "unichain-sepolia" },
-  { re: /\barc(?:[\s-]*(?:testnet|chain|network))?\b/gi, id: "arc-testnet" },
-  { re: /\b(?:ethereum|eth\s+sepolia|sepolia\s+eth|arbitrum|optimism|op\s+sepolia|polygon|avalanche|avax|solana|linea|sonic|world\s*chain|sei|hyperevm|ink|plume|codex|monad)\b/gi, id: "unsupported" },
+  { re: /\b(?:arc(?:[\s-]*(?:testnet|chain|network))?|ethereum|eth\s+sepolia|sepolia\s+eth|arbitrum|optimism|op\s+sepolia|polygon|avalanche|avax|solana|linea|sonic|world\s*chain|sei|hyperevm|ink|plume|codex|monad)\b/gi, id: "unsupported" },
 ];
 
 export function resolveChain(word: string | undefined): CctpChainId | "unsupported" | undefined {
@@ -98,7 +97,7 @@ async function llmParse(message: string): Promise<CctpFields | null> {
   if (!cfg.apiKey) return null;
   try {
     const text = await generateGeminiText(cfg, [
-      { role: "system", content: 'Extract a USDC cross-chain transfer request. Supported chains: "base-sepolia", "unichain-sepolia", "arc-testnet". Reply JSON only: {"src":string|null,"dst":string|null,"amount":string|null,"recipient":string|null}. Use null when the user did not state a value. Never invent addresses or amounts. If the user names another chain, return its name as written.' },
+      { role: "system", content: 'Extract a USDC cross-chain transfer request. Supported chains: "base-sepolia", "unichain-sepolia". Reply JSON only: {"src":string|null,"dst":string|null,"amount":string|null,"recipient":string|null}. Use null when the user did not state a value. Never invent addresses or amounts. If the user names another chain, return its name as written.' },
       { role: "user", content: message.slice(0, 4000) },
     ], 300, true);
     const j = JSON.parse(text.replace(/^```json\s*|```$/g, "")) as Record<string, unknown>;
@@ -149,7 +148,7 @@ export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bi
 
 const KNOWN_CONTRACTS = (id: CctpChainId) => new Set([CCTP_CHAINS[id].usdc.toLowerCase(), TOKEN_MESSENGER_V2.toLowerCase(), MESSAGE_TRANSMITTER_V2.toLowerCase()]);
 
-export async function runPreflight(input: CctpFields, ambiguous: string[] = []): Promise<Preflight> {
+export async function runPreflight(input: CctpFields, ambiguous: string[] = [], identity: { owner?: Address; client?: Address } = {}): Promise<Preflight> {
   const checks: PreflightCheck[] = [];
   const add = (id: string, label: string, status: CheckStatus, detail: string) => checks.push({ id, label, status, detail });
   const missing: string[] = [];
@@ -164,7 +163,7 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = []):
   const supported = src && dst && src !== "unsupported" && dst !== "unsupported";
   if (src || dst) {
     add("chains", "Chains supported by SnowMoon CCTP", !supported ? (src === "unsupported" || dst === "unsupported" ? "fail" : "skip") : src === dst ? "fail" : "pass",
-      src === "unsupported" || dst === "unsupported" ? `Only Base Sepolia, Unichain Sepolia and Arc Testnet are enabled (got "${src === "unsupported" ? input.src : input.dst}").`
+      src === "unsupported" || dst === "unsupported" ? `Only Base Sepolia and Unichain Sepolia are enabled (got "${src === "unsupported" ? input.src : input.dst}").`
         : supported && src === dst ? "Source and destination are the same chain; nothing to bridge." : supported ? `${CCTP_CHAINS[src].label} (domain ${CCTP_CHAINS[src].domain}) -> ${CCTP_CHAINS[dst].label} (domain ${CCTP_CHAINS[dst].domain})` : "Waiting for both chains.");
   }
 
@@ -214,22 +213,29 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = []):
     if (missingEnv.length) add("wallet", "Circle developer-controlled EOA wallet", "fail", `Agent is missing ${missingEnv.join(", ")}.`);
     else {
       try {
-        const w = await ensureCircleWallet();
-        wallet = w.address;
-        add("wallet", "Circle developer-controlled EOA wallet", w.ids[src] && w.ids[dst] ? "pass" : "fail", `${w.address} on ${CCTP_CHAINS[src].label} and ${CCTP_CHAINS[dst].label}`);
-        const s = CCTP_CHAINS[src], d = CCTP_CHAINS[dst];
-        const [sUsdc, sGas, dUsdc, dGas] = await Promise.all([
-          rpcClient(src).readContract({ address: s.usdc, abi: erc20Abi, functionName: "balanceOf", args: [w.address] }),
-          rpcClient(src).getBalance({ address: w.address }),
-          rpcClient(dst).readContract({ address: d.usdc, abi: erc20Abi, functionName: "balanceOf", args: [w.address] }),
-          rpcClient(dst).getBalance({ address: w.address }),
-        ]);
+        const w = identity.owner
+          ? await getUserCircleWallet(identity.owner)
+          : identity.client
+            ? await findCircleWalletByAddress(identity.client) ?? await ensureCircleWallet()
+            : await ensureCircleWallet();
+        if (!w && identity.owner) {
+          add("wallet", "Circle developer-controlled EOA wallet", "fail", "Set up your Circle Agent Wallet before locking a cross-chain task.");
+        } else if (!w) {
+          throw new Error("Circle wallet could not be resolved");
+        } else {
+          wallet = w.address;
+          add("wallet", "Circle developer-controlled EOA wallet", w.ids[src] && w.ids[dst] ? "pass" : "fail", `${w.address} on ${CCTP_CHAINS[src].label} and ${CCTP_CHAINS[dst].label}`);
+          const s = CCTP_CHAINS[src], d = CCTP_CHAINS[dst];
+          const [sUsdc, sGas, dGas] = await Promise.all([
+            rpcClient(src).readContract({ address: s.usdc, abi: erc20Abi, functionName: "balanceOf", args: [w.address] }),
+            rpcClient(src).getBalance({ address: w.address }),
+            rpcClient(dst).getBalance({ address: w.address }),
+          ]);
         const need = quote ? BigInt(quote.burnRaw) : amountRaw ?? 0n;
-        const srcNeed = s.usdcIsGas ? need + MIN_ARC_GAS_USDC : need;
-        add("src-usdc", `USDC on ${s.label} (official RPC)`, sUsdc >= srcNeed ? "pass" : "fail", `Has ${formatUnits(sUsdc, 6)} USDC, needs ${formatUnits(srcNeed, 6)}${s.usdcIsGas ? " (incl. gas)" : ""}.`);
-        if (!s.usdcIsGas) add("src-gas", `Gas on ${s.label}`, sGas >= MIN_ETH_GAS ? "pass" : "fail", `Has ${formatUnits(sGas, 18)} ETH, needs ≥ ${formatUnits(MIN_ETH_GAS, 18)} for approve + burn.`);
-        if (d.usdcIsGas) add("dst-gas", `Gas on ${d.label} (paid in USDC)`, dUsdc >= MIN_ARC_GAS_USDC ? "pass" : "fail", `Has ${formatUnits(dUsdc, 6)} USDC before minting, needs ≥ ${formatUnits(MIN_ARC_GAS_USDC, 6)} for mint + payout gas.`);
-        else add("dst-gas", `Gas on ${d.label}`, dGas >= MIN_ETH_GAS ? "pass" : "fail", `Has ${formatUnits(dGas, 18)} ETH, needs ≥ ${formatUnits(MIN_ETH_GAS, 18)} for mint + payout.`);
+        add("src-usdc", `USDC on ${s.label} (official RPC)`, sUsdc >= need ? "pass" : "fail", `Has ${formatUnits(sUsdc, 6)} USDC, needs ${formatUnits(need, 6)}.`);
+        add("src-gas", `Gas on ${s.label}`, sGas >= MIN_ETH_GAS ? "pass" : "fail", `Has ${formatUnits(sGas, 18)} ETH, needs ≥ ${formatUnits(MIN_ETH_GAS, 18)} for approve + burn.`);
+        add("dst-gas", `Gas on ${d.label}`, dGas >= MIN_ETH_GAS ? "pass" : "fail", `Has ${formatUnits(dGas, 18)} ETH, needs ≥ ${formatUnits(MIN_ETH_GAS, 18)} for mint + payout.`);
+        }
       } catch (e) {
         add("wallet", "Circle developer-controlled EOA wallet", "fail", `Circle API error: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
       }
@@ -280,7 +286,7 @@ export class PreflightBlocked extends Error { constructor(readonly preflight: Pr
 export class AgentHalted extends Error { constructor() { super("agent halted"); } }
 
 export interface RunCtx {
-  taskId: bigint; role: "primary" | "backup"; agentLabel: string; spec: CctpSpec; signal: AbortSignal;
+  taskId: bigint; role: "primary" | "backup"; agentLabel: string; spec: CctpSpec; signal: AbortSignal; client?: Address;
   active: () => boolean; push: (level: "info" | "ok" | "warn" | "alert" | "reactive", text: string) => void;
   afterBurnVerified?: () => Promise<void> | void;
   /** Re-reads the task from the escrow on Base; returns a one-line proof of the lock. */
@@ -307,13 +313,14 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
   const guard = () => { if (ctx.signal.aborted || !ctx.active()) throw new AgentHalted(); };
   const key = (step: string) => `snowmoon:${ns}:${id}:${step}`;
   const tag = `#${id}`;
+  const wallet = ctx.client ? await circleWalletForTaskClient(ctx.client) : await ensureCircleWallet();
 
   let cp = await loadCheckpoint(id);
   if (cp) {
     ctx.push("info", `${tag} CCTP checkpoint loaded: ${cp.stage}${cp.burn?.tx ? ` (burn ${cp.burn.tx.slice(0, 10)}… verified=${!!cp.burn.verified})` : ""} -> ${by} resumes from here, nothing is redone`);
   } else {
     ctx.push("info", `${tag} Pre-flight re-check before any funds move (official RPCs + Circle API)…`);
-    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient });
+    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient }, [], ctx.client ? { client: ctx.client } : {});
     if (!pf.ok || !pf.quote || !pf.wallet) throw new PreflightBlocked(pf);
     ctx.push("ok", `${tag} Pre-flight passed: ${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks · burn ${pf.quote.burnAmount} USDC (max fee ${pf.quote.maxFee}) from Circle EOA ${pf.wallet}`);
     cp = { v: 1, taskId: id, spec, stage: "PREFLIGHT_OK", wallet: pf.wallet, quote: pf.quote, history: [{ stage: "PREFLIGHT_OK", at: new Date().toISOString(), by }], explorers: { src: S.explorer, dst: D.explorer } };
@@ -333,7 +340,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     if (allowance < burnRaw) {
       ctx.push("info", `${tag} Approving TokenMessengerV2 to burn ${cp.quote.burnAmount} USDC on ${S.label} (Circle EOA, no wallet popup)…`);
       const a = cp.approve?.circleId && !cp.approve.tx ? await resumeCircleTx(cp.approve.circleId, ctx.signal)
-        : await circleExecute(spec.src, key("approve"), S.usdc, "approve(address,uint256)", [TOKEN_MESSENGER_V2, burnRaw.toString()], ctx.signal, (cid) => { cp!.approve = { circleId: cid, by }; void save(cp!); });
+        : await circleExecute(spec.src, key("approve"), S.usdc, "approve(address,uint256)", [TOKEN_MESSENGER_V2, burnRaw.toString()], ctx.signal, (cid) => { cp!.approve = { circleId: cid, by }; void save(cp!); }, wallet);
       const v = await verifyOnRpc(spec.src, a.txHash);
       if (!v.ok) throw new Error(`approve ${a.txHash} reverted on ${S.label}`);
       cp.approve = { circleId: a.circleId, tx: a.txHash, block: v.block, verified: true, by, at: new Date().toISOString() };
@@ -344,7 +351,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     ctx.push("info", `${tag} Burning ${cp.quote.burnAmount} USDC on ${S.label} via CCTP V2 depositForBurn -> ${D.label} (domain ${D.domain}, fast finality ${cp.quote.finality})…`);
     const params = [burnRaw.toString(), D.domain, b32(cp.wallet), S.usdc, b32("0x0000000000000000000000000000000000000000"), cp.quote.maxFeeRaw, cp.quote.finality];
     const r: CircleTxResult = cp.burn?.circleId ? await resumeCircleTx(cp.burn.circleId, ctx.signal)
-      : await circleExecute(spec.src, key("burn"), TOKEN_MESSENGER_V2, "depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)", params, ctx.signal, (cid) => { cp!.burn = { circleId: cid, by }; void save(cp!); });
+      : await circleExecute(spec.src, key("burn"), TOKEN_MESSENGER_V2, "depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)", params, ctx.signal, (cid) => { cp!.burn = { circleId: cid, by }; void save(cp!); }, wallet);
     cp.burn = { ...cp.burn, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
     await save(cp);
     ctx.push("ok", `${tag} Burn Tx on ${S.label}: ${r.txHash} (${explorerTx(spec.src, r.txHash)})`);
@@ -432,7 +439,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
         guard();
         ctx.push("info", `${tag} Minting on ${D.label}: MessageTransmitterV2.receiveMessage (Circle EOA, no wallet popup)…`);
         const r = cp.mint?.circleId ? await resumeCircleTx(cp.mint.circleId, ctx.signal)
-          : await circleExecute(spec.dst, key("mint"), MESSAGE_TRANSMITTER_V2, "receiveMessage(bytes,bytes)", [cp.attestation.message, cp.attestation.attestation], ctx.signal, (cid) => { cp!.mint = { circleId: cid, by }; void save(cp!); });
+          : await circleExecute(spec.dst, key("mint"), MESSAGE_TRANSMITTER_V2, "receiveMessage(bytes,bytes)", [cp.attestation.message, cp.attestation.attestation], ctx.signal, (cid) => { cp!.mint = { circleId: cid, by }; void save(cp!); }, wallet);
         cp.mint = { ...cp.mint, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
         await save(cp);
         ctx.push("ok", `${tag} Mint Tx on ${D.label}: ${r.txHash} (${explorerTx(spec.dst, r.txHash)})`);
@@ -455,7 +462,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
       if (bal < amountRaw && !cp.delivery?.circleId) throw new Error(`Circle EOA holds ${formatUnits(bal, 6)} USDC on ${D.label}, below the ${spec.amount} payout`);
       ctx.push("info", `${tag} Sending exactly ${spec.amount} USDC to ${spec.recipient} on ${D.label}…`);
       const r = cp.delivery?.circleId ? await resumeCircleTx(cp.delivery.circleId, ctx.signal)
-        : await circleTransferUsdc(spec.dst, key("deliver"), spec.recipient, spec.amount, ctx.signal, (cid) => { cp!.delivery = { circleId: cid, by }; void save(cp!); });
+        : await circleTransferUsdc(spec.dst, key("deliver"), spec.recipient, spec.amount, ctx.signal, (cid) => { cp!.delivery = { circleId: cid, by }; void save(cp!); }, wallet);
       cp.delivery = { ...cp.delivery, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
       await save(cp);
       ctx.push("ok", `${tag} Delivery Tx on ${D.label}: ${r.txHash} (${explorerTx(spec.dst, r.txHash)})`);
