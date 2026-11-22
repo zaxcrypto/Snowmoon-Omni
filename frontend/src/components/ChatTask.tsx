@@ -7,7 +7,7 @@ import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, parseTransferSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";
 import { formatDuration, formatUsdc } from "@/lib/format";
-import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReportPreview, useTaskState, useTx, type RefundStatus } from "@/lib/hooks";
+import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReportPreview, useTaskState, useTx, type CctpCheckpoint, type Proof, type RefundStatus } from "@/lib/hooks";
 import { normalizeStrikeText } from "@/lib/strikeText";
 import { useNetwork } from "@/lib/network-provider";
 import { ReactiveMcpBadge, TaskSheet, downloadReport, type SheetMode } from "./AuditsLedger";
@@ -77,6 +77,51 @@ export function ChatTask({ taskId, lockHash, capability, budget, isLast, onOpenT
     );
   }
   return <Journey task={task} lockHash={lockHash} capability={capability} isLast={isLast} onOpenTerminal={onOpenTerminal} onNewTask={onNewTask} />;
+}
+
+function TransferProofSheet({ spec, proof, checkpoint, onClose }: { spec: NonNullable<ReturnType<typeof parseTransferSpec>>; proof?: Proof; checkpoint?: CctpCheckpoint | null; onClose: () => void }) {
+  const { profile } = useNetwork();
+  const src = checkpoint?.explorers.src ?? profile.basescanUrl;
+  const dst = checkpoint?.explorers.dst ?? profile.basescanUrl;
+  const rows: { label: string; hash?: string; base: string; detail?: string }[] = [
+    { label: "Escrow lock", hash: proof?.createdTx, base: profile.basescanUrl },
+    ...(spec.mode === "CROSS_CHAIN_BRIDGE" ? [
+      { label: "Burn", hash: checkpoint?.burn?.verified ? checkpoint.burn.tx : undefined, base: src },
+      { label: "Iris attestation", detail: checkpoint?.attestation ? `${checkpoint.attestation.signers.length} signatures verified` : "Pending", base: src },
+      { label: "Mint", hash: checkpoint?.mint?.verified ? checkpoint.mint.tx : undefined, base: dst },
+    ] : []),
+    { label: spec.mode === "DIRECT_TRANSFER" ? "Transfer / delivery" : "Delivery", hash: checkpoint?.delivery?.verified ? checkpoint.delivery.tx : undefined, base: spec.mode === "DIRECT_TRANSFER" ? src : dst },
+    ...(proof?.loops.flatMap((loop) => [
+      ...(loop.reactiveTx ? [{ label: "Reactive callback / failover", hash: loop.reactiveTx, base: profile.reactscanUrl }] : []),
+      ...(loop.callbackTx ? [{ label: "Failover callback", hash: loop.callbackTx, base: profile.basescanUrl }] : []),
+    ]) ?? []),
+    { label: "Watchdog fee auto-settlement", hash: checkpoint?.settle?.verified ? checkpoint.settle.tx : undefined, base: profile.basescanUrl, detail: checkpoint?.settle?.verified ? "0.01 USDC · settled" : "0.01 USDC · pending" },
+  ];
+  return (
+    <div className="fixed inset-0 z-[100] overflow-y-auto bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Transfer execution proof" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="mx-auto mt-[6vh] max-h-[88vh] max-w-2xl overflow-y-auto rounded-2xl border border-line bg-panel p-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-4">
+          <div><h2 className="text-lg font-semibold text-ink">On-Chain Execution Proof</h2><p className="mt-1 text-xs text-muted">{spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "Cross-chain bridge"} · {spec.src} → {spec.dst}</p></div>
+          <button className="btn btn-sm" onClick={onClose}>Close</button>
+        </div>
+        <dl className="mt-4 grid gap-2 text-xs sm:grid-cols-2">
+          <div><dt className="text-muted">Amount</dt><dd className="font-semibold text-ink">{spec.amount} USDC</dd></div>
+          <div><dt className="text-muted">Watchdog fee</dt><dd className="font-semibold text-ink">{checkpoint?.settle?.verified ? "0.01 USDC · settled" : "0.01 USDC · pending"}</dd></div>
+          <div className="sm:col-span-2"><dt className="text-muted">Recipient</dt><dd className="break-all font-mono text-ink">{spec.recipient}</dd></div>
+          <div className="sm:col-span-2"><dt className="text-muted">Route</dt><dd className="text-ink">{spec.mode === "DIRECT_TRANSFER" ? `${spec.src} · direct transfer` : `${spec.src} → ${spec.dst} · CCTP V2`}</dd></div>
+        </dl>
+        <h3 className="mt-5 text-sm font-semibold text-ink">RPC-verified timeline</h3>
+        <ol className="mt-2 space-y-2">
+          {rows.map((row, index) => <li key={`${row.label}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3 text-xs">
+            <span className="font-medium text-ink">{row.label}</span>
+            <span>{row.hash ? <a className="mono tx-link" href={`${row.base}/tx/${row.hash}`} target="_blank" rel="noreferrer">{row.hash}</a> : <span className="text-muted">{row.detail ?? "Pending verification"}</span>}</span>
+          </li>)}
+        </ol>
+        {(proof?.heartbeats ?? 0) > 0 && <p className="mt-3 text-xs text-muted">Reactive heartbeat receipts: {proof!.heartbeats}</p>}
+        {!!proof?.mcp?.length && <div className="mt-4"><h3 className="text-sm font-semibold text-ink">Reactive MCP traces</h3>{proof.mcp.map((trace, index) => <pre key={index} className="mt-2 whitespace-pre-wrap break-all rounded-lg border border-line p-3 text-xs text-muted">{JSON.stringify(trace, null, 2)}</pre>)}</div>}
+      </section>
+    </div>
+  );
 }
 
 function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask }: { task: Task; lockHash: string; capability: string; isLast: boolean; onOpenTerminal: (id: bigint) => void; onNewTask: () => void }) {
@@ -588,7 +633,9 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask
         </div>
       )}
       {(err || (!isCctp && tx.error)) && <p className="mt-2 text-xs text-neg">{err || tx.error}</p>}
-      {sheet && <TaskSheet task={task} initial={sheet} onClose={() => setSheet(null)} />}
+      {sheet === "trace" && transferSpec
+        ? <TransferProofSheet spec={transferSpec} proof={proof} checkpoint={cp} onClose={() => setSheet(null)} />
+        : sheet && <TaskSheet task={task} initial={sheet} onClose={() => setSheet(null)} />}
     </div>
   );
 }
