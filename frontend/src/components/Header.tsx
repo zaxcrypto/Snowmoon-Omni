@@ -1,7 +1,8 @@
 "use client";
 
 import { ConnectButton } from "@rainbow-me/rainbowkit";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useAccount, useDisconnect, useSignMessage, useSwitchChain } from "wagmi";
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
@@ -40,8 +41,10 @@ export function Header() {
   const { data: circle, refetch: refetchCircle } = useCircleUserWallet();
   const tx = useTx();
   const { profile } = useNetwork();
+  const [mounted, setMounted] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const walletPopoverRef = useRef<HTMLDivElement>(null);
   const [creating, setCreating] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -50,6 +53,24 @@ export function Header() {
   useEffect(() => {
     if (profile.id === "testnet" && isConnected && circle && !circle.wallet) setSetupOpen(true);
   }, [profile.id, isConnected, circle]);
+
+  useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    if (!walletOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!walletPopoverRef.current?.contains(event.target as Node)) setWalletOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setWalletOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [walletOpen]);
 
   async function setupWallet() {
     if (!address) return;
@@ -87,11 +108,11 @@ export function Header() {
             </span>
           )}
           {profile.id === "testnet" && circle?.wallet && (
-            <div className="relative">
-              <button className="btn btn-sm" onClick={() => setWalletOpen((open) => !open)}>
+            <div className="relative" ref={walletPopoverRef}>
+              <button className="btn btn-sm" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
                 <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
               </button>
-              {walletOpen && <div className="popover popover-right z-50 min-w-[280px] p-3">
+              {walletOpen && <div id="circle-wallet-popover" className="popover header-wallet-popover p-3" role="dialog" aria-label="Circle wallet">
                 <div className="flex items-center justify-between gap-2">
                   <span className="mono text-xs">{circle.wallet.address}</span>
                   <button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button>
@@ -128,9 +149,9 @@ export function Header() {
         </div>
       </div>
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
-      {setupOpen && profile.id === "testnet" && isConnected && (
-        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/40 p-4 sm:items-center">
-          <section className="w-full max-w-lg rounded-2xl border border-line bg-panel p-6 shadow-2xl">
+      {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
+        <div className="fixed inset-0 z-[100] bg-black/40">
+          <section className="sheet onboarding-sheet p-6" role="dialog" aria-modal="true" aria-label="Setup Your Agent Wallet">
             <img src="/badges/circle.png" alt="Circle" width={36} height={36} className="mb-4" />
             <h2 className="text-lg font-semibold text-ink">Setup Your Agent Wallet</h2>
             <p className="mt-2 text-sm text-muted">Your connected wallet signs ownership only. Circle creates a separate agent wallet on both testnets.</p>
@@ -148,7 +169,8 @@ export function Header() {
             </>}
             {error && <p className="mt-3 text-xs text-neg">{error}</p>}
           </section>
-        </div>
+        </div>,
+        document.body,
       )}
     </header>
   );
