@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEven
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
-import { useAccount, usePublicClient, useSignMessage } from "wagmi";
+import { useAccount, usePublicClient } from "wagmi";
+import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
   CAPABILITIES,

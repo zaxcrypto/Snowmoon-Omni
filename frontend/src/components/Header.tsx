@@ -3,7 +3,8 @@
 import { ConnectButton } from "@rainbow-me/rainbowkit";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useAccount, useDisconnect, useSignMessage, useSwitchChain } from "wagmi";
+import { useAccount, useDisconnect, useSwitchChain } from "wagmi";
+import { friendlyWalletError, useAddBaseChain, useEnsureBaseChain, useSignMessage } from "@/lib/walletChain";
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
@@ -34,7 +35,7 @@ function Wordmark() {
 
 export function Header() {
   const { address, isConnected, chainId } = useAccount();
-  const { switchChain, isPending: switching } = useSwitchChain();
+  const { isPending: switching } = useSwitchChain();
   const { disconnect } = useDisconnect();
   const { signMessageAsync } = useSignMessage();
   const { data: usdc } = useUsdc();
@@ -54,6 +55,14 @@ export function Header() {
   const [steps, setSteps] = useState<string[]>([]);
   const [error, setError] = useState("");
   const wrongChain = isConnected && chainId !== profile.baseChain.id;
+  const { ensure: ensureBaseChain, chainName: baseChainName } = useEnsureBaseChain();
+  const addChain = useAddBaseChain();
+  const [switchError, setSwitchError] = useState("");
+  const switchToBase = () => { setSwitchError(""); ensureBaseChain().catch((e) => setSwitchError(friendlyWalletError(e, baseChainName))); };
+  useEffect(() => {
+    if (profile.id === "testnet" && setupOpen && wrongChain) switchToBase();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile.id, setupOpen, wrongChain]);
 
   useEffect(() => {
     if (profile.id === "testnet" && isConnected && circle && !circle.wallet) setSetupOpen(true);
@@ -139,7 +148,7 @@ export function Header() {
             </div>
           )}
           {wrongChain ? (
-            <button className="btn btn-sm btn-neg" disabled={switching} onClick={() => switchChain({ chainId: profile.baseChain.id })}>
+            <button className="btn btn-sm btn-neg hdr-pill" disabled={switching} onClick={switchToBase}>
               {switching ? "Switching…" : `Switch to ${profile.baseLabel.split(" · ")[0]}`}
             </button>
           ) : profile.id === "testnet" ? (
@@ -168,6 +177,13 @@ export function Header() {
             <p className="mt-2 text-sm text-muted">Your connected wallet signs ownership only. Circle creates a separate agent wallet on both testnets.</p>
             {!circle?.wallet && <button className="btn btn-sm mt-4" disabled={creating} onClick={() => void setupWallet()}>{creating ? "Creating your Circle wallet…" : "Setup Your Agent Wallet"}</button>}
             {creating && <p className="mt-3 text-sm text-muted">Creating your Circle wallet…</p>}
+            {!circle?.wallet && <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+              <button className="btn btn-sm" disabled={addChain.state === "adding"} onClick={() => void addChain.add()}>
+                {addChain.state === "adding" ? "Check your wallet…" : addChain.state === "added" ? `${addChain.chainName} added ✓` : `Add ${addChain.chainName} to Wallet`}
+              </button>
+              <span>{wrongChain ? `Your wallet is on another network. We'll switch it to ${baseChainName} for you.` : `Wallet is on ${baseChainName}.`}</span>
+            </div>}
+            {(addChain.error || switchError) && <p className="mt-2 text-xs text-neg">{addChain.error || switchError}</p>}
             {steps.map((step) => <p key={step} className="mt-2 text-xs text-muted">{step}</p>)}
             {circle?.wallet && <>
               <div className="mt-4 flex items-center gap-2"><code className="mono text-xs">{circle.wallet.address}</code><button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button></div>

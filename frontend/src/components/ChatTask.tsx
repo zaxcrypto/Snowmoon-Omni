@@ -2,7 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { usePublicClient, useAccount, useSignMessage } from "wagmi";
+import { usePublicClient, useAccount } from "wagmi";
+import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, parseTransferSpec } from "@/lib/capabilities";
 import { formatUnits } from "viem";

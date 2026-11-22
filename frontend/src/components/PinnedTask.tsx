@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useAccount, useSignMessage } from "wagmi";
+import { useAccount } from "wagmi";
+import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { ATTACHMENT_ACCEPT, readAttachedFiles, type ReadAttachment } from "@/lib/attachments";
 import { capabilityById, describeSpec, parseTransferSpec } from "@/lib/capabilities";

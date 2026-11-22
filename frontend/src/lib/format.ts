@@ -19,6 +19,9 @@ export function formatDuration(totalSeconds: number): string {
 
 export function errorMessage(e: unknown): string {
   if (!e) return "";
-  const err = e as { shortMessage?: string; message?: string };
+  const err = e as { shortMessage?: string; message?: string; code?: number };
+  const raw = `${err.shortMessage ?? ""} ${err.message ?? ""}`;
+  if (err.code === 4001 || /user (rejected|denied)|rejected the request/i.test(raw)) return "You cancelled the request in your wallet.";
+  if (/does not match the connection's chain|chain mismatch/i.test(raw)) return "Your wallet is on a different network. Approve the network switch in your wallet and try again.";
   return (err.shortMessage || err.message || String(e)).split("\n")[0] ?? "";
 }

@@ -3,7 +3,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { zeroAddress, type Abi, type Address, type Hex } from "viem";
-import { useAccount, usePublicClient, useSignMessage, useSwitchChain, useWriteContract } from "wagmi";
+import { useAccount, usePublicClient, useSwitchChain, useWriteContract } from "wagmi";
+import { useSignMessage } from "./walletChain";
 import { escrowAbi, usdcAbi, type Task } from "./abi";
 import { errorMessage } from "./format";
 import { useNetwork } from "./network-provider";
