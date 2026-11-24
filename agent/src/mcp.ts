@@ -1,0 +1,470 @@
+/**
+ * SnowMoon Omni Remote MCP Server.
+ * Exposes Streamable HTTP at POST /mcp for ChatGPT, Claude, Gemini and Cursor.
+ * Every request requires `Authorization: Bearer sm_mcp_…` — a per-user key generated in the
+ * web app, hashed (SHA-256) and bound to the user's Circle Agent Wallet. Financial tools are
+ * two-step: `prepare_financial_task` issues a 2-minute single-use confirmationToken; only
+ * `execute_financial_task` spends funds. A mid-task client disconnect behaves like the web
+ * app's Stop button: Primary heartbeats halt and the Reactive watchdog fails over to Backup.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import type express from "express";
+import { formatUnits, getAddress, isAddress, parseUnits, zeroAddress, type Address } from "viem";
+import { z } from "zod";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { ServerNotification } from "@modelcontextprotocol/sdk/types.js";
+import { kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
+import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, type CircleWallet, type CctpChainId } from "./circle.js";
+import { encodeCctpSpec, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type Preflight } from "./cctp.js";
+import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
+import { TaskStatus } from "./chainClient.js";
+
+const sha256Hex = (v: string) => createHash("sha256").update(v).digest("hex");
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const TOKEN_RE = /^Bearer (sm_mcp_[0-9a-f]{48})$/;
+const CONFIRM_TTL_MS = 120_000;
+const RATE_LIMIT_PER_MIN = 120;
+const MCP_WATCHDOG_USDC = "0.01";
+const MCP_TIMERS = { heartbeat: 60, execution: 1800, review: 120 };
+
+export interface McpJob { taskId: bigint; role: string; phase: string }
+
+export interface McpDeps {
+  enabled: boolean;
+  rcNet: RnkNetwork;
+  publicUrl: string;
+  networkLabel: string;
+  agents: { primary: Address; backup: Address };
+  chain: { getTask: (id: bigint) => Promise<{ status: number; client: Address } | null>; escrow: Address };
+  push: (level: "info" | "ok" | "warn" | "alert" | "reactive", text: string) => void;
+  jobs: Map<string, McpJob>;
+  killPrimary: () => void;
+  stoppedByUser: Set<string>;
+  sessionOwner: (req: express.Request) => Promise<Address | null>;
+  userWalletResponse: (owner: Address) => Promise<unknown>;
+  circleLockTask: (
+    owner: Address,
+    wallet: CircleWallet,
+    params: Record<string, unknown>,
+    lockId: string,
+  ) => Promise<
+    | { ok: true; taskId: string; txs: { approve: string; create: string }; duplicate?: boolean }
+    | { ok: false; status: number; body: Record<string, unknown> }
+  >;
+}
+
+/* ---------------------------------- keys ---------------------------------- */
+
+export interface McpKeyRecord {
+  owner: string;
+  id: string;
+  label: string;
+  perTxUsdc: string;
+  dailyUsdc: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+async function keysOf(owner: Address): Promise<McpKeyRecord[]> {
+  const raw = await kvGet(`mcp:keys:${owner.toLowerCase()}`).catch(() => null);
+  if (!raw) return [];
+  try { return JSON.parse(raw) as McpKeyRecord[]; } catch { return []; }
+}
+
+async function saveKeys(owner: Address, keys: McpKeyRecord[]) {
+  await kvSet(`mcp:keys:${owner.toLowerCase()}`, JSON.stringify(keys));
+}
+
+async function lookupKey(token: string): Promise<McpKeyRecord | null> {
+  const raw = await kvGet(`mcp:key:${sha256Hex(token)}`).catch(() => null);
+  if (!raw) return null;
+  try {
+    const rec = JSON.parse(raw) as McpKeyRecord;
+    if (rec.lastUsedAt === undefined || Date.now() - Date.parse(rec.lastUsedAt) > 60_000) {
+      rec.lastUsedAt = new Date().toISOString();
+      await kvSet(`mcp:key:${sha256Hex(token)}`, JSON.stringify(rec)).catch(() => {});
+    }
+    return rec;
+  } catch { return null; }
+}
+
+/** 120 requests/minute per key, persisted so it survives restarts. */
+async function rateLimit(token: string): Promise<boolean> {
+  const k = `mcp:rl:${sha256Hex(token)}`;
+  const minute = Math.floor(Date.now() / 60_000);
+  const raw = await kvGet(k).catch(() => null);
+  let n = 1;
+  if (raw) {
+    try { const rec = JSON.parse(raw) as { minute: number; n: number }; n = rec.minute === minute ? rec.n + 1 : 1; } catch { n = 1; }
+  }
+  await kvSet(k, JSON.stringify({ minute, n })).catch(() => {});
+  return n <= RATE_LIMIT_PER_MIN;
+}
+
+function parseCap(value: unknown, fallback: string, max: string): string | null {
+  const s = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  const usdc = s ? parseFloat(s) : parseFloat(fallback);
+  if (!Number.isFinite(usdc) || usdc <= 0 || usdc > parseFloat(max)) return null;
+  return String(usdc);
+}
+
+/** Session-auth'd key management endpoints for the web app. */
+export function registerMcpKeyRoutes(app: express.Express, deps: McpDeps) {
+  const auth = async (req: express.Request, res: express.Response): Promise<Address | null> => {
+    if (!deps.enabled) { res.status(404).json({ error: "MCP server is testnet-only" }); return null; }
+    const owner = await deps.sessionOwner(req);
+    if (!owner) { res.status(401).json({ error: "sign in first", code: "SESSION_REQUIRED" }); return null; }
+    return owner;
+  };
+  app.get("/mcp/keys", async (req, res) => {
+    const owner = await auth(req, res);
+    if (!owner) return;
+    const keys = await keysOf(owner);
+    res.json({ endpoint: `${deps.publicUrl}/mcp`, keys: keys.map(({ id, label, perTxUsdc, dailyUsdc, createdAt, lastUsedAt }) => ({ id, label, perTxUsdc, dailyUsdc, createdAt, lastUsedAt })) });
+  });
+  app.post("/mcp/keys", async (req, res) => {
+    const owner = await auth(req, res);
+    if (!owner) return;
+    const body = (req.body ?? {}) as { label?: unknown; perTxUsdc?: unknown; dailyUsdc?: unknown };
+    const perTx = parseCap(body.perTxUsdc, "5", "100");
+    const daily = parseCap(body.dailyUsdc, "20", "1000");
+    if (!perTx || !daily) { res.status(400).json({ error: "perTxUsdc (0-100) and dailyUsdc (0-1000) must be positive numbers" }); return; }
+    if (parseFloat(perTx) > parseFloat(daily)) { res.status(400).json({ error: "perTxUsdc cannot exceed dailyUsdc" }); return; }
+    const keys = await keysOf(owner);
+    if (keys.length >= 5) { res.status(409).json({ error: "at most 5 MCP keys per wallet — revoke one first" }); return; }
+    const token = `sm_mcp_${randomBytes(24).toString("hex")}`;
+    const rec: McpKeyRecord = {
+      owner: owner.toLowerCase(), id: sha256Hex(token).slice(0, 8),
+      label: typeof body.label === "string" ? body.label.trim().slice(0, 40) : "",
+      perTxUsdc: perTx, dailyUsdc: daily, createdAt: new Date().toISOString(),
+    };
+    await kvSet(`mcp:key:${sha256Hex(token)}`, JSON.stringify(rec));
+    await saveKeys(owner, [...keys, rec]);
+    res.json({ token, key: { id: rec.id, label: rec.label, perTxUsdc: rec.perTxUsdc, dailyUsdc: rec.dailyUsdc, createdAt: rec.createdAt }, endpoint: `${deps.publicUrl}/mcp` });
+  });
+  app.post("/mcp/keys/revoke", async (req, res) => {
+    const owner = await auth(req, res);
+    if (!owner) return;
+    const id = typeof (req.body ?? {}).id === "string" ? String((req.body as { id?: unknown }).id) : "";
+    const keys = await keysOf(owner);
+    const target = keys.find((k) => k.id === id);
+    if (!target) { res.status(404).json({ error: "key not found" }); return; }
+    await saveKeys(owner, keys.filter((k) => k.id !== id));
+    // The stored hash is not reversible to the token; delete the key entry by sweeping known hashes.
+    const hashKeys = await kvKeys("mcp:key:").catch(() => [] as string[]);
+    for (const k of hashKeys) {
+      const raw = await kvGet(k).catch(() => null);
+      if (raw && JSON.parse(raw).id === id) await kvSet(k, JSON.stringify({ revoked: true, at: new Date().toISOString() }));
+    }
+    res.json({ revoked: id });
+  });
+}
+
+/* ------------------------------ confirmations ------------------------------ */
+
+interface ConfirmRecord {
+  owner: string;
+  kind: "transfer" | "audit";
+  spec?: string;
+  target?: string;
+  amount?: string;
+  budget?: string;
+  label: string;
+  exp: number;
+}
+
+async function newConfirmation(owner: Address, plan: Omit<ConfirmRecord, "owner" | "exp">): Promise<string> {
+  const token = `mcpcf_${randomBytes(16).toString("hex")}`;
+  await kvSet(`mcp:confirm:${sha256Hex(token)}`, JSON.stringify({ ...plan, owner: owner.toLowerCase(), exp: Date.now() + CONFIRM_TTL_MS }));
+  return token;
+}
+
+async function takeConfirmation(owner: Address, token: string): Promise<{ rec?: ConfirmRecord; error?: string }> {
+  const hash = sha256Hex(token);
+  const raw = await kvGet(`mcp:confirm:${hash}`).catch(() => null);
+  if (!raw) return { error: "Confirmation token not found or already used. Run prepare_financial_task again." };
+  let rec: ConfirmRecord;
+  try { rec = JSON.parse(raw) as ConfirmRecord; } catch { return { error: "Corrupt confirmation token" }; }
+  if (rec.owner !== owner.toLowerCase()) return { error: "This confirmation belongs to a different wallet." };
+  if (rec.exp < Date.now()) return { error: "This confirmation expired (they last 2 minutes). Run prepare_financial_task again." };
+  if (!await kvSetIfAbsent(`mcp:used:${hash}`, "1")) return { error: "This confirmation was already used." };
+  return { rec };
+}
+
+/* -------------------------------- spending --------------------------------- */
+
+async function dailySpend(owner: Address): Promise<bigint> {
+  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+  const raw = await kvGet(key).catch(() => null);
+  return raw ? BigInt(raw) : 0n;
+}
+async function addSpend(owner: Address, amountRaw: bigint) {
+  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+  await kvSet(key, ((await dailySpend(owner)) + amountRaw).toString());
+}
+
+/* --------------------------------- output ---------------------------------- */
+
+const text = (md: string) => ({ content: [{ type: "text" as const, text: md }] });
+const fail = (md: string) => ({ content: [{ type: "text" as const, text: md }], isError: true });
+
+function txLink(chainId: CctpChainId, tx?: string) {
+  return tx ? `[${tx}](${CCTP_CHAINS[chainId].explorer}/tx/${tx})` : "—";
+}
+
+function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): string {
+  if (!cp) return `### Task #${taskId}\nStatus: ${taskStatus != null ? (["OPEN","LOCKED","REASSIGNED","SUBMITTED","COMPLETED","DISPUTED","FAILED"][taskStatus] ?? "?") : "unknown"} (no checkpoint yet).`;
+  const rows: string[] = [`### Task #${taskId} — ${cp.stage === "DELIVERY_VERIFIED" ? "Completed On-Chain" : cp.stage}`];
+  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} USDC** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
+  rows.push(`- Lock: ${txLink("base-sepolia", cp.approve?.tx)}`);
+  if (cp.burn?.tx) rows.push(`- Burn: ${txLink(cp.spec!.src, cp.burn.tx)}`);
+  if (cp.mint?.tx) rows.push(`- Mint: ${txLink(cp.spec!.dst, cp.mint.tx)}`);
+  if (cp.delivery?.tx) rows.push(`- Delivery: ${txLink(cp.spec!.dst, cp.delivery.tx)}`);
+  if (cp.settle?.tx) rows.push(`- Watchdog fee settled: ${txLink("base-sepolia", cp.settle.tx)}`);
+  if (cp.failover?.callbackTx) rows.push(`- **Reactive Failover Verified** — callback: ${txLink("base-sepolia", cp.failover.callbackTx)}${cp.failover.reactiveTx ? ` · reaction: ${cp.failover.reactiveTx}` : ""}`);
+  return rows.join("\n");
+}
+
+const CANCEL_LINE = "[MCP Client Stopped] Connection aborted by user — Primary Agent heartbeats suspended; Reactive Watchdog taking over";
+
+/* ------------------------------ server build ------------------------------- */
+
+export function mountMcp(deps: McpDeps) {
+  return async (req: express.Request, res: express.Response) => {
+    if (!deps.enabled) { res.status(404).json({ error: "MCP server is testnet-only" }); return; }
+    if (req.method !== "POST") { res.status(405).json({ error: "Streamable HTTP: POST JSON-RPC messages to /mcp" }); return; }
+    const match = TOKEN_RE.exec(String(req.headers.authorization ?? ""));
+    if (!match) {
+      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Missing or malformed Bearer token. Generate an sm_mcp_ key in the SnowMoon Omni app (Connect AI)." }, id: null });
+      return;
+    }
+    const key = await lookupKey(match[1]!);
+    if (!key) {
+      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Invalid or revoked MCP key." }, id: null });
+      return;
+    }
+    if (!(await rateLimit(match[1]!))) {
+      res.status(429).json({ jsonrpc: "2.0", error: { code: -32029, message: "Rate limit exceeded (120 req/min)." }, id: null });
+      return;
+    }
+    const owner = getAddress(key.owner);
+
+    const server = new McpServer({ name: "snowmoon-omni", version: "1.0.0" });
+
+    type Extra = { sendNotification: (n: ServerNotification) => Promise<void>; _meta?: { progressToken?: unknown }; signal: AbortSignal };
+    const sendProgress = async (extra: Extra, step: number, total: number, message: string) => {
+      await extra.sendNotification({
+        method: "notifications/progress",
+        params: { progressToken: extra._meta?.progressToken ?? `snowmoon-${Date.now()}`, progress: step, total, message },
+      } as never).catch(() => {});
+      await extra.sendNotification({ method: "notifications/message", params: { level: "info", data: message } } as never).catch(() => {});
+    };
+
+    /* ------------------------------- tools ---------------------------------- */
+
+    server.registerTool("get_wallet_status", {
+      title: "Get wallet status",
+      description: "Returns the user's Circle Agent Wallet address with live official Circle Testnet USDC and native gas balances on Base Sepolia and Unichain Sepolia, plus the faucet link if funds are low.",
+    }, async () => {
+      try {
+        const wallet = await getUserCircleWallet(owner);
+        if (!wallet) return fail("No Circle Agent Wallet is linked to this MCP key's owner. Set it up in the SnowMoon Omni app first.");
+        const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, wallet.address)));
+        const lines = [`### Circle Agent Wallet\n\`${wallet.address}\`\n`];
+        let low = false;
+        for (const row of rows) {
+          if (row.error) { lines.push(`- **${row.label}:** RPC error — ${row.error}`); continue; }
+          if (parseFloat(row.usdc) < 0.01 || parseFloat(row.gas) < 0.0001) low = true;
+          lines.push(`- **${row.label}:** ${row.usdc} USDC · ${row.gas} ${row.gasSymbol}`);
+        }
+        if (low) lines.push(`\nFunds are low — claim free testnet USDC: https://faucet.circle.com`);
+        return text(lines.join("\n"));
+      } catch (e) { return fail(`Wallet check failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
+    server.registerTool("prepare_financial_task", {
+      title: "Prepare a transfer or bridge",
+      description:
+        "Step 1 of 2. Runs the full 6-point Pre-Flight Gate for a DIRECT_TRANSFER (same-chain USDC send) or CROSS_CHAIN_BRIDGE (Base Sepolia ⇄ Unichain Sepolia via CCTP V2). " +
+        "Returns either exact Action Required blockers or a PREFLIGHT_OK plan with a single-use confirmationToken (expires in 2 minutes). " +
+        "Never sends funds — call execute_financial_task only after the user explicitly confirms.",
+      inputSchema: {
+        mode: z.enum(["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE"]).optional().describe("Required for transfers; bridges need src + dst."),
+        src: z.enum(CCTP_CHAIN_IDS).optional().describe("Source chain (required for bridges)."),
+        dst: z.enum(CCTP_CHAIN_IDS).optional().describe("Destination chain (required for bridges)."),
+        amount: z.string().describe("USDC amount as a decimal string, e.g. \"2.5\"."),
+        recipient: z.string().describe("0x… recipient address."),
+      },
+    }, async (args) => {
+      try {
+        const fields: CctpFields = { amount: args.amount, recipient: args.recipient };
+        if (args.mode) fields.mode = args.mode;
+        if (args.src) fields.src = args.src;
+        if (args.dst) fields.dst = args.dst;
+        const pf: Preflight = await runPreflight(fields, [], { owner });
+        if (pf.fields.src && !(CCTP_CHAIN_IDS as string[]).includes(pf.fields.src)) return fail(`Chain "${pf.fields.src}" is not allowed. Only Base Sepolia and Unichain Sepolia are reachable.`);
+        const amountRaw = pf.spec ? parseUnits(pf.spec.amount, 6) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, 6) : null);
+        if (amountRaw !== null) {
+          if (amountRaw > parseUnits(key.perTxUsdc, 6)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} USDC exceeds this key's per-transaction cap of ${key.perTxUsdc} USDC. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
+          const spent = await dailySpend(owner);
+          if (spent + amountRaw > parseUnits(key.dailyUsdc, 6)) {
+            return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} USDC (already used ${formatUnits(spent, 6)} today). Try again tomorrow or raise the cap.`);
+          }
+        }
+        if (!pf.ok) {
+          const lines = [`### Pre-Flight: Action Required`];
+          for (const c of pf.checks) if (c.status !== "pass") lines.push(`- ${c.label}: ${c.detail}`);
+          if (pf.faucetUrl) lines.push(`\nFund the wallet: ${pf.faucetUrl}`);
+          return text(lines.join("\n"));
+        }
+        const token = await newConfirmation(owner, {
+          kind: "transfer", spec: encodeCctpSpec(pf.spec!),
+          label: pf.spec!.mode === "DIRECT_TRANSFER"
+            ? `Send ${pf.spec!.amount} USDC on ${CCTP_CHAINS[pf.spec!.src].label} to ${pf.spec!.recipient}`
+            : `Bridge ${pf.spec!.amount} USDC ${CCTP_CHAINS[pf.spec!.src].label} → ${CCTP_CHAINS[pf.spec!.dst].label} to ${pf.spec!.recipient}`,
+        });
+        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} USDC** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
+        return text(lines.join("\n"));
+      } catch (e) { return fail(`Pre-flight failed: ${errMsg(e).slice(0, 300)}`); }
+    });
+
+    const runLocked = async (
+      extra: Extra,
+      rec: ConfirmRecord, wallet: CircleWallet, request: express.Request,
+      clientGone: () => boolean,
+    ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> => {
+      const isTransfer = rec.kind === "transfer";
+      const target = isTransfer ? rec.spec! : rec.target!;
+      const lockAmount = parseUnits(isTransfer ? MCP_WATCHDOG_USDC : rec.budget ?? MCP_WATCHDOG_USDC, 6);
+      if (!isTransfer && lockAmount > parseUnits(key.perTxUsdc, 6)) return fail(`Budget exceeds this key's per-transaction cap of ${key.perTxUsdc} USDC.`);
+      const lockId = `mcp-${sha256Hex(`${owner.toLowerCase()}:${target}:${Date.now()}`).slice(0, 24)}`;
+      // Stop window 1 of 2: before the escrow lock, a disconnect aborts cleanly — zero funds moved.
+      if (extra.signal.aborted || clientGone()) return text(`Cancelled before execution — nothing was locked or sent.`);
+      const result = await deps.circleLockTask(owner, wallet, {
+        primary: deps.agents.primary, backup: deps.agents.backup, amount: lockAmount.toString(),
+        heartbeat: String(MCP_TIMERS.heartbeat), execution: String(MCP_TIMERS.execution), review: String(MCP_TIMERS.review), target,
+      }, lockId);
+      if (!result.ok) return fail(`**${(result.body as { error?: string }).error ?? "Lock failed"}**`);
+      const taskId = result.taskId;
+      await addSpend(owner, isTransfer ? parseUnits(parseCctpSpec(target)?.amount ?? "0", 6) : lockAmount);
+      await sendProgress(extra, 2, 6, `ESCROW_LOCKED — task #${taskId} created on-chain (${txLink("base-sepolia", result.txs.create)})`);
+      deps.push("ok", `#${taskId} [MCP] ${rec.label} — locked via remote MCP client (${key.id})`);
+
+      // Poll the checkpoint and stream progress until delivery, failover or timeout.
+      const STAGES: Record<string, number> = { PREFLIGHT_OK: 1, ESCROW_LOCKED: 2, BURN_VERIFIED: 3, ATTESTATION_READY: 4, MINT_VERIFIED: 5, DELIVERY_VERIFIED: 6 };
+      const deadline = Date.now() + 8 * 60_000;
+      let last = "";
+      while (Date.now() < deadline) {
+        if (extra.signal.aborted || clientGone()) {
+          // Stop window 2 of 2: after the lock, behave exactly like the web app's Dark Red Stop —
+          // halt the Primary's heartbeats so Reactive detects the miss on-chain and fails over.
+          deps.stoppedByUser.add(taskId);
+          deps.push("alert", `#${taskId} ${CANCEL_LINE}`);
+          deps.killPrimary();
+          deps.push("reactive", `#${taskId} Reactive watchdog on ${deps.networkLabel} is counting the heartbeat timeout; a miss records a strike and fails over to the Backup Agent`);
+          return text(`### ${CANCEL_LINE}\n\nTask **#${taskId}** was halted mid-execution after the escrow lock. The Reactive watchdog on ${deps.networkLabel} is now counting the heartbeat timeout; the Backup Agent will finish ${isTransfer ? "the delivery" : "the audit"} from the verified checkpoint and auto-settle. Run \`get_task_status\` with taskId **${taskId}** for the receipt.`);
+        }
+        const cp = await loadCheckpoint(taskId).catch(() => null);
+        const step = cp ? STAGES[cp.stage] ?? 2 : 2;
+        if (cp && cp.stage !== last) {
+          last = cp.stage;
+          await sendProgress(extra, step, 6, `${cp.stage}${cp.stage === "DELIVERY_VERIFIED" ? " — USDC delivered and watchdog fee auto-settling" : ""}`);
+        }
+        const job = [...deps.jobs.values()].find((j) => j.taskId.toString() === taskId);
+        const done = cp?.stage === "DELIVERY_VERIFIED" || (job && ["submitted"].includes(job.phase)) || (job && job.phase === "halted");
+        if (done || (!isTransfer && job && ["submitted", "submitted"].includes(job.phase))) {
+          const task = await deps.chain.getTask(BigInt(taskId)).catch(() => null);
+          return text(`### Task #${taskId} — ${isTransfer ? "Execution Receipt" : "Audit Complete"}\n\n${receiptMarkdown(taskId, cp, task?.status ?? null)}`);
+        }
+        if (job && ["halted", "lost", "failed"].includes(job.phase)) {
+          return text(`### Task #${taskId} — halted\n\n${receiptMarkdown(taskId, cp, null)}\n\nThe Backup Agent may pick this up via Reactive failover — check \`get_task_status\` shortly.`);
+        }
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      return text(`### Task #${taskId} — still running\n\n${receiptMarkdown(taskId, await loadCheckpoint(taskId).catch(() => null), null)}\n\nExecution exceeded the live window; poll \`get_task_status\` for completion.`);
+    };
+
+    server.registerTool("execute_financial_task", {
+      title: "Execute a confirmed transfer or bridge",
+      description:
+        "Step 2 of 2. Requires a valid confirmationToken from prepare_financial_task (explicitly confirmed by the user). " +
+        "Locks a 0.01 USDC watchdog fee in escrow, runs the transfer or CCTP V2 bridge with live progress notifications, and auto-settles on RPC-verified delivery.",
+      inputSchema: { confirmationToken: z.string().describe("Single-use token returned by prepare_financial_task (2-minute validity).") },
+    }, async (args, extra) => {
+      try {
+        const { rec, error } = await takeConfirmation(owner, args.confirmationToken);
+        if (error) return fail(`**Confirmation rejected** — ${error}`);
+        if (rec!.kind !== "transfer") return fail("This confirmation is for an audit — use run_repo_audit.");
+        const wallet = await getUserCircleWallet(owner);
+        if (!wallet) return fail("No Circle Agent Wallet found for this key's owner.");
+        const spec = parseCctpSpec(rec!.spec!);
+        if (!spec) return fail("Confirmation plan is corrupt.");
+        return await runLocked(extra, rec!, wallet, req, () => mcpClientGone);
+      } catch (e) { return fail(`Execution failed: ${errMsg(e).slice(0, 300)}`); }
+    });
+
+    server.registerTool("run_repo_audit", {
+      title: "Run a repo security audit",
+      description:
+        "Runs the Pre-Flight public-repo check and executes a SnowMoon Omni smart-contract security audit, including official Reactive MCP verification (check_rc_source / validate_subscription). " +
+        "The audit budget is locked in escrow and paid by the Primary Agent. Accepts an optional confirmationToken — supply one from prepare_financial_task for budget enforcement.",
+      inputSchema: {
+        target: z.string().describe("Public GitHub repository URL, contract address, or audit brief."),
+        budget: z.string().optional().describe(`USDC audit budget, max ${"5"} by default. Defaults to ${MCP_WATCHDOG_USDC}.`),
+        confirmationToken: z.string().optional().describe("Optional token from prepare_financial_task to lock the budget."),
+      },
+    }, async (args, extra) => {
+      try {
+        const target = args.target.trim();
+        if (!target || target.length > 200_000) return fail("A target (repo URL, contract address or audit brief) is required.");
+        const wallet = await getUserCircleWallet(owner);
+        if (!wallet) return fail("No Circle Agent Wallet found for this key's owner.");
+        const budget = (args.budget && /^[0-9.]+$/.test(args.budget)) ? String(Math.min(parseFloat(args.budget), parseFloat(key.perTxUsdc))) : MCP_WATCHDOG_USDC;
+        if (args.confirmationToken) {
+          const { error } = await takeConfirmation(owner, args.confirmationToken);
+          if (error) return fail(`**Confirmation rejected** — ${error}`);
+        }
+        const spent = await dailySpend(owner);
+        if (spent + parseUnits(budget, 6) > parseUnits(key.dailyUsdc, 6)) return fail(`Daily cap of ${key.dailyUsdc} USDC would be exceeded.`);
+        return await runLocked(extra, { kind: "audit", target, budget, label: `Audit ${target.slice(0, 80)}`, owner: owner.toLowerCase(), exp: Date.now() }, wallet, req, () => mcpClientGone);
+      } catch (e) { return fail(`Audit failed: ${errMsg(e).slice(0, 300)}`); }
+    });
+
+    server.registerTool("get_task_status", {
+      title: "Get task status",
+      description: "Returns live or completed task status: current checkpoint (BURN_VERIFIED → MINT_VERIFIED → DELIVERY_VERIFIED), Reactive failover details, and every RPC-verified explorer link. The same task is visible in the SnowMoon Omni web app history.",
+      inputSchema: { taskId: z.string().describe("Numeric escrow task ID, e.g. \"112\".") },
+    }, async (args) => {
+      try {
+        if (!/^\d+$/.test(args.taskId)) return fail("taskId must be a positive integer.");
+        const cp = await loadCheckpoint(args.taskId).catch(() => null);
+        const task = await deps.chain.getTask(BigInt(args.taskId)).catch(() => null);
+        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null));
+      } catch (e) { return fail(`Status lookup failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
+    server.registerTool("get_reactive_health", {
+      title: "Get Reactive watchdog health",
+      description: "Live health of the SnowMoonReactive watchdog on Reactive Lasna (5318007): subscriptions, reserve balance, agent strike counts and the last verified callback.",
+    }, async () => {
+      try {
+        const h = await rcHealth(deps.rcNet);
+        const md = describeHealth(h);
+        return text(`### Reactive Watchdog (${deps.rcNet === "lasna" ? "Lasna 5318007" : "Reactive 1597"})\n\n${md}`);
+      } catch (e) { return fail(`Health check failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
+    let mcpClientGone = false;
+    // res "close" fires on premature client disconnect; a normal finish only happens after the tool returns.
+    res.on("close", () => { mcpClientGone = true; });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => { transport.close(); server.close(); });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (e) {
+      if (!res.headersSent) res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: errMsg(e) }, id: null });
+    }
+  };
+}

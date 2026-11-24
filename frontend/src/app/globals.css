@@ -694,6 +694,7 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .sheet { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); width: min(960px, calc(100vw - 24px)); height: 72vh; display: flex; flex-direction: column; background: linear-gradient(180deg, #141418 0%, #0c0c0f 100%); border: 1px solid var(--card-border); border-bottom: 0; border-radius: 20px 20px 0 0; box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.55); animation: sheetUp 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); transition: height 0.22s ease; }
 .sheet.sheet-full { height: calc(100vh - 20px); }
 .sheet.onboarding-sheet { width: min(560px, calc(100vw - 24px)); height: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; }
+.sheet.mcp-sheet { width: min(620px, calc(100vw - 24px)); height: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; }
 :root[data-theme="light"] .sheet { background: var(--panel); box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.14); }
 .sheet-grip { width: 42px; height: 4px; border-radius: 9999px; background: var(--border-2); margin: 10px auto 2px; flex: none; }
 .sheet-tab { font-size: 12px; color: var(--muted); padding: 2px 0; border-bottom: 1px solid transparent; }

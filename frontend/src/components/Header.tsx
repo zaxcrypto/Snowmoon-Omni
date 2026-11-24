@@ -11,6 +11,8 @@ import { MINT_AMOUNT } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
 import { circleSetupMessage, useCircleUserWallet, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
+import { McpModal } from "./McpModal";
+import { Icon } from "./Icons";
 
 function Wordmark() {
   // SnowMoon wordmark, ported from the reference repo.
@@ -51,6 +53,7 @@ export function Header() {
     return () => window.removeEventListener("snowmoon:open-circle-setup", open);
   }, []);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
   const walletPopoverRef = useRef<HTMLDivElement>(null);
   const [creating, setCreating] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
@@ -149,6 +152,11 @@ export function Header() {
               USDC · {formatUsdc(usdc?.balance)}
             </span>
           )}
+          {profile.id === "testnet" && circle?.wallet && isConnected && address && (
+            <button className="btn btn-sm hdr-pill" title="Connect ChatGPT, Claude, Gemini or Cursor" onClick={() => setMcpOpen(true)}>
+              <Icon name="plug" size={13} /> Connect AI
+            </button>
+          )}
           {profile.id === "testnet" && circle?.wallet && (
             <div className="relative" ref={walletPopoverRef}>
               <button className="btn btn-sm hdr-pill" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
@@ -190,6 +198,9 @@ export function Header() {
           {!(profile.id === "testnet" && circle?.wallet) && <ConnectButton showBalance={false} chainStatus="none" accountStatus="address" />}
         </div>
       </div>
+      {mcpOpen && address && (
+        <McpModal agentUrl={profile.agentUrl} owner={address} signMessage={signMessageAsync} onClose={() => setMcpOpen(false)} />
+      )}
       {signInError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{signInError} <button className="underline" onClick={() => void signIn()}>Sign in again</button></div>}
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(

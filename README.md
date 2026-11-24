@@ -65,6 +65,16 @@ The workforce calls the official **Reactive Network MCP server** (public, zero-a
 
 All MCP calls are read-only. `SnowMoonReactive` inherits `AbstractPayer.pay()`, so `get_rc_health`'s `LOW_RESERVES` note (system-contract reserves are 0) is expected: the contract's own REACT balance settles debt.
 
+## SnowMoon Omni Remote MCP Server (`POST /mcp`)
+
+The agent exposes a **Streamable HTTP MCP server** at `https://<agent>/mcp` so ChatGPT, Claude, Gemini and Cursor can run SnowMoon Omni tasks directly.
+
+**Auth & safety** — a signed-in user generates a per-wallet Bearer key (`sm_mcp_…`) from the **Connect AI (MCP)** modal in the web app. Keys are stored hashed (SHA-256), bound to the user's Circle Agent Wallet, and carry guardrails: per-transaction cap (default 5 USDC), daily cap (default 20 USDC), a strict Base Sepolia ⇄ Unichain Sepolia chain allowlist, and per-key rate limiting. Financial tools are two-step: `prepare_financial_task` runs the 6-point Pre-Flight Gate and returns a 2-minute single-use `confirmationToken`; only `execute_financial_task` spends funds.
+
+**Tools** — `get_wallet_status` · `prepare_financial_task` · `execute_financial_task` · `run_repo_audit` · `get_task_status` · `get_reactive_health`. Execution locks the 0.01 USDC watchdog fee in escrow, streams `notifications/progress` (`ESCROW_LOCKED → BURN_VERIFIED → ATTESTATION_READY → MINT_VERIFIED → DELIVERY_VERIFIED`), and auto-settles after RPC-verified delivery.
+
+**Client stop → Reactive failover** — if the AI client aborts the request mid-task (`notifications/cancelled` or a connection close), the run behaves exactly like the web app's Stop button: before the escrow lock it aborts with zero funds moved; after the lock it suspends Primary heartbeats (`[MCP Client Stopped]`), Reactive Lasna counts the missed heartbeat on-chain, records a strike and fails the task over to the Backup Agent, which finishes delivery from the checkpoint. `get_task_status` then returns the `Completed On-Chain · Reactive Failover Verified` receipt — and the same task appears in the web app history.
+
 ## Five acts: one watchdog for liveness and liquidity
 
 SnowMoon Omni now combines Reactive Network's watchdog with a Snapfall-style working-capital pool. The same Origin → Reactive → Callback proof chain covers crashes **and** capital.

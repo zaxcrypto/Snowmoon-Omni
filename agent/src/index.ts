@@ -31,12 +31,14 @@ import { githubReachable, githubRepoUrlsIn } from "./sources.js";
 import {
   CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet, findCircleWalletByAddress,
   getUserCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, walletOverview, withBackoff,
+  type CircleWallet,
 } from "./circle.js";
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
   parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
 } from "./cctp.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
+import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
 
 const RNK_NETWORK: RnkNetwork = NETWORK_PROFILE.name === "base" ? "mainnet" : "lasna";
 
@@ -816,6 +818,99 @@ app.post("/circle/user-wallet", async (req, res) => {
 const lockingOwners = new Set<string>();
 const IDENTICAL_TRANSFER_WINDOW_MS = 10 * 60_000;
 const circleExecParamsHash = (params: unknown) => createHash("sha256").update(JSON.stringify(params)).digest("hex");
+export interface CircleLockParams {
+  primary?: unknown; backup?: unknown; amount?: unknown;
+  heartbeat?: unknown; execution?: unknown; review?: unknown; target?: unknown;
+}
+export type CircleLockResult =
+  | { ok: true; taskId: string; txs: { approve: string; create: string }; duplicate?: boolean }
+  | { ok: false; status: number; body: Record<string, unknown> };
+/** Locks `amount` of Base Sepolia USDC in escrow and creates the task from the owner's Circle wallet.
+    Idempotent per `lockId` and per transfer spec; one lock per owner at a time. Shared by /circle/exec and /mcp. */
+export async function circleLockTask(owner: Address, wallet: CircleWallet, params: CircleLockParams, lockId: string): Promise<CircleLockResult> {
+  const primary = typeof params.primary === "string" && isAddress(params.primary) ? getAddress(params.primary) : null;
+  const backup = typeof params.backup === "string" && isAddress(params.backup) ? getAddress(params.backup) : zeroAddress;
+  const amount = typeof params.amount === "string" && /^\d+$/.test(params.amount) ? BigInt(params.amount) : 0n;
+  const heartbeat = typeof params.heartbeat === "string" && /^\d+$/.test(params.heartbeat) ? params.heartbeat : "";
+  const execution = typeof params.execution === "string" && /^\d+$/.test(params.execution) ? params.execution : "";
+  const review = typeof params.review === "string" && /^\d+$/.test(params.review) ? params.review : "";
+  const target = typeof params.target === "string" ? params.target : "";
+  if (!primary || !amount || !heartbeat || !execution || !review || !target || target.length > 200_000) {
+    return { ok: false, status: 400, body: { error: "lock params are invalid" } };
+  }
+  const ownerKey = owner.toLowerCase();
+  const lockKey = `circle:lock:${ownerKey}:${lockId}`;
+  const previous = await kvGet(lockKey);
+  if (previous) {
+    const done = JSON.parse(previous) as { taskId?: string; txs?: Record<string, string>; failed?: number };
+    if (done.taskId) return { ok: true, taskId: done.taskId, txs: done.txs as { approve: string; create: string }, duplicate: true };
+    if (done.failed === undefined) {
+      return { ok: false, status: 409, body: { error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" } };
+    }
+  }
+  if (lockingOwners.has(ownerKey)) {
+    return { ok: false, status: 409, body: { error: "Another task from your Circle wallet is being locked right now. Nothing extra was sent.", code: "LOCK_IN_PROGRESS" } };
+  }
+  lockingOwners.add(ownerKey);
+  try {
+    const quarantine = await Promise.all([primary, backup].filter((a) => a !== zeroAddress).map((a) =>
+      chain.publicClient.readContract({ address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [a] })));
+    if (quarantine.some(Boolean)) {
+      return { ok: false, status: 409, body: { error: "A worker agent is paused after missed heartbeats, so new tasks can't be locked right now. Nothing was sent.", code: "AGENT_QUARANTINED" } };
+    }
+    const lastFailed = previous ? (JSON.parse(previous) as { failed?: number }).failed : undefined;
+    const attempt = lastFailed === undefined ? 0 : lastFailed + 1;
+    const isTransfer = !!parseCctpSpec(target);
+    const specKey = `circle:lockspec:${ownerKey}:${sha256Hex(target)}`;
+    if (isTransfer) {
+      const prior = await kvGet(specKey);
+      if (prior) {
+        const { taskId: priorId, at } = JSON.parse(prior) as { taskId: string; at: number };
+        const priorCp = await loadCheckpoint(priorId).catch(() => null);
+        const active = priorCp?.stage !== "DELIVERY_VERIFIED";
+        if (active || Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS) {
+          return { ok: false, status: 409, body: {
+            error: active
+              ? `The same transfer is already running as task #${priorId}. It was not sent again.`
+              : `The same transfer was already completed as task #${priorId} a few minutes ago, so it was not sent again. Change the amount or recipient, or wait 10 minutes to repeat it on purpose.`,
+            code: "DUPLICATE_TRANSFER", taskId: priorId,
+          } };
+        }
+      }
+    }
+    const claimed = previous === null
+      ? await kvSetIfAbsent(lockKey, JSON.stringify({ pending: true, at: Date.now() }))
+      : (await kvSet(lockKey, JSON.stringify({ pending: true, attempt, at: Date.now() })), true);
+    if (!claimed) {
+      return { ok: false, status: 409, body: { error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" } };
+    }
+    try {
+      if (await chain.usdcBalance(wallet.address) < amount) {
+        await kvSet(lockKey, JSON.stringify({ failed: attempt - 1 }));
+        return { ok: false, status: 409, body: { error: "Circle wallet has insufficient Base Sepolia USDC" } };
+      }
+      const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
+      if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
+      const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
+        [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
+      if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
+      const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
+      const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
+      if (!created) throw new Error(`TaskCreated event missing from verified transaction ${create.txHash}`);
+      const taskId = created.args.taskId.toString();
+      const txs = { approve: approve.txHash, create: create.txHash };
+      await kvSet(lockKey, JSON.stringify({ taskId, txs, at: Date.now() }));
+      if (isTransfer) await kvSet(specKey, JSON.stringify({ taskId, at: Date.now() }));
+      return { ok: true, taskId, txs };
+    } catch (e) {
+      // Only a terminal Circle failure (nothing pending on-chain) unlocks a retry with fresh idempotency keys;
+      // anything else (timeouts, RPC errors) keeps the same keys so Circle returns the original transaction.
+      const terminal = /Circle transaction \S+ ended (FAILED|DENIED|CANCELLED)/.test((e instanceof Error ? e.message : String(e)));
+      await kvSet(lockKey, JSON.stringify({ failed: terminal ? attempt : attempt - 1 })).catch(() => {});
+      throw e;
+    }
+  } finally { lockingOwners.delete(ownerKey); }
+}
 app.post("/circle/exec", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle execution is testnet-only" }); return; }
   const body = (req.body ?? {}) as { owner?: unknown; message?: unknown; signature?: unknown; action?: unknown; params?: unknown; requestId?: unknown; lockId?: unknown };
@@ -857,85 +952,11 @@ app.post("/circle/exec", async (req, res) => {
     const wallet = await getUserCircleWallet(owner);
     if (!wallet) { res.status(409).json({ error: "set up the owner's Circle Agent Wallet first" }); return; }
     if (action === "lock") {
-      const primary = typeof params.primary === "string" && isAddress(params.primary) ? getAddress(params.primary) : null;
-      const backup = typeof params.backup === "string" && isAddress(params.backup) ? getAddress(params.backup) : zeroAddress;
-      const amount = typeof params.amount === "string" && /^\d+$/.test(params.amount) ? BigInt(params.amount) : 0n;
-      const heartbeat = typeof params.heartbeat === "string" && /^\d+$/.test(params.heartbeat) ? params.heartbeat : "";
-      const execution = typeof params.execution === "string" && /^\d+$/.test(params.execution) ? params.execution : "";
-      const review = typeof params.review === "string" && /^\d+$/.test(params.review) ? params.review : "";
-      const target = typeof params.target === "string" ? params.target : "";
-      if (!primary || !amount || !heartbeat || !execution || !review || !target || target.length > 200_000) {
-        res.status(400).json({ error: "lock params are invalid" }); return;
-      }
-      const ownerKey = owner.toLowerCase();
       const lockId = typeof body.lockId === "string" && /^[A-Za-z0-9:-]{4,80}$/.test(body.lockId) ? body.lockId : null;
       if (!lockId) { res.status(400).json({ error: "lockId is required" }); return; }
-      const lockKey = `circle:lock:${ownerKey}:${lockId}`;
-      const previous = await kvGet(lockKey);
-      if (previous) {
-        const done = JSON.parse(previous) as { taskId?: string; txs?: Record<string, string>; failed?: number };
-        if (done.taskId) { res.json({ action, taskId: done.taskId, txs: done.txs, duplicate: true }); return; }
-        if (done.failed === undefined) { res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return; }
-      }
-      if (lockingOwners.has(ownerKey)) {
-        res.status(409).json({ error: "Another task from your Circle wallet is being locked right now. Nothing extra was sent.", code: "LOCK_IN_PROGRESS" }); return;
-      }
-      lockingOwners.add(ownerKey);
-      try {
-      const quarantine = await Promise.all([primary, backup].filter((a) => a !== zeroAddress).map((a) =>
-        chain.publicClient.readContract({ address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [a] })));
-      if (quarantine.some(Boolean)) {
-        res.status(409).json({ error: "A worker agent is paused after missed heartbeats, so new tasks can't be locked right now. Nothing was sent.", code: "AGENT_QUARANTINED" }); return;
-      }
-      const lastFailed = previous ? (JSON.parse(previous) as { failed?: number }).failed : undefined;
-      const attempt = lastFailed === undefined ? 0 : lastFailed + 1;
-      const isTransfer = !!parseCctpSpec(target);
-      const specKey = `circle:lockspec:${ownerKey}:${sha256Hex(target)}`;
-      if (isTransfer) {
-        const prior = await kvGet(specKey);
-        if (prior) {
-          const { taskId: priorId, at } = JSON.parse(prior) as { taskId: string; at: number };
-          const priorCp = await loadCheckpoint(priorId).catch(() => null);
-          const active = priorCp?.stage !== "DELIVERY_VERIFIED";
-          if (active || Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS) {
-            res.status(409).json({
-              error: active
-                ? `The same transfer is already running as task #${priorId}. It was not sent again.`
-                : `The same transfer was already completed as task #${priorId} a few minutes ago, so it was not sent again. Change the amount or recipient, or wait 10 minutes to repeat it on purpose.`,
-              code: "DUPLICATE_TRANSFER", taskId: priorId,
-            }); return;
-          }
-        }
-      }
-      const claimed = previous === null
-        ? await kvSetIfAbsent(lockKey, JSON.stringify({ pending: true, at: Date.now() }))
-        : (await kvSet(lockKey, JSON.stringify({ pending: true, attempt, at: Date.now() })), true);
-      if (!claimed) {
-        res.status(409).json({ error: "This confirmation is already being processed. Nothing extra will be sent.", code: "LOCK_IN_PROGRESS" }); return;
-      }
-      try {
-        if (await chain.usdcBalance(wallet.address) < amount) { await kvSet(lockKey, JSON.stringify({ failed: attempt - 1 })); res.status(409).json({ error: "Circle wallet has insufficient Base Sepolia USDC" }); return; }
-        const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
-        if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
-        const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
-          [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
-        if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
-        const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
-        const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
-        if (!created) throw new Error(`TaskCreated event missing from verified transaction ${create.txHash}`);
-        const taskId = created.args.taskId.toString();
-        const txs = { approve: approve.txHash, create: create.txHash };
-        await kvSet(lockKey, JSON.stringify({ taskId, txs, at: Date.now() }));
-        if (isTransfer) await kvSet(specKey, JSON.stringify({ taskId, at: Date.now() }));
-        res.json({ action, taskId, txs });
-      } catch (e) {
-        // Only a terminal Circle failure (nothing pending on-chain) unlocks a retry with fresh idempotency keys;
-        // anything else (timeouts, RPC errors) keeps the same keys so Circle returns the original transaction.
-        const terminal = /Circle transaction \S+ ended (FAILED|DENIED|CANCELLED)/.test((e instanceof Error ? e.message : String(e)));
-        await kvSet(lockKey, JSON.stringify({ failed: terminal ? attempt : attempt - 1 })).catch(() => {});
-        throw e;
-      }
-      } finally { lockingOwners.delete(ownerKey); }
+      const result = await circleLockTask(owner, wallet, params, lockId);
+      if (!result.ok) { res.status(result.status).json(result.body); return; }
+      res.json({ action, taskId: result.taskId, txs: result.txs, ...(result.duplicate ? { duplicate: true } : {}) });
       return;
     }
     const taskId = typeof params.taskId === "string" && /^\d+$/.test(params.taskId) ? BigInt(params.taskId) : 0n;
@@ -1016,6 +1037,19 @@ app.post("/demo/crash-after-burn", (req, res) => {
     : "Workforce control disarmed: mid-bridge crash simulation off");
   res.json(statusBody());
 });
+const mcpDeps = {
+  enabled: CCTP_ENABLED,
+  rcNet: RNK_NETWORK,
+  publicUrl: PUBLIC_URL,
+  networkLabel: NETWORK_PROFILE.name === "base" ? "Reactive 1597" : "Lasna 5318007",
+  agents: chain.addresses,
+  chain: { getTask: (id: bigint) => chain.getTask(id), escrow: chain.escrow },
+  push: (level: "info" | "ok" | "warn" | "alert" | "reactive", text: string) => indexer.push(level, text),
+  jobs, killPrimary, stoppedByUser,
+  sessionOwner, userWalletResponse, circleLockTask,
+};
+registerMcpKeyRoutes(app, mcpDeps);
+app.all("/mcp", mountMcp(mcpDeps));
 app.post("/preflight", chatHandler);
 function setForceMode(req: express.Request, res: express.Response) {
   const body = (req.body ?? {}) as { enabled?: unknown; taskId?: unknown };
