@@ -41,7 +41,7 @@ interface CrossChainPreflight {
   ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; checks: PreflightCheck[];
   spec: { mode: TransferMode; src: string; dst: string; amount: string; recipient: string } | null; specText: string | null;
   quote: { feeBps: number; maxFee: string; burnAmount: string } | null; wallet: string | null;
-  needsWalletSetup: boolean; faucetUrl: string; checkedAt: string; isSelfBridge?: boolean;
+  needsWalletSetup: boolean; faucetUrl: string; checkedAt: string; isSelfBridge?: boolean; amountNote?: string;
 }
 
 interface ChatResponse {
@@ -253,6 +253,7 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
             <div className="mt-1 text-[12px] text-muted">Route · {mode === "DIRECT_TRANSFER" ? `${chainLabel(pf.spec.src)} · direct transfer` : `${chainLabel(pf.spec.src)} → ${chainLabel(pf.spec.dst)} · CCTP V2`}</div>
             <div className="mt-1 text-[12px] text-muted">Amount · {pf.spec.amount} USDC</div>
             <div className="mt-1 text-[12px] text-muted">Recipient · <span className="mono break-all text-ink">{pf.spec.recipient}</span> · {pf.isSelfBridge ? "Your Circle Agent Wallet · Self-Bridge" : contractWarning ? <span className="text-amber-600">Contract recipient warning</span> : "EOA verified"}</div>
+            {pf.amountNote && <div className="mt-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11.5px] leading-snug text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">{pf.amountNote}</div>}
             <div className="mt-1 text-[12px] text-muted">Watchdog fee 0.01 USDC · auto-settled after delivery</div>
           </section>
           {rcDown && <div className="jr-warn mt-3"><b>Execution is paused: the Reactive watchdog is offline.</b> Nothing was sent.</div>}

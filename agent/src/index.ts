@@ -36,6 +36,7 @@ import {
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
   parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
+  geminiFinancialIntent, type WalletContext,
 } from "./cctp.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -655,22 +656,50 @@ const chatHandler: express.RequestHandler = async (req, res) => {
     const overrides: CctpFields = cctpOverride && typeof cctpOverride === "object"
       ? Object.fromEntries(Object.entries(cctpOverride as Record<string, unknown>).filter(([k, v]) => ["mode", "src", "dst", "amount", "recipient"].includes(k) && typeof v === "string")) as CctpFields
       : {};
-    if (CCTP_ENABLED && (Object.keys(overrides).length || looksCrossChain(message))) {
-      const parsed = await parseCctpIntent(message, overrides);
-      const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
-      const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
+    const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
+    const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
+    const financialish = looksCrossChain(message) || /\b(usdc|balance|balances|gas|wallet|chains?|how much|how many)\b/i.test(message);
+    if (CCTP_ENABLED && (Object.keys(overrides).length || financialish)) {
+      // Build the live wallet context first so Gemini reasons with real balances, not regex guesses.
+      let wc: WalletContext | null = null;
+      if (owner) {
+        try {
+          const wallet = await getUserCircleWallet(owner);
+          const addr = wallet?.address ?? owner;
+          const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, addr)));
+          wc = {
+            wallet: wallet?.address ?? null, network: "testnet",
+            balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas }])),
+          };
+        } catch { wc = null; }
+      }
+      const fin = wc ? await geminiFinancialIntent(message, wc) : null;
+      if (fin?.kind === "query" && !Object.keys(overrides).length) {
+        const fallback = wc ? `Your Circle Agent Wallet holds ${wc.balances["base-sepolia"]?.usdc ?? "?"} USDC on Base Sepolia and ${wc.balances["unichain-sepolia"]?.usdc ?? "?"} USDC on Unichain Sepolia.` : "Connect your wallet first so I can read your live balances.";
+        indexer.push("info", `Chat route · CONVERSATION via gemini (live wallet context)`);
+        res.json({ intent: "CONVERSATION", reply: fin.reply?.trim() || fallback, router: { provider: "gemini", model: process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash" } });
+        return;
+      }
+      if (!Object.keys(overrides).length && fin?.kind === "unrelated" && !looksCrossChain(message)) {
+        // Not financial at all — fall through to the audit pipeline below.
+      } else {
+      const parsed = await parseCctpIntent(message, overrides, wc, fin);
       const pf = await runPreflight(parsed.fields, parsed.ambiguous, owner ? { owner } : {});
+      if (parsed.amountNote) pf.amountNote = parsed.amountNote;
       const fails = pf.checks.filter((c) => c.status === "fail");
       const reply = pf.ok && pf.spec
         ? pf.spec.mode === "DIRECT_TRANSFER"
           ? `Pre-flight passed. I'll send **${pf.spec.amount} USDC** on **${pf.fields.src}** directly to \`${pf.spec.recipient}\`. Reactive watches the escrow task; the 0.01 USDC watchdog fee is auto-settled after delivery is verified.`
-          : `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. Reactive watches the escrow task and the 0.01 USDC watchdog fee auto-settles after delivery is verified.`
-        : pf.missing.length || pf.ambiguous.length
+          : `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. Reactive watches the escrow task and the 0.01 USDC watchdog fee auto-settles after delivery is verified.${parsed.amountNote ? ` *${parsed.amountNote}*` : ""}`
+        : parsed.amountError
+          ? `${parsed.amountError} Nothing has been locked or sent.`
+          : pf.missing.length || pf.ambiguous.length
           ? "Action required: I need a few details before anything moves. Nothing has been locked or sent."
           : `Pre-flight blocked: ${fails.map((c) => c.label).join(", ")}. Nothing has been locked or sent.`;
       indexer.push("info", `Chat route · ${parsed.mode} via ${parsed.router} · pre-flight ${pf.ok ? "passed" : "blocked"} (${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks)`);
       res.json({ intent: parsed.mode, reply, transfer: { ...pf, specText: pf.spec ? encodeCctpSpec(pf.spec) : null }, router: { provider: parsed.router.startsWith("gemini") ? "gemini" : "heuristic", model: parsed.router } });
       return;
+      }
     }
     const history = Array.isArray(body.history)
       ? (body.history as { role?: unknown; content?: unknown }[])
