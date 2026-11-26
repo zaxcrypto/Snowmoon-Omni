@@ -13,7 +13,7 @@ import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
 
 export const CCTP_SPEC_TAG = "[snowmoon:cctp]";
 export const FAST_FINALITY = 1000;
-const MAX_USDC = Number(process.env.CCTP_MAX_USDC || 25);
+const MAX_USDC = Number(process.env.CCTP_MAX_USDC || 500);
 const MIN_ETH_GAS = parseUnits(process.env.CCTP_MIN_ETH_GAS || "0.00005", 18);
 const BURN_ADDRESSES = new Set([
   "0x0000000000000000000000000000000000000000", "0x000000000000000000000000000000000000dead",
