@@ -927,13 +927,12 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 }
 
 /* Circle wallet popover — withdraw button */
+.cw-asset-row { position: relative; align-items: center; }
 .cw-withdraw-btn {
-  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 24px; height: 24px; border-radius: 7px;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px; border-radius: 7px; margin-left: 6px; flex-shrink: 0;
+  font-size: 10.5px; font-weight: 600; letter-spacing: .01em;
   border: 1px solid var(--line); background: transparent; color: var(--muted);
-  cursor: pointer; opacity: 0; transition: opacity .12s, color .12s, border-color .12s;
+  cursor: pointer; transition: color .12s, border-color .12s, background .12s;
 }
-.cw-asset-row { position: relative; }
-.cw-asset-row:hover .cw-withdraw-btn, .cw-withdraw-btn:focus-visible { opacity: 1; }
-.cw-withdraw-btn:hover { color: var(--acc); border-color: var(--acc); }
+.cw-withdraw-btn:hover { color: var(--acc); border-color: var(--acc); background: color-mix(in srgb, var(--acc) 7%, transparent); }
