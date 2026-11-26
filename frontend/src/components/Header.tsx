@@ -242,11 +242,6 @@ function AssetRow({ token, chain, chainBadge, primary, secondary, eth = false, o
 }) {
   return (
     <div className="cw-asset-row">
-      {onWithdraw && (
-        <button className="cw-withdraw-btn" title="Withdraw to your connected wallet" onClick={onWithdraw}>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-        </button>
-      )}
       <span className="cw-token-wrap">
         {eth
           ? <span className="cw-eth-chip"><img src={`/badges/${token}.svg`} alt="" width={20} height={20} /></span>
@@ -261,6 +256,12 @@ function AssetRow({ token, chain, chainBadge, primary, secondary, eth = false, o
         <span className="cw-asset-primary">{primary}</span>
         <span className="cw-asset-secondary">{secondary}</span>
       </span>
+      {onWithdraw && (
+        <button className="cw-withdraw-btn" title="Withdraw everything to your connected wallet" onClick={onWithdraw}>
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          Withdraw
+        </button>
+      )}
     </div>
   );
 }
