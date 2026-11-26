@@ -2,7 +2,7 @@
  * SnowMoon Omni Remote MCP Server.
  * Exposes Streamable HTTP at POST /mcp for ChatGPT, Claude, Gemini and Cursor.
  * Every request requires `Authorization: Bearer sm_mcp_…` — a per-user key generated in the
- * web app, hashed (SHA-256) and bound to the user's Circle Agent Wallet. Financial tools are
+ * web app, hashed (SHA-256) and bound to the user's SnowMoon Native Wallet. Financial tools are
  * two-step: `prepare_financial_task` issues a 2-minute single-use confirmationToken; only
  * `execute_financial_task` spends funds. A mid-task client disconnect behaves like the web
  * app's Stop button: Primary heartbeats halt and the Reactive watchdog fails over to Backup.
@@ -15,8 +15,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ServerNotification } from "@modelcontextprotocol/sdk/types.js";
 import { kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
-import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, lasnaReactBalance, type CircleWallet, type CctpChainId } from "./circle.js";
-import { encodeCctpSpec, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type Preflight } from "./cctp.js";
+import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, type CctpChainId } from "./circle.js";
+import { NATIVE_CHAINS, nativeGasBalance } from "./nativeexec.js";
+import { getUserNativeWallet, type NativeWallet } from "./nativewallet.js";
+import { encodeCctpSpec, chainLabel, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type ChainId, type Preflight } from "./cctp.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
 
@@ -45,7 +47,7 @@ export interface McpDeps {
   userWalletResponse: (owner: Address) => Promise<unknown>;
   circleLockTask: (
     owner: Address,
-    wallet: CircleWallet,
+    wallet: NativeWallet,
     params: Record<string, unknown>,
     lockId: string,
   ) => Promise<
@@ -214,14 +216,15 @@ async function addSpend(owner: Address, amountRaw: bigint, asset = "USDC") {
 const text = (md: string) => ({ content: [{ type: "text" as const, text: md }] });
 const fail = (md: string) => ({ content: [{ type: "text" as const, text: md }], isError: true });
 
-function txLink(chainId: CctpChainId, tx?: string) {
-  return tx ? `[${tx}](${CCTP_CHAINS[chainId].explorer}/tx/${tx})` : "—";
+function txLink(chainId: ChainId, tx?: string) {
+  const explorer = chainId === "reactive-lasna" ? NATIVE_CHAINS["reactive-lasna"].explorer : CCTP_CHAINS[chainId].explorer;
+  return tx ? `[${tx}](${explorer}/tx/${tx})` : "—";
 }
 
 function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): string {
   if (!cp) return `### Task #${taskId}\nStatus: ${taskStatus != null ? (["OPEN","LOCKED","REASSIGNED","SUBMITTED","COMPLETED","DISPUTED","FAILED"][taskStatus] ?? "?") : "unknown"} (no checkpoint yet).`;
   const rows: string[] = [`### Task #${taskId} — ${cp.stage === "DELIVERY_VERIFIED" ? "Completed On-Chain" : cp.stage}`];
-  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} ${cp.spec.asset === 'ETH' ? 'ETH' : 'USDC'}** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
+  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} ${cp.spec.asset === 'ETH' ? 'ETH' : cp.spec.asset === 'LREACT' ? 'lREACT' : 'USDC'}** ${chainLabel(cp.spec.src)}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${chainLabel(cp.spec.dst)}` : ""} to \`${cp.spec.recipient}\``);
   rows.push(`- Lock: ${txLink("base-sepolia", cp.approve?.tx)}`);
   if (cp.burn?.tx) rows.push(`- Burn: ${txLink(cp.spec!.src, cp.burn.tx)}`);
   if (cp.mint?.tx) rows.push(`- Mint: ${txLink(cp.spec!.dst, cp.mint.tx)}`);
@@ -270,21 +273,21 @@ export function mountMcp(deps: McpDeps) {
 
     server.registerTool("get_wallet_status", {
       title: "Get wallet status",
-      description: "Returns the user's Circle Agent Wallet address with live official Circle Testnet USDC and native gas balances on Base Sepolia and Unichain Sepolia, plus the faucet link if funds are low.",
+      description: "Returns the user's SnowMoon Native Wallet address with live USDC and native ETH balances on Base Sepolia and Unichain Sepolia plus lREACT on Reactive Lasna (5318007) — all fully transferable — and the faucet link if funds are low.",
     }, async () => {
       try {
-        const wallet = await getUserCircleWallet(owner);
-        if (!wallet) return fail("No Circle Agent Wallet is linked to this MCP key's owner. Set it up in the SnowMoon Omni app first.");
+        const wallet = await getUserNativeWallet(owner);
+        if (!wallet) return fail("No SnowMoon Native Wallet is linked to this MCP key's owner. Create one in the SnowMoon Omni app first (1-click).");
         const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, wallet.address)));
-        const lreact = await lasnaReactBalance(wallet.address as `0x${string}`).catch(() => "0");
-        const lines = [`### Circle Agent Wallet\n\`${wallet.address}\`\n`];
+        const lreact = await nativeGasBalance("reactive-lasna", wallet.address).catch(() => "0");
+        const lines = [`### SnowMoon Wallet\n\`${wallet.address}\`\n`];
         let low = false;
         for (const row of rows) {
           if (row.error) { lines.push(`- **${row.label}:** RPC error — ${row.error}`); continue; }
           if (parseFloat(row.usdc) < 0.01 || parseFloat(row.gas) < 0.0001) low = true;
           lines.push(`- **${row.label}:** ${row.usdc} USDC · ${row.gas} ${row.gasSymbol}`);
         }
-        lines.push(`- **Reactive Lasna:** ${parseFloat(lreact).toFixed(4)} lREACT (read-only — Circle signing does not support chain 5318007)`);
+        lines.push(`- **Reactive Lasna:** ${parseFloat(lreact).toFixed(4)} lREACT`);
         if (low) lines.push(`\nFunds are low — claim free testnet USDC: https://faucet.circle.com`);
         return text(lines.join("\n"));
       } catch (e) { return fail(`Wallet check failed: ${errMsg(e).slice(0, 200)}`); }
@@ -298,11 +301,11 @@ export function mountMcp(deps: McpDeps) {
         "Never sends funds — call execute_financial_task only after the user explicitly confirms.",
       inputSchema: {
         mode: z.enum(["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE"]).optional().describe("Required for transfers; bridges need src + dst."),
-        src: z.enum(CCTP_CHAIN_IDS).optional().describe("Source chain (required for bridges)."),
-        dst: z.enum(CCTP_CHAIN_IDS).optional().describe("Destination chain (required for bridges)."),
+        src: z.enum(["base-sepolia", "unichain-sepolia", "reactive-lasna"]).optional().describe("Source chain (required for bridges)."),
+        dst: z.enum(["base-sepolia", "unichain-sepolia", "reactive-lasna"]).optional().describe("Destination chain (required for bridges)."),
         amount: z.string().describe("Amount as a decimal string, e.g. \"2.5\"."),
-        asset: z.enum(["USDC", "ETH"]).optional().describe("Asset to move — USDC (default) or native ETH. ETH is same-chain direct transfer only (never bridged)."),
-        recipient: z.string().optional().describe("0x… recipient address. Optional for bridges — defaults to the owner's own Circle Agent Wallet (self-bridge). Required for direct transfers."),
+        asset: z.enum(["USDC", "ETH", "LREACT"]).optional().describe("Asset to move — USDC (default), native ETH, or native lREACT on Reactive Lasna. ETH/LREACT are same-chain direct transfers only (never bridged); LREACT lives on reactive-lasna."),
+        recipient: z.string().optional().describe("0x… recipient address. Optional for bridges — defaults to the owner's own SnowMoon Wallet (self-bridge). Required for direct transfers."),
       },
     }, async (args) => {
       try {
@@ -313,11 +316,11 @@ export function mountMcp(deps: McpDeps) {
         if (args.src) fields.src = args.src;
         if (args.dst) fields.dst = args.dst;
         const pf: Preflight = await runPreflight(fields, [], { owner });
-        if (pf.fields.src && !(CCTP_CHAIN_IDS as string[]).includes(pf.fields.src)) return fail(`Chain "${pf.fields.src}" is not allowed. Only Base Sepolia and Unichain Sepolia are reachable.`);
-        const capDecimals = pf.spec?.asset === "ETH" || fields.asset === "ETH" ? 18 : 6;
+        if (pf.fields.src && ![...CCTP_CHAIN_IDS, "reactive-lasna"].includes(pf.fields.src)) return fail(`Chain "${pf.fields.src}" is not allowed. Only Base Sepolia, Unichain Sepolia and Reactive Lasna are reachable.`);
+        const capDecimals = pf.spec?.asset === "ETH" || fields.asset === "ETH" || pf.spec?.asset === "LREACT" || fields.asset === "LREACT" ? 18 : 6;
         const amountRaw = pf.spec ? parseUnits(pf.spec.amount, capDecimals) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, capDecimals) : null);
         if (amountRaw !== null) {
-          const capAsset = capDecimals === 18 ? "ETH" : "USDC";
+          const capAsset = pf.spec?.asset === "LREACT" || fields.asset === "LREACT" ? "LREACT" : capDecimals === 18 ? "ETH" : "USDC";
           if (amountRaw > parseUnits(key.perTxUsdc, capDecimals)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} ${capAsset} exceeds this key's per-transaction cap of ${key.perTxUsdc} ${capAsset}. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
           const spent = await dailySpend(owner, capAsset);
           if (spent + amountRaw > parseUnits(key.dailyUsdc, capDecimals)) {
@@ -333,17 +336,17 @@ export function mountMcp(deps: McpDeps) {
         const token = await newConfirmation(owner, {
           kind: "transfer", spec: encodeCctpSpec(pf.spec!),
           label: pf.spec!.mode === "DIRECT_TRANSFER"
-            ? `Send ${pf.spec!.amount} USDC on ${CCTP_CHAINS[pf.spec!.src].label} to ${pf.spec!.recipient}`
-            : `Bridge ${pf.spec!.amount} USDC ${CCTP_CHAINS[pf.spec!.src].label} → ${CCTP_CHAINS[pf.spec!.dst].label} to ${pf.spec!.recipient}`,
+            ? `Send ${pf.spec!.amount} ${pf.spec!.asset === "ETH" ? "ETH" : pf.spec!.asset === "LREACT" ? "lREACT" : "USDC"} on ${chainLabel(pf.spec!.src)} to ${pf.spec!.recipient}`
+            : `Bridge ${pf.spec!.amount} USDC ${chainLabel(pf.spec!.src)} → ${chainLabel(pf.spec!.dst)} to ${pf.spec!.recipient}`,
         });
-        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} ${pf.spec!.asset === 'ETH' ? 'ETH' : 'USDC'}** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
+        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} ${pf.spec!.asset === 'ETH' ? 'ETH' : pf.spec!.asset === 'LREACT' ? 'lREACT' : 'USDC'}** to \`${pf.spec!.recipient}\``, `Route: ${chainLabel(pf.spec!.src)}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${chainLabel(pf.spec!.dst)}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
         return text(lines.join("\n"));
       } catch (e) { return fail(`Pre-flight failed: ${errMsg(e).slice(0, 300)}`); }
     });
 
     const runLocked = async (
       extra: Extra,
-      rec: ConfirmRecord, wallet: CircleWallet, request: express.Request,
+      rec: ConfirmRecord, wallet: NativeWallet, request: express.Request,
       clientGone: () => boolean,
     ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> => {
       const isTransfer = rec.kind === "transfer";
@@ -360,7 +363,7 @@ export function mountMcp(deps: McpDeps) {
       if (!result.ok) return fail(`**${(result.body as { error?: string }).error ?? "Lock failed"}**`);
       const taskId = result.taskId;
       const spentSpec = isTransfer ? parseCctpSpec(target) : null;
-      await addSpend(owner, isTransfer ? parseUnits(spentSpec?.amount ?? "0", spentSpec?.asset === "ETH" ? 18 : 6) : lockAmount, spentSpec?.asset === "ETH" ? "ETH" : "USDC");
+      await addSpend(owner, isTransfer ? parseUnits(spentSpec?.amount ?? "0", spentSpec?.asset === "ETH" || spentSpec?.asset === "LREACT" ? 18 : 6) : lockAmount, spentSpec?.asset === "LREACT" ? "LREACT" : spentSpec?.asset === "ETH" ? "ETH" : "USDC");
       await sendProgress(extra, 2, 6, `ESCROW_LOCKED — task #${taskId} created on-chain (${txLink("base-sepolia", result.txs.create)})`);
       deps.push("ok", `#${taskId} [MCP] ${rec.label} — locked via remote MCP client (${key.id})`);
 
@@ -409,8 +412,8 @@ export function mountMcp(deps: McpDeps) {
         const { rec, error } = await takeConfirmation(owner, args.confirmationToken);
         if (error) return fail(`**Confirmation rejected** — ${error}`);
         if (rec!.kind !== "transfer") return fail("This confirmation is for an audit — use run_repo_audit.");
-        const wallet = await getUserCircleWallet(owner);
-        if (!wallet) return fail("No Circle Agent Wallet found for this key's owner.");
+        const wallet = await getUserNativeWallet(owner);
+        if (!wallet) return fail("No SnowMoon Native Wallet found for this key's owner. Create one in the app first.");
         const spec = parseCctpSpec(rec!.spec!);
         if (!spec) return fail("Confirmation plan is corrupt.");
         return await runLocked(extra, rec!, wallet, req, () => mcpClientGone);
@@ -431,8 +434,8 @@ export function mountMcp(deps: McpDeps) {
       try {
         const target = args.target.trim();
         if (!target || target.length > 200_000) return fail("A target (repo URL, contract address or audit brief) is required.");
-        const wallet = await getUserCircleWallet(owner);
-        if (!wallet) return fail("No Circle Agent Wallet found for this key's owner.");
+        const wallet = await getUserNativeWallet(owner);
+        if (!wallet) return fail("No SnowMoon Native Wallet found for this key's owner. Create one in the app first.");
         const budget = (args.budget && /^[0-9.]+$/.test(args.budget)) ? String(Math.min(parseFloat(args.budget), parseFloat(key.perTxUsdc))) : MCP_WATCHDOG_USDC;
         if (args.confirmationToken) {
           const { error } = await takeConfirmation(owner, args.confirmationToken);

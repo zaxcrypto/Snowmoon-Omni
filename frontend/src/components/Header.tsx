@@ -167,7 +167,7 @@ export function Header() {
           {profile.id === "testnet" && circle?.wallet && (
             <div className="relative" ref={walletPopoverRef}>
               <button className="btn btn-sm hdr-pill" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
-                <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
+                <img src="/favicon.svg" alt="" width={16} height={16} /> SnowMoon · {shortAddr(circle.wallet.address)}
               </button>
               {walletOpen && <CircleWalletPopover address={circle.wallet.address} balances={circle.balances} lreact={circle.lreact} owner={address} onDisconnect={() => { disconnect(); setWalletOpen(false); }} />}
             </div>
@@ -200,11 +200,11 @@ export function Header() {
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
         <div className="fixed inset-0 z-[100] bg-black/40">
           <section className="sheet onboarding-sheet p-6" role="dialog" aria-modal="true" aria-label="Setup Your Agent Wallet">
-            <img src="/badges/circle.png" alt="Circle" width={36} height={36} className="mb-4" />
-            <h2 className="text-lg font-semibold text-ink">Setup Your Agent Wallet</h2>
-            <p className="mt-2 text-sm text-muted">Your connected wallet signs ownership only. Circle creates a separate agent wallet on both testnets.</p>
-            {!circle?.wallet && <button className="btn btn-sm mt-4" disabled={creating} onClick={() => void setupWallet()}>{creating ? "Creating your Circle wallet…" : "Setup Your Agent Wallet"}</button>}
-            {creating && <p className="mt-3 text-sm text-muted">Creating your Circle wallet…</p>}
+            <img src="/favicon.svg" alt="SnowMoon" width={36} height={36} className="mb-4" />
+            <h2 className="text-lg font-semibold text-ink">Create SnowMoon Wallet</h2>
+            <p className="mt-2 text-sm text-muted">One click creates your SnowMoon Native Wallet — a single unified EOA that works across Base Sepolia, Unichain Sepolia and Reactive Lasna. Your connected wallet signs ownership only; the key is generated inside the agent and encrypted at rest (AES-256-GCM).</p>
+            {!circle?.wallet && <button className="btn btn-sm mt-4" disabled={creating} onClick={() => void setupWallet()}>{creating ? "Creating your SnowMoon Wallet…" : "Create SnowMoon Wallet"}</button>}
+            {creating && <p className="mt-3 text-sm text-muted">Creating your SnowMoon Wallet…</p>}
             {!circle?.wallet && <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
               <button className="btn btn-sm" disabled={addChain.state === "adding"} onClick={() => void addChain.add()}>
                 {addChain.state === "adding" ? "Check your wallet…" : addChain.state === "added" ? `${addChain.chainName} added ✓` : `Add ${addChain.chainName} to Wallet`}
@@ -273,12 +273,13 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
   owner?: string;
   onDisconnect: () => void;
 }) {
-  const withdraw = (asset: "usdc" | "eth", chainLabel: string) => () => {
+  const withdraw = (asset: "usdc" | "eth" | "react", chainLabel: string) => () => {
     if (!owner) return;
-    const chainWord = chainLabel.toLowerCase().startsWith("base") ? "base" : "unichain";
-    window.dispatchEvent(new CustomEvent("snowmoon:prefill-prompt", {
-      detail: { prompt: `send all ${asset} on ${chainWord} to ${owner}` },
-    }));
+    const chainWord = chainLabel.toLowerCase().startsWith("base") ? "base" : chainLabel.toLowerCase().startsWith("reactive") ? "on reactive lasna" : "unichain";
+    const prompt = asset === "react"
+      ? `send all react to ${owner}`
+      : `send all ${asset} on ${chainWord} to ${owner}`;
+    window.dispatchEvent(new CustomEvent("snowmoon:prefill-prompt", { detail: { prompt } }));
   };
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -292,8 +293,8 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
   return (
     <div id="circle-wallet-popover" className="popover header-wallet-popover cw-popover" role="dialog" aria-label="Circle wallet">
       <div className="cw-header">
-        <img src="/badges/circle.png" alt="" width={22} height={22} className="cw-circle-logo" />
-        <span className="cw-title">Circle Agent Wallet</span>
+        <img src="/favicon.svg" alt="" width={22} height={22} className="cw-circle-logo" />
+        <span className="cw-title">SnowMoon Wallet</span>
         <span className="cw-addr mono">{shortAddr(address)}</span>
       </div>
       <div className="cw-assets">
@@ -324,8 +325,14 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
             </span>
             <span className="cw-asset-vals">
               <span className="cw-asset-primary">{trimDecimals(lreact, 4)} lREACT</span>
-              <span className="cw-asset-secondary">read-only</span>
+              <span className="cw-asset-secondary">Gas</span>
             </span>
+            {owner && (
+              <button className="cw-withdraw-btn" title="Withdraw everything to your connected wallet" onClick={withdraw("react", "Reactive Lasna")}>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                Withdraw
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -21,6 +21,8 @@ export const escrowAbi = parseAbi([
   "function submitWork(uint256 taskId, string auditReportURI)",
   "function requestEscalation(uint256 taskId, string reason)",
   "function escalated(uint256 taskId) view returns (bool)",
+  "function createTask(address primaryAgent, address backupAgent, uint256 budget, uint256 heartbeatInterval, uint256 executionDuration, uint256 reviewDuration, string targetCodeOrSpec) returns (uint256)",
+  "function approveWork(uint256 taskId)",
   "function floatPool() view returns (address)",
   "event EscalationRequested(uint256 indexed taskId, address indexed requester, uint256 timestamp, string reason)",
   "event AgentQuarantined(address indexed agent, uint256 strikes)",

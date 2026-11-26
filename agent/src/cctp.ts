@@ -4,10 +4,12 @@ import {
   slice, hexToNumber, pad, size, type Address, type Hex,
 } from "viem";
 import {
-  CCTP_CHAINS, CCTP_CHAIN_IDS, IRIS_API, MESSAGE_TRANSMITTER_V2, TOKEN_MESSENGER_V2, circleExecute, circleMissingEnv,
-  circleTransferNative, circleTransferUsdc, circleWalletForTaskClient, ensureCircleWallet, findCircleWalletByAddress, getUserCircleWallet,
-  resumeCircleTx, rpcClient, verifyOnRpc, withBackoff, type CctpChainId, type CircleTxResult,
+  CCTP_CHAINS, CCTP_CHAIN_IDS, IRIS_API, MESSAGE_TRANSMITTER_V2, TOKEN_MESSENGER_V2,
+  rpcClient, verifyOnRpc, withBackoff, type CctpChainId,
 } from "./circle.js";
+import { NATIVE_CHAINS, SNOWMOON_REACTIVE_LASNA, nativeConfirm, nativeContractCall, nativePublicClient, nativeTransferGas, nativeTransferUsdc, type NativeChainId } from "./nativeexec.js";
+import { getUserNativeWallet, nativeSigningAccountForAddress, ownerForNativeWallet, walletCryptoConfigured } from "./nativewallet.js";
+import type { PrivateKeyAccount } from "viem/accounts";
 import { kvGet, kvSet } from "./db.js";
 import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
 
@@ -23,15 +25,20 @@ const BURN_ADDRESSES = new Set([
 const DENYLIST = new Set((process.env.CCTP_DENYLIST || "").split(/[\s,]+/).filter(Boolean).map((a) => a.toLowerCase()));
 
 export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
-export type AssetId = "USDC" | "ETH";
-export interface CctpSpec { mode: TransferMode; src: CctpChainId; dst: CctpChainId; amount: string; recipient: Address; asset?: AssetId }
+export type AssetId = "USDC" | "ETH" | "LREACT";
+export type ChainId = CctpChainId | "reactive-lasna";
+export interface CctpSpec { mode: TransferMode; src: ChainId; dst: ChainId; amount: string; recipient: Address; asset?: AssetId }
 export type CctpFields = { mode?: TransferMode; src?: string; dst?: string; amount?: string; recipient?: string; asset?: string };
+
+export function chainLabel(id: ChainId): string {
+  return id === "reactive-lasna" ? NATIVE_CHAINS["reactive-lasna"].label : CCTP_CHAINS[id].label;
+}
 
 export function encodeCctpSpec(s: CctpSpec): string {
   const asset = s.asset ?? "USDC";
   const instruction = s.mode === "DIRECT_TRANSFER"
-    ? `Send ${s.amount} ${asset} on ${CCTP_CHAINS[s.src].label} to ${s.recipient}`
-    : `Bridge ${s.amount} ${asset} ${CCTP_CHAINS[s.src].label} -> ${CCTP_CHAINS[s.dst].label} via CCTP V2, then send ${s.amount} ${asset} to ${s.recipient}`;
+    ? `Send ${s.amount} ${asset} on ${chainLabel(s.src)} to ${s.recipient}`
+    : `Bridge ${s.amount} ${asset} ${chainLabel(s.src)} -> ${chainLabel(s.dst)} via CCTP V2, then send ${s.amount} ${asset} to ${s.recipient}`;
   return `${CCTP_SPEC_TAG} ${JSON.stringify({ v: 1, ...s })}\n${instruction}`;
 }
 
@@ -41,23 +48,27 @@ export function parseCctpSpec(raw: string): CctpSpec | null {
   if (!m) return null;
   try {
     const j = JSON.parse(m[1]!) as Partial<CctpSpec>;
-    if (!j.src || !j.dst || !CCTP_CHAINS[j.src] || !CCTP_CHAINS[j.dst] || !j.amount || !j.recipient || !isAddress(j.recipient)) return null;
+    const chainOk = (c: string) => c === "reactive-lasna" || !!CCTP_CHAINS[c as CctpChainId];
+    if (!j.src || !j.dst || !chainOk(j.src) || !chainOk(j.dst) || !j.amount || !j.recipient || !isAddress(j.recipient)) return null;
     const mode = j.mode === "DIRECT_TRANSFER" || j.mode === "CROSS_CHAIN_BRIDGE"
       ? j.mode
       : j.src === j.dst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE";
-    return { mode, src: j.src, dst: j.dst, amount: j.amount, recipient: getAddress(j.recipient), ...(j.asset === "ETH" ? { asset: "ETH" as const } : {}) };
+    const asset = j.asset === "ETH" ? "ETH" as const : j.asset === "LREACT" ? "LREACT" as const : undefined;
+    return { mode, src: j.src, dst: j.dst, amount: j.amount, recipient: getAddress(j.recipient), ...(asset ? { asset } : {}) };
   } catch { return null; }
 }
 
 // ---------- intent ----------
-const CHAIN_WORDS: { re: RegExp; id: CctpChainId | "unsupported" }[] = [
+const CHAIN_WORDS: { re: RegExp; id: ChainId | "unsupported" }[] = [
   { re: /\bbase(?:[\s-]*sepolia)?\b/gi, id: "base-sepolia" },
   { re: /\buni(?:chain)?(?:[\s-]*sepolia)?\b/gi, id: "unichain-sepolia" },
+  { re: /\b(?:reactive(?:[\s-]*(?:lasna|network|chain))?|lasna)\b/gi, id: "reactive-lasna" },
   { re: /\b(?:arc(?:[\s-]*(?:testnet|chain|network))?|ethereum|eth\s+sepolia|sepolia\s+eth|arbitrum|optimism|op\s+sepolia|polygon|avalanche|avax|solana|linea|sonic|world\s*chain|sei|hyperevm|ink|plume|codex|monad)\b/gi, id: "unsupported" },
 ];
 
-export function resolveChain(word: string | undefined): CctpChainId | "unsupported" | undefined {
+export function resolveChain(word: string | undefined): ChainId | "unsupported" | undefined {
   if (!word?.trim()) return undefined;
+  if (word === "reactive-lasna") return "reactive-lasna";
   if ((CCTP_CHAIN_IDS as string[]).includes(word)) return word as CctpChainId;
   for (const c of CHAIN_WORDS) { c.re.lastIndex = 0; if (c.re.test(word)) return c.id; }
   return "unsupported";
@@ -77,7 +88,7 @@ interface Parsed { fields: CctpFields; ambiguous: string[]; mode: TransferMode }
 function deterministicParse(message: string): Pick<Parsed, "fields" | "ambiguous"> {
   const fields: CctpFields = {};
   const ambiguous: string[] = [];
-  const hits: { at: number; id: CctpChainId | "unsupported"; word: string }[] = [];
+  const hits: { at: number; id: ChainId | "unsupported"; word: string }[] = [];
   for (const c of CHAIN_WORDS) {
     c.re.lastIndex = 0;
     for (const m of message.matchAll(c.re)) hits.push({ at: m.index ?? 0, id: c.id, word: m[0] });
@@ -91,12 +102,19 @@ function deterministicParse(message: string): Pick<Parsed, "fields" | "ambiguous
   const unique = [...new Set(hits.map((h) => (h.id === "unsupported" ? h.word : h.id)))];
   if (!fields.src && unique[0] && unique[0] !== fields.dst) fields.src = unique[0];
   if (!fields.dst && unique.find((u) => u !== fields.src)) fields.dst = unique.find((u) => u !== fields.src);
-  const amounts = [...message.matchAll(/(?:\$\s*)?(\d+(?:\.\d+)?)\s*(?:usdc|\$|dollars?|eth)\b|\$\s*(\d+(?:\.\d+)?)/gi)].map((m) => m[1] ?? m[2]!);
+  const amounts = [...message.matchAll(/(?:\$\s*)?(\d+(?:\.\d+)?)\s*(?:usdc|\$|dollars?|eth|l?react)\b|\$\s*(\d+(?:\.\d+)?)/gi)].map((m) => m[1] ?? m[2]!);
   if (!amounts.length && /\b(eth|ether)\b/i.test(message)) {
     const ethM = /(\d+(?:\.\d+)?)\s*(?:eth|ether)\b/i.exec(message);
     if (ethM) amounts.push(ethM[1]!);
   }
+  if (!amounts.length && /\b(l?react)\b/i.test(message)) {
+    const rm = /(\d+(?:\.\d+)?)\s*(?:l?react)\b/i.exec(message);
+    if (rm) amounts.push(rm[1]!);
+  }
   if (/\b(eth|ether)\b/i.test(message) && !/\busdc\b/i.test(message)) fields.asset = "ETH";
+  if (/\b(l?react)\b/i.test(message) && !/\busdc\b/i.test(message)) fields.asset = "LREACT";
+  // "top up SnowMoonReactive with N react" resolves the contract recipient automatically.
+  if (/\btop\s*up\s+snowmoonreactive\b/i.test(message) || /\bsnowmoonreactive\b/i.test(message)) fields.recipient = SNOWMOON_REACTIVE_LASNA;
   const distinct = [...new Set(amounts.map((a) => String(Number(a))))];
   if (distinct.length === 1) fields.amount = distinct[0];
   else if (distinct.length > 1) ambiguous.push(`amount (${distinct.join(" vs ")} USDC)`);
@@ -133,7 +151,7 @@ export interface WalletContext {
 export interface FinancialIntent {
   kind: "bridge" | "transfer" | "query" | "unrelated";
   src?: string; dst?: string;
-  asset?: "USDC" | "ETH";
+  asset?: "USDC" | "ETH" | "LREACT";
   amountMode?: "exact" | "all" | "half" | "percent" | "rest_after_leave";
   amount?: string; percent?: number; leave?: string;
   recipient?: string;
@@ -149,16 +167,16 @@ export async function geminiFinancialIntent(message: string, ctx: WalletContext)
   const baseUrl = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").trim();
   if (!apiKey) return null;
   const model = process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash";
-  const bal = `${Object.entries(ctx.balances).map(([id, b]) => `${id}: ${b.usdc} USDC, ${b.eth} ETH`).join("; ")}${ctx.lreact !== undefined ? `; Reactive Lasna: ${ctx.lreact} lREACT (read-only — Circle signing does not support chain 5318007)` : ""}`;
+  const bal = `${Object.entries(ctx.balances).map(([id, b]) => `${id}: ${b.usdc} USDC, ${b.eth} ETH`).join("; ")}${ctx.lreact !== undefined ? `; Reactive Lasna: ${ctx.lreact} lREACT` : ""}`;
   const system = [
-    "You are the financial intent planner for SnowMoon Omni, a USDC transfer/bridge agent. Classify the user's message and extract intent as JSON only.",
-    `Live context: network=${ctx.network}; supported chains: base-sepolia (Base Sepolia), unichain-sepolia (Unichain Sepolia); user's Circle Agent Wallet: ${ctx.wallet ?? "not set up yet"}; live balances: ${bal || "unknown"}.`,
+    "You are the financial intent planner for SnowMoon Omni, a multi-asset transfer/bridge agent (USDC, ETH, lREACT). Classify the user's message and extract intent as JSON only.",
+    `Live context: network=${ctx.network}; supported chains: base-sepolia (Base Sepolia), unichain-sepolia (Unichain Sepolia), reactive-lasna (Reactive Lasna, chainId 5318007); user's SnowMoon Wallet: ${ctx.wallet ?? "not set up yet"}; live balances: ${bal || "unknown"}.`,
     'Reply JSON only: {"kind":"bridge"|"transfer"|"query"|"unrelated","src":chain|null,"dst":chain|null,"amountMode":"exact"|"all"|"half"|"percent"|"rest_after_leave"|null,"amount":string|null,"percent":number|null,"leave":string|null,"recipient":"0x...or self"|null,"query":"balances"|"gas"|"chains"|"other"|null,"reply":string|null}.',
-    "Rules: kind=bridge for cross-chain moves (bridge/move/cctp between two chains, or 'move X to <chain>' implying a relocation), kind=transfer for same-chain sends. Include asset: \"USDC\" or \"ETH\" — ETH when the user says eth/ether, otherwise USDC. ETH can only be transferred same-chain (never bridged): if the user tries to bridge ETH, still return kind=bridge so the UI can explain, but note it in reply.",
+    "Rules: kind=bridge for cross-chain moves (bridge/move/cctp between two chains, or 'move X to <chain>' implying a relocation), kind=transfer for same-chain sends. Include asset: \"USDC\", \"ETH\" or \"LREACT\" — LREACT when the user says react/lreact, ETH when eth/ether, otherwise USDC. Only USDC can be bridged cross-chain (CCTP): ETH and LREACT are same-chain direct transfers only. lREACT lives on reactive-lasna. If the user tries to bridge ETH/LREACT, still return kind=bridge so the UI can explain, but note it in reply.",
     'amountMode: "all" for all/max/everything; "half" for half; "percent" with percent for percentage requests; "rest_after_leave" with leave for "leave N and move the rest"; "exact" with amount for explicit amounts; null when no amount mentioned.',
     'query: use for non-financial questions about the user\'s balances, gas, or supported chains — and write a crisp 1-2 sentence answer in reply using the live balance numbers exactly as given.',
-    'recipient: a full 0x address only if literally present, or "self" when the user says my wallet/myself/me; otherwise null. Never invent addresses or chain names. Chains must be exactly base-sepolia or unichain-sepolia.',
-    'Examples: "bridge all usdc from base to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"all","recipient":null}. "leave 5 usdc on base and bridge the rest to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"rest_after_leave","leave":"5"}. "bridge half my usdc to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"half"}. "send 25% of my base usdc to 0xabc" -> {"kind":"transfer","src":"base-sepolia","amountMode":"percent","percent":25}. "move everything to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"all"}. In query replies write chain names as "Base Sepolia" and "Unichain Sepolia", never the raw ids, and round balances to at most 4 decimals.',
+    'recipient: a full 0x address only if literally present, or "self" when the user says my wallet/myself/me; otherwise null. Never invent addresses or chain names. Chains must be exactly base-sepolia, unichain-sepolia or reactive-lasna.',
+    'Examples: "send 2 react to 0xabc" -> {"kind":"transfer","src":"reactive-lasna","asset":"LREACT","amountMode":"exact","amount":"2","recipient":"0xabc"}. "top up SnowMoonReactive with 5 react" -> {"kind":"transfer","src":"reactive-lasna","asset":"LREACT","amountMode":"exact","amount":"5","recipient":null}. "bridge all usdc from base to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"all","recipient":null}. "leave 5 usdc on base and bridge the rest to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"rest_after_leave","leave":"5"}. "bridge half my usdc to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"half"}. "send 25% of my base usdc to 0xabc" -> {"kind":"transfer","src":"base-sepolia","amountMode":"percent","percent":25}. "move everything to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"all"}. In query replies write chain names as "Base Sepolia" and "Unichain Sepolia", never the raw ids, and round balances to at most 4 decimals.',
   ].join("\n");
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -177,7 +195,7 @@ export async function geminiFinancialIntent(message: string, ctx: WalletContext)
     const j = JSON.parse(content.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```json\s*|```$/g, "").trim()) as Record<string, unknown>;
     const kind = j.kind === "bridge" || j.kind === "transfer" || j.kind === "query" ? j.kind : "unrelated";
     const out: FinancialIntent = { kind };
-    if (j.asset === "ETH" || j.asset === "USDC") out.asset = j.asset;
+    if (j.asset === "ETH" || j.asset === "USDC" || j.asset === "LREACT") out.asset = j.asset;
   if (typeof j.src === "string") out.src = j.src;
     if (typeof j.dst === "string") out.dst = j.dst;
     if (j.amountMode === "exact" || j.amountMode === "all" || j.amountMode === "half" || j.amountMode === "percent" || j.amountMode === "rest_after_leave") out.amountMode = j.amountMode;
@@ -195,7 +213,38 @@ const floor6 = (n: number) => Math.floor(n * 1e6) / 1e6;
 
 /** Deterministic amount math from live balances — Gemini never computes the final number itself. */
 const ETH_GAS_RESERVE = 0.0005; // native ETH kept back for gas on max/half/percent sends
+const LREACT_GAS_RESERVE = 0.01; // native lREACT kept back for gas on Reactive Lasna
 export function resolveSemanticAmount(intent: FinancialIntent, srcUsdcBalance: number, srcEthBalance = 0): { amount?: string; note?: string; error?: string } {
+  if (intent.asset === "LREACT") {
+    const bal = srcEthBalance; // caller passes the lasna native balance in this slot
+    const fmt = (n: number) => String(Math.floor(n * 1e8) / 1e8);
+    switch (intent.amountMode) {
+      case "all": {
+        const n = Math.floor((bal - LREACT_GAS_RESERVE) * 1e8) / 1e8;
+        if (n <= 0) return { error: `Your lREACT balance on Reactive Lasna is ${bal} — after reserving ${LREACT_GAS_RESERVE} lREACT for gas there is nothing left to send.` };
+        return { amount: fmt(n), note: `Auto-calculated max sendable lREACT (full balance minus ${LREACT_GAS_RESERVE} lREACT gas reserve).` };
+      }
+      case "half": {
+        const n = Math.floor((bal / 2) * 1e8) / 1e8;
+        if (n <= 0) return { error: `Half of your lREACT balance (${bal}) rounds to zero.` };
+        return { amount: fmt(n), note: `Half of your live lREACT balance (${bal} lREACT).` };
+      }
+      case "percent": {
+        const p = intent.percent ?? 0;
+        const n = Math.floor(((bal * p) / 100) * 1e8) / 1e8;
+        if (n <= 0) return { error: `${p}% of your lREACT balance (${bal}) rounds to zero.` };
+        return { amount: fmt(n), note: `${p}% of your live lREACT balance (${bal} lREACT).` };
+      }
+      case "rest_after_leave": {
+        const leave = Number(intent.leave ?? "0");
+        const n = Math.floor((bal - leave - LREACT_GAS_RESERVE) * 1e8) / 1e8;
+        if (n <= 0) return { error: `Leaving ${leave} lREACT plus the gas reserve exceeds your balance of ${bal} lREACT.` };
+        return { amount: fmt(n), note: `Auto-calculated: balance ${bal} − leave ${leave} − ${LREACT_GAS_RESERVE} lREACT gas reserve.` };
+      }
+      default:
+        return intent.amount ? { amount: intent.amount } : {};
+    }
+  }
   if (intent.asset === "ETH") {
     const bal = srcEthBalance;
     const fmt = (n: number) => String(Math.floor(n * 1e8) / 1e8);
@@ -282,7 +331,7 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
     if (llm.amount && lower.includes(String(Number(llm.amount))) && !fields.amount && !det.ambiguous.some((a) => a.startsWith("amount"))) fields.amount = String(Number(llm.amount));
     if (llm.recipient && isAddress(llm.recipient, { strict: false }) && lower.includes(llm.recipient.toLowerCase()) && !fields.recipient) fields.recipient = llm.recipient;
     const ls = resolveChain(llm.src), ld = resolveChain(llm.dst);
-    const mentioned = (value: string | undefined, resolved: CctpChainId | "unsupported" | undefined) => {
+    const mentioned = (value: string | undefined, resolved: ChainId | "unsupported" | undefined) => {
       if (!value || !resolved) return false;
       if (resolved === "unsupported") return lower.includes(value.toLowerCase());
       const rule = CHAIN_WORDS.find((c) => c.id === resolved);
@@ -303,8 +352,10 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
     if (!fields.recipient && fin.recipient) fields.recipient = fin.recipient;
     if (fin.amountMode && fin.amountMode !== "exact") {
       const srcId = resolveChain(fields.src);
-      const bal = srcId && srcId !== "unsupported" && walletCtx ? Number(walletCtx.balances[srcId]?.usdc ?? "0") : 0;
-      const ethBal = srcId && srcId !== "unsupported" && walletCtx ? Number(walletCtx.balances[srcId]?.eth ?? "0") : 0;
+      const bal = srcId && srcId !== "unsupported" && srcId !== "reactive-lasna" && walletCtx ? Number(walletCtx.balances[srcId]?.usdc ?? "0") : 0;
+      const ethBal = srcId === "reactive-lasna"
+        ? Number(walletCtx?.lreact ?? "0")
+        : srcId && srcId !== "unsupported" && walletCtx ? Number(walletCtx.balances[srcId]?.eth ?? "0") : 0;
       const r = resolveSemanticAmount(fin, bal, ethBal);
       if (r.amount) { fields.amount = r.amount; amountNote = r.note; }
       else if (r.error) amountError = r.error;
@@ -345,14 +396,20 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
   }
   if (directVerb && !bridgeWords && src && src !== "unsupported" && !fields.dst) fields.dst = src;
   fields.mode = mode;
-  // Native ETH cannot be bridged (CCTP is USDC-only) — force same-chain direct transfer.
-  if ((fields.asset === "ETH") && mode === "CROSS_CHAIN_BRIDGE") {
+  // Native ETH/lREACT cannot be bridged (CCTP is USDC-only) — force same-chain direct transfer.
+  if ((fields.asset === "ETH" || fields.asset === "LREACT") && mode === "CROSS_CHAIN_BRIDGE") {
     fields.mode = "DIRECT_TRANSFER";
     if (src && src !== "unsupported") fields.dst = fields.src;
   }
-  if (fields.asset === "ETH") {
+  if (fields.asset === "ETH" || fields.asset === "LREACT") {
     // strip the bridge-only ambiguity errors — they do not apply to native transfers
     for (let i = ambiguous.length - 1; i >= 0; i--) if (ambiguous[i]!.includes("bridge request")) ambiguous.splice(i, 1);
+  }
+  // lREACT lives only on Reactive Lasna — pin both ends there.
+  if (fields.asset === "LREACT") {
+    fields.src = "reactive-lasna";
+    fields.dst = "reactive-lasna";
+    fields.mode = "DIRECT_TRANSFER";
   }
   if (fin?.kind === "bridge" || fin?.kind === "transfer") router = `gemini ${process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash"}`;
   return { fields, ambiguous, mode, router, fin, ...(amountNote ? { amountNote } : {}), ...(amountError ? { amountError } : {}) };
@@ -427,10 +484,11 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
     return initialSrc && initialDst && initialSrc === initialDst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE";
   })();
   const fields: CctpFields = { ...input, mode };
-  const asset: "USDC" | "ETH" = fields.asset === "ETH" ? "ETH" : "USDC";
+  const asset: "USDC" | "ETH" | "LREACT" = fields.asset === "ETH" ? "ETH" : fields.asset === "LREACT" ? "LREACT" : "USDC";
   fields.asset = asset;
-  const assetDecimals = asset === "ETH" ? 18 : 6;
-  const assetMaxDecimals = asset === "ETH" ? 8 : 6;
+  const assetDecimals = asset === "USDC" ? 6 : 18;
+  const assetMaxDecimals = asset === "USDC" ? 6 : 8;
+  const assetUnit = asset === "LREACT" ? "lREACT" : asset;
   const src = resolveChain(fields.src);
   let dst = resolveChain(fields.dst);
   if (mode === "DIRECT_TRANSFER" && src && src !== "unsupported" && !fields.dst) {
@@ -445,14 +503,14 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   const routeValid = !!src && !!dst && src !== "unsupported" && dst !== "unsupported"
     && (mode === "DIRECT_TRANSFER" ? src === dst : src !== dst);
   const amountValid = !!fields.amount && new RegExp(`^\\d+(\\.\\d{1,${assetMaxDecimals}})?$`).test(fields.amount) && Number(fields.amount) > 0
-    && (asset === "ETH" ? Number(fields.amount) <= 10 : Number(fields.amount) <= MAX_USDC);
+    && (asset === "ETH" ? Number(fields.amount) <= 10 : asset === "LREACT" ? Number(fields.amount) <= Number(process.env.LREACT_MAX || 1000) : Number(fields.amount) <= MAX_USDC);
   const amountRaw = amountValid ? parseUnits(fields.amount!, assetDecimals) : null;
   const fieldProblems = [
     missing.length ? `Missing: ${missing.join(", ")}` : "",
     ambiguous.length ? `Ambiguous: ${ambiguous.join("; ")}` : "",
-    unsupported ? `Only Base Sepolia and Unichain Sepolia are enabled (got "${src === "unsupported" ? fields.src : fields.dst}").` : "",
+    unsupported ? `Only Base Sepolia, Unichain Sepolia and Reactive Lasna are enabled (got "${src === "unsupported" ? fields.src : fields.dst}").` : "",
     !routeValid && !unsupported ? mode === "DIRECT_TRANSFER" ? "A direct transfer must use the same source and destination chain." : "A bridge must use two different supported chains." : "",
-    fields.amount && !amountValid ? `Amount must be positive, use at most ${assetMaxDecimals} decimals, and not exceed ${asset === "ETH" ? "10 ETH" : `${MAX_USDC} USDC`}.` : "",
+    fields.amount && !amountValid ? `Amount must be positive, use at most ${assetMaxDecimals} decimals, and not exceed ${asset === "ETH" ? "10 ETH" : asset === "LREACT" ? `${process.env.LREACT_MAX || 1000} lREACT` : `${MAX_USDC} USDC`}.` : "",
   ].filter(Boolean);
   add("fields", "Transfer fields and supported route", fieldProblems.length ? "fail" : "pass",
     fieldProblems.length ? fieldProblems.join(" ") : mode === "DIRECT_TRANSFER" ? "Direct transfer fields are complete." : "Bridge fields name two supported chains.");
@@ -462,71 +520,84 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   const validFields = !fieldProblems.length && !!srcChain && !!dstChain && !!amountRaw;
   let quote: Quote | null = null;
   let wallet: Address | null = null;
-  let circleWallet: Awaited<ReturnType<typeof getUserCircleWallet>> = null;
   let walletReady = false;
   let needsWalletSetup = false;
   if (!validFields) {
-    add("wallet", "Owner Circle Agent Wallet", "skip", "Complete the transfer fields first.");
-  } else if (circleMissingEnv().length) {
-    add("wallet", "Owner Circle Agent Wallet", "fail", `Circle is not configured on the agent (${circleMissingEnv().join(", ")}).`);
+    add("wallet", "Owner SnowMoon Wallet", "skip", "Complete the transfer fields first.");
+  } else if (!walletCryptoConfigured()) {
+    add("wallet", "Owner SnowMoon Wallet", "fail", "SnowMoon wallet vault is not configured on the agent (WALLET_ENCRYPTION_KEY missing).");
   } else if (!identity.owner && !identity.client) {
-    add("wallet", "Owner Circle Agent Wallet", "fail", "Connect the external wallet that owns your Circle Agent Wallet.");
+    add("wallet", "Owner SnowMoon Wallet", "fail", "Connect the external wallet that owns your SnowMoon Wallet.");
   } else {
     try {
+      const isCctpUsdc = mode === "CROSS_CHAIN_BRIDGE" && asset === "USDC" && srcChain !== "reactive-lasna" && dstChain !== "reactive-lasna";
       const [foundWallet, foundQuote] = await Promise.all([
         withTimeout(
-          identity.owner ? getUserCircleWallet(identity.owner) : identity.client ? findCircleWalletByAddress(identity.client) : Promise.resolve(null),
+          identity.owner ? getUserNativeWallet(identity.owner) : identity.client ? ownerForNativeWallet(identity.client).then((o) => o ? { address: identity.client! } : null) : Promise.resolve(null),
           8_000,
-          "Circle wallet lookup",
+          "SnowMoon wallet lookup",
         ),
-        mode === "CROSS_CHAIN_BRIDGE" && asset === "USDC" && validFields && srcChain && dstChain && amountRaw
-          ? feeQuote(srcChain, dstChain, amountRaw).catch(() => null)
+        isCctpUsdc && validFields && srcChain && dstChain && amountRaw
+          ? feeQuote(srcChain as CctpChainId, dstChain as CctpChainId, amountRaw).catch(() => null)
           : Promise.resolve(null),
       ]);
-      circleWallet = foundWallet;
       quote = foundQuote;
-      if (!circleWallet && identity.owner) needsWalletSetup = true;
-      const requiredIds = new Set<CctpChainId>([srcChain!, "base-sepolia"]);
-      if (mode === "CROSS_CHAIN_BRIDGE") requiredIds.add(dstChain!);
-      const missingIds = [...requiredIds].filter((id) => !circleWallet?.ids[id]);
-      if (missingIds.length && identity.owner) needsWalletSetup = true;
-      wallet = circleWallet?.address ?? null;
-      walletReady = !!circleWallet && !missingIds.length;
-      add("wallet", "Owner Circle Agent Wallet", walletReady ? "pass" : "fail",
-        circleWallet
-          ? missingIds.length ? `${circleWallet.address} is missing a Circle wallet ID on ${missingIds.map((id) => CCTP_CHAINS[id].label).join(" and ")}.`
-            : `${circleWallet.address} is ready on ${[...requiredIds].map((id) => CCTP_CHAINS[id].label).join(" and ")}.`
-          : identity.owner ? "Set up your Circle Agent Wallet before executing this transfer." : "The task client is not a known Circle Agent Wallet.");
+      wallet = foundWallet?.address ?? null;
+      walletReady = !!wallet;
+      if (!wallet && identity.owner) needsWalletSetup = true;
+      add("wallet", "Owner SnowMoon Wallet", walletReady ? "pass" : "fail",
+        wallet
+          ? `${wallet} is ready — one unified EOA across Base Sepolia, Unichain Sepolia and Reactive Lasna.`
+          : identity.owner ? "Create your 1-click SnowMoon Wallet before executing this transfer." : "The task client is not a known SnowMoon Wallet.");
     } catch (e) {
-      add("wallet", "Owner Circle Agent Wallet", "fail", `Circle API error: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
+      add("wallet", "Owner SnowMoon Wallet", "fail", `Wallet vault error: ${String(e instanceof Error ? e.message : e).slice(0, 160)}`);
     }
   }
 
-  if (walletReady && wallet && srcChain && amountRaw && asset === "ETH") {
+  if (walletReady && wallet && srcChain && amountRaw && asset === "LREACT") {
+    // Native lREACT on Reactive Lasna: the same token pays both the amount and gas;
+    // the 0.01 USDC watchdog fee is still required on Base Sepolia.
+    try {
+      const [lasnaBalance, baseUsdc] = await Promise.all([
+        nativePublicClient("reactive-lasna").getBalance({ address: wallet }),
+        rpcClient("base-sepolia").readContract({ address: CCTP_CHAINS["base-sepolia"].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
+      ]);
+      const gasHeadroom = parseUnits("0.01", 18);
+      const need = amountRaw + gasHeadroom;
+      const shortfall = lasnaBalance < need ? need - lasnaBalance : 0n;
+      const feeShort = !opts.escrowLocked && baseUsdc < WATCHDOG_FEE_RAW ? WATCHDOG_FEE_RAW - baseUsdc : 0n;
+      const details = [`Reactive Lasna: has ${formatUnits(lasnaBalance, 18)} lREACT, needs ${formatUnits(need, 18)} (amount + gas)${shortfall ? ` (shortfall ${formatUnits(shortfall, 18)} lREACT)` : ""}.`];
+      if (feeShort) details.push(`Base Sepolia watchdog fee: has ${formatUnits(baseUsdc, 6)} USDC, needs ${WATCHDOG_FEE} USDC (shortfall ${formatUnits(feeShort, 6)} USDC).`);
+      else if (!opts.escrowLocked) details.push(`Base Sepolia watchdog fee 0.01 USDC covered.`);
+      add("src-usdc", "Official lREACT balance on Reactive Lasna", shortfall || feeShort ? "fail" : "pass", details.join(" "));
+    } catch (e) {
+      add("src-usdc", "Official lREACT balance on Reactive Lasna", "fail", `Could not read the required balances: ${String(e instanceof Error ? e.message : e).slice(0, 160)}.`);
+    }
+  } else if (walletReady && wallet && srcChain && amountRaw && asset === "ETH") {
     // Native ETH transfer: balance must cover the amount itself plus gas headroom; the 0.01 USDC
     // watchdog fee is still required on Base Sepolia (escrow budget is USDC).
     try {
       const [nativeBalance, baseUsdc] = await Promise.all([
-        rpcClient(srcChain).getBalance({ address: wallet }),
+        rpcClient(srcChain as CctpChainId).getBalance({ address: wallet }),
         rpcClient("base-sepolia").readContract({ address: CCTP_CHAINS["base-sepolia"].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
       ]);
       const gasHeadroom = parseUnits("0.0002", 18);
       const need = amountRaw + gasHeadroom;
       const shortfall = nativeBalance < need ? need - nativeBalance : 0n;
       const feeShort = !opts.escrowLocked && baseUsdc < WATCHDOG_FEE_RAW ? WATCHDOG_FEE_RAW - baseUsdc : 0n;
-      const details = [`${CCTP_CHAINS[srcChain].label}: has ${formatUnits(nativeBalance, 18)} ETH, needs ${formatUnits(need, 18)} (amount + gas)${shortfall ? ` (shortfall ${formatUnits(shortfall, 18)} ETH)` : ""}.`];
+      const details = [`${CCTP_CHAINS[srcChain as CctpChainId].label}: has ${formatUnits(nativeBalance, 18)} ETH, needs ${formatUnits(need, 18)} (amount + gas)${shortfall ? ` (shortfall ${formatUnits(shortfall, 18)} ETH)` : ""}.`];
       if (feeShort) details.push(`Base Sepolia watchdog fee: has ${formatUnits(baseUsdc, 6)} USDC, needs ${WATCHDOG_FEE} USDC (shortfall ${formatUnits(feeShort, 6)} USDC).`);
       else if (!opts.escrowLocked) details.push(`Base Sepolia watchdog fee 0.01 USDC covered.`);
-      add("src-usdc", `Official ETH balance on ${CCTP_CHAINS[srcChain].label}`, shortfall || feeShort ? "fail" : "pass", details.join(" "));
+      add("src-usdc", `Official ETH balance on ${CCTP_CHAINS[srcChain as CctpChainId].label}`, shortfall || feeShort ? "fail" : "pass", details.join(" "));
     } catch (e) {
-      add("src-usdc", `Official ETH balance on ${CCTP_CHAINS[srcChain].label}`, "fail", `Could not read the required balances: ${String(e instanceof Error ? e.message : e).slice(0, 160)}.`);
+      add("src-usdc", `Official ETH balance on ${CCTP_CHAINS[srcChain as CctpChainId].label}`, "fail", `Could not read the required balances: ${String(e instanceof Error ? e.message : e).slice(0, 160)}.`);
     }
   } else if (walletReady && wallet && srcChain && amountRaw) {
     try {
       const [sourceBalance, baseBalance] = await Promise.all([
-        rpcClient(srcChain).readContract({ address: CCTP_CHAINS[srcChain].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
+        rpcClient(srcChain as CctpChainId).readContract({ address: CCTP_CHAINS[srcChain as CctpChainId].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
         srcChain === "base-sepolia"
-          ? rpcClient(srcChain).readContract({ address: CCTP_CHAINS[srcChain].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] })
+          ? rpcClient(srcChain as CctpChainId).readContract({ address: CCTP_CHAINS[srcChain as CctpChainId].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] })
           : rpcClient("base-sepolia").readContract({ address: CCTP_CHAINS["base-sepolia"].usdc, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
       ]);
       const feeKnown = mode !== "CROSS_CHAIN_BRIDGE" || !!quote;
@@ -536,36 +607,41 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       const need = amountRaw + maxFeeRaw + (opts.escrowLocked ? 0n : WATCHDOG_FEE_RAW);
       const sourceShortfall = sourceBalance < need ? need - sourceBalance : 0n;
       const baseFeeShortfall = opts.escrowLocked ? 0n : baseBalance < WATCHDOG_FEE_RAW ? WATCHDOG_FEE_RAW - baseBalance : 0n;
-      const details = [`${CCTP_CHAINS[srcChain].label}: has ${formatUnits(sourceBalance, 6)} USDC, needs ${formatUnits(need, 6)}${sourceShortfall ? ` (shortfall ${formatUnits(sourceShortfall, 6)} USDC)` : ""}.`];
+      const details = [`${CCTP_CHAINS[srcChain as CctpChainId].label}: has ${formatUnits(sourceBalance, 6)} USDC, needs ${formatUnits(need, 6)}${sourceShortfall ? ` (shortfall ${formatUnits(sourceShortfall, 6)} USDC)` : ""}.`];
       if (srcChain !== "base-sepolia") details.push(`Base Sepolia watchdog fee: has ${formatUnits(baseBalance, 6)}, needs ${WATCHDOG_FEE}${baseFeeShortfall ? ` (shortfall ${formatUnits(baseFeeShortfall, 6)} USDC)` : ""}.`);
       if (!feeKnown) details.push("CCTP max fee unavailable; bridge cannot proceed.");
-      add("src-usdc", `Official USDC balance on ${CCTP_CHAINS[srcChain].label}`, sourceShortfall || baseFeeShortfall || !feeKnown ? "fail" : "pass", details.join(" "));
+      add("src-usdc", `Official USDC balance on ${CCTP_CHAINS[srcChain as CctpChainId].label}`, sourceShortfall || baseFeeShortfall || !feeKnown ? "fail" : "pass", details.join(" "));
     } catch (e) {
-      add("src-usdc", `Official USDC balance on ${CCTP_CHAINS[srcChain].label}`, "fail", `Could not read the required USDC balances: ${String(e instanceof Error ? e.message : e).slice(0, 160)}.`);
+      add("src-usdc", `Official USDC balance on ${CCTP_CHAINS[srcChain as CctpChainId].label}`, "fail", `Could not read the required USDC balances: ${String(e instanceof Error ? e.message : e).slice(0, 160)}.`);
     }
   } else {
     add("src-usdc", "Official USDC source balance", "skip", "Requires complete fields and a Circle wallet on the involved chains.");
   }
 
   if (walletReady && wallet && srcChain && dstChain) {
-    const gasIds = new Set<CctpChainId>([srcChain, "base-sepolia"]);
-    if (mode === "CROSS_CHAIN_BRIDGE") gasIds.add(dstChain);
     const details: string[] = [];
     let gasPass = true;
-    await Promise.all([...gasIds].map(async (id) => {
-      try {
-        const balance = await rpcClient(id).getBalance({ address: wallet! });
-        const shortfall = balance < MIN_ETH_GAS ? MIN_ETH_GAS - balance : 0n;
-        if (shortfall) gasPass = false;
-        details.push(`${CCTP_CHAINS[id].label}: ${formatUnits(balance, 18)} ETH, needs ${formatUnits(MIN_ETH_GAS, 18)}${shortfall ? ` (deposit ${formatUnits(shortfall, 18)} ETH)` : ""}`);
-      } catch (e) {
-        gasPass = false;
-        details.push(`${CCTP_CHAINS[id].label}: RPC read failed (${String(e instanceof Error ? e.message : e).slice(0, 100)})`);
-      }
-    }));
-    add("gas", "Native gas for transfer and escrow", gasPass ? "pass" : "fail", `Circle wallet ${wallet}. ${details.join("; ")}.`);
+    if (asset === "LREACT") {
+      // On Reactive Lasna the transfer amount and gas are the same token — already covered by the balance check.
+      add("gas", "Native gas for transfer and escrow", "pass", `lREACT on Reactive Lasna pays its own gas; covered by the balance check above. SnowMoon wallet ${wallet}.`);
+    } else {
+      const gasIds = new Set<CctpChainId>([srcChain as CctpChainId, "base-sepolia"]);
+      if (mode === "CROSS_CHAIN_BRIDGE") gasIds.add(dstChain as CctpChainId);
+      await Promise.all([...gasIds].map(async (id) => {
+        try {
+          const balance = await rpcClient(id).getBalance({ address: wallet! });
+          const shortfall = balance < MIN_ETH_GAS ? MIN_ETH_GAS - balance : 0n;
+          if (shortfall) gasPass = false;
+          details.push(`${CCTP_CHAINS[id].label}: ${formatUnits(balance, 18)} ETH, needs ${formatUnits(MIN_ETH_GAS, 18)}${shortfall ? ` (deposit ${formatUnits(shortfall, 18)} ETH)` : ""}`);
+        } catch (e) {
+          gasPass = false;
+          details.push(`${CCTP_CHAINS[id].label}: RPC read failed (${String(e instanceof Error ? e.message : e).slice(0, 100)})`);
+        }
+      }));
+      add("gas", "Native gas for transfer and escrow", gasPass ? "pass" : "fail", `SnowMoon wallet ${wallet}. ${details.join("; ")}.`);
+    }
   } else {
-    add("gas", "Native gas for transfer and escrow", "skip", "Requires complete fields and a Circle wallet on the involved chains.");
+    add("gas", "Native gas for transfer and escrow", "skip", "Requires complete fields and a SnowMoon wallet on the involved chains.");
   }
 
   let recipient: Address | null = null;
@@ -577,9 +653,9 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
     isSelfBridge = true;
     fields.recipient = recipient;
     add("recipient", "Recipient address and destination", "pass",
-      `${recipient} · your own Circle Agent Wallet (Self-Bridge) — verified on both chains.`);
+      `${recipient} · your own SnowMoon Wallet (Self-Bridge) — verified on both chains.`);
   } else if ((selfRequested || selfDefault) && !wallet) {
-    add("recipient", "Recipient address and destination", "skip", "Resolves to your Circle Agent Wallet once the wallet check passes.");
+    add("recipient", "Recipient address and destination", "skip", "Resolves to your SnowMoon Wallet once the wallet check passes.");
   } else if (!fields.recipient) {
     add("recipient", "Recipient address and destination", "fail", "Enter a full 42-character 0x recipient address.");
   } else if (!isAddress(fields.recipient, { strict: false })) {
@@ -595,21 +671,23 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       add("recipient", "Recipient address and destination", "fail", "Zero / burn address: funds would be lost forever.");
     } else if (DENYLIST.has(raw.toLowerCase())) {
       add("recipient", "Recipient address and destination", "fail", "Address is on SnowMoon's blocked-address list.");
-    } else if (dstChain && KNOWN_CONTRACTS(dstChain).has(raw.toLowerCase())) {
+    } else if (dstChain && dstChain !== "reactive-lasna" && KNOWN_CONTRACTS(dstChain).has(raw.toLowerCase())) {
       add("recipient", "Recipient address and destination", "fail", "That is a USDC/CCTP system contract; tokens sent there are unrecoverable.");
     } else if (!dstChain) {
       add("recipient", "Recipient address and destination", "fail", "A supported destination chain is required before verifying the recipient.");
     } else {
       recipient = getAddress(raw);
-      const code = await rpcClient(dstChain).getCode({ address: recipient }).catch(() => "error" as const);
+      const dstClient = dstChain === "reactive-lasna" ? nativePublicClient("reactive-lasna") : rpcClient(dstChain);
+      const dstLabel = chainLabel(dstChain);
+      const code = await dstClient.getCode({ address: recipient }).catch(() => "error" as const);
       if (code === "error") {
-        add("recipient", "Recipient address and destination", "fail", `Could not read ${CCTP_CHAINS[dstChain].label} RPC; refusing to guess.`);
+        add("recipient", "Recipient address and destination", "fail", `Could not read ${dstLabel} RPC; refusing to guess.`);
       } else if (!code || code === "0x") {
-        add("recipient", "Recipient address and destination", checksumFixed ? "warn" : "pass", `${recipient} · EOA verified on ${CCTP_CHAINS[dstChain].label}.${checksumNote}`);
+        add("recipient", "Recipient address and destination", checksumFixed ? "warn" : "pass", `${recipient} · EOA verified on ${dstLabel}.${checksumNote}`);
       } else if (code.startsWith("0xef0100")) {
-        add("recipient", "Recipient address and destination", "warn", `${recipient} is an EIP-7702 delegated wallet on ${CCTP_CHAINS[dstChain].label}; allowed, but double-check you control it.${checksumNote}`);
+        add("recipient", "Recipient address and destination", "warn", `${recipient} is an EIP-7702 delegated wallet on ${dstLabel}; allowed, but double-check you control it.${checksumNote}`);
       } else {
-        add("recipient", "Recipient address and destination", "warn", `${recipient} has contract code on ${CCTP_CHAINS[dstChain].label} (${(code.length - 2) / 2} bytes); allowed, but verify the contract can receive USDC.${checksumNote}`);
+        add("recipient", "Recipient address and destination", "warn", `${recipient} has contract code on ${dstLabel} (${(code.length - 2) / 2} bytes); allowed, but verify the contract can receive the funds.${checksumNote}`);
       }
     }
   }
@@ -617,8 +695,8 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   if (mode === "CROSS_CHAIN_BRIDGE") {
     if (srcChain && dstChain && routeValid) {
       const [srcTm, dstMt] = await Promise.all([
-        rpcClient(srcChain).getCode({ address: TOKEN_MESSENGER_V2 }).catch(() => undefined),
-        rpcClient(dstChain).getCode({ address: MESSAGE_TRANSMITTER_V2 }).catch(() => undefined),
+        rpcClient(srcChain as CctpChainId).getCode({ address: TOKEN_MESSENGER_V2 }).catch(() => undefined),
+        rpcClient(dstChain as CctpChainId).getCode({ address: MESSAGE_TRANSMITTER_V2 }).catch(() => undefined),
       ]);
       const live = !!srcTm && srcTm !== "0x" && !!dstMt && dstMt !== "0x";
       if (!live) {
@@ -626,10 +704,10 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       } else if (!quote) {
         // Amount unresolved or quote pending — never a red X and never blamed on Iris.
         add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "skip",
-          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode. Iris fee quote resolves once the amount is known; if the fast-fee endpoint is unreachable the transfer falls back to standard finality with zero fast fee.`);
+          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain as CctpChainId].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain as CctpChainId].label} have bytecode. Iris fee quote resolves once the amount is known; if the fast-fee endpoint is unreachable the transfer falls back to standard finality with zero fast fee.`);
       } else {
         add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "pass",
-          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode. ${quote.note ? `${quote.note} Fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.`}`);
+          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain as CctpChainId].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain as CctpChainId].label} have bytecode. ${quote.note ? `${quote.note} Fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.`}`);
       }
     } else {
       add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "skip", "Requires two different supported chains.");
@@ -710,6 +788,25 @@ export interface RunCtx {
   explain?: (where: string, err: unknown) => Promise<void>;
 }
 
+/** Unified receipt verification across CCTP chains and Reactive Lasna. */
+async function verifyTxOnchain(chain: ChainId, hash: Hex): Promise<{ ok: boolean; block: string }> {
+  if (chain === "reactive-lasna") {
+    try {
+      const r = await nativeConfirm("reactive-lasna", hash);
+      return { ok: true, block: r.block };
+    } catch { return { ok: false, block: "0" }; }
+  }
+  return verifyOnRpc(chain, hash);
+}
+
+function chainPublicClient(chain: ChainId) {
+  return chain === "reactive-lasna" ? nativePublicClient("reactive-lasna") : rpcClient(chain);
+}
+
+function chainExplorerTx(chain: ChainId, tx: string): string {
+  return chain === "reactive-lasna" ? `${NATIVE_CHAINS["reactive-lasna"].explorer}/tx/${tx}` : `${CCTP_CHAINS[chain].explorer}/tx/${tx}`;
+}
+
 const messageTransmitterAbi = [
   { type: "function", name: "usedNonces", stateMutability: "view", inputs: [{ name: "", type: "bytes32" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "isEnabledAttester", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "bool" }] },
@@ -718,28 +815,41 @@ const messageTransmitterAbi = [
 ] as const;
 
 const b32 = (a: Address) => pad(a, { size: 32 }) as Hex;
-const explorerTx = (chain: CctpChainId, tx: string) => `${CCTP_CHAINS[chain].explorer}/tx/${tx}`;
+const explorerTx = (chain: ChainId, tx: string) => chainExplorerTx(chain, tx);
 
 export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: string; checkpoint: Checkpoint }> {
   const id = ctx.taskId.toString();
   const { spec } = ctx;
-  const S = CCTP_CHAINS[spec.src], D = CCTP_CHAINS[spec.dst];
+  const srcCctp = spec.src !== "reactive-lasna" ? CCTP_CHAINS[spec.src as CctpChainId] : null;
+  const dstCctp = spec.dst !== "reactive-lasna" ? CCTP_CHAINS[spec.dst as CctpChainId] : null;
+  const S = { label: chainLabel(spec.src), usdc: srcCctp?.usdc, domain: srcCctp?.domain ?? -1, explorer: spec.src === "reactive-lasna" ? NATIVE_CHAINS["reactive-lasna"].explorer : srcCctp!.explorer };
+  const D = { label: chainLabel(spec.dst), usdc: dstCctp?.usdc, domain: dstCctp?.domain ?? -1, explorer: spec.dst === "reactive-lasna" ? NATIVE_CHAINS["reactive-lasna"].explorer : dstCctp!.explorer };
   const by = ctx.agentLabel;
   const guard = () => { if (ctx.signal.aborted || !ctx.active()) throw new AgentHalted(); };
   const key = (step: string) => `snowmoon:${ns}:${id}:${step}`;
+  void key; // idempotency-key derivation is a Circle-era artifact; native exactly-once comes from checkpointed tx hashes
   const tag = `#${id}`;
-  const wallet = ctx.client ? await circleWalletForTaskClient(ctx.client) : await ensureCircleWallet();
+  // The task client must be a SnowMoon Native Wallet we can decrypt in memory — that is the
+  // only key that ever signs execution transactions.
+  let signer: PrivateKeyAccount | null = ctx.client ? await nativeSigningAccountForAddress(ctx.client) : null;
+  if (!signer && ctx.client) {
+    // Fallback for tasks locked by the owner directly: the client IS the wallet address.
+    const owner = await ownerForNativeWallet(ctx.client).catch(() => null);
+    if (owner) signer = await nativeSigningAccountForAddress(ctx.client);
+  }
+  if (!signer) throw new Error(`task client ${ctx.client ?? "unknown"} is not a SnowMoon Native Wallet — cannot sign execution`);
 
   let cp = await loadCheckpoint(id);
   if (cp) {
     ctx.push("info", `${tag} ${spec.mode === "DIRECT_TRANSFER" ? "Execution" : "CCTP"} checkpoint loaded: ${cp.stage}${cp.burn?.tx ? ` (burn ${cp.burn.tx.slice(0, 10)}… verified=${!!cp.burn.verified})` : ""} -> ${by} resumes from here, nothing is redone`);
   } else {
-    ctx.push("info", `${tag} Pre-flight re-check before any funds move (official RPCs + Circle API)…`);
-    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient }, [], ctx.client ? { client: ctx.client } : {}, { escrowLocked: true });
+    ctx.push("info", `${tag} Pre-flight re-check before any funds move (official RPCs)…`);
+    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient, asset: spec.asset }, [], ctx.client ? { client: ctx.client } : {}, { escrowLocked: true });
     if (!pf.ok || (!pf.quote && spec.mode === "CROSS_CHAIN_BRIDGE") || !pf.wallet) throw new PreflightBlocked(pf);
+    if (pf.wallet.toLowerCase() !== signer.address.toLowerCase()) throw new Error(`pre-flight wallet ${pf.wallet} does not match signing wallet ${signer.address}`);
     const amountRaw = parseUnits(spec.amount, 6);
     const quote = pf.quote ?? { feeBps: 0, maxFee: "0", burnAmount: spec.amount, finality: 0, amountRaw: amountRaw.toString(), maxFeeRaw: "0", burnRaw: amountRaw.toString() };
-    ctx.push("ok", `${tag} Pre-flight passed: ${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks · ${spec.mode === "DIRECT_TRANSFER" ? "direct transfer" : `burn ${quote.burnAmount} USDC (max fee ${quote.maxFee})`} from Circle EOA ${pf.wallet}`);
+    ctx.push("ok", `${tag} Pre-flight passed: ${pf.checks.filter((c) => c.status === "pass").length}/${pf.checks.length} checks · ${spec.mode === "DIRECT_TRANSFER" ? "direct transfer" : `burn ${quote.burnAmount} USDC (max fee ${quote.maxFee})`} from SnowMoon wallet ${pf.wallet}`);
     cp = { v: 1, taskId: id, spec, stage: "PREFLIGHT_OK", wallet: pf.wallet, quote, history: [{ stage: "PREFLIGHT_OK", at: new Date().toISOString(), by }], explorers: { src: S.explorer, dst: D.explorer } };
     await save(cp);
     const lock = await ctx.verifyEscrowLock?.();
@@ -754,40 +864,37 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     if (!cp.delivery?.verified) {
       guard();
       if (!cp.delivery?.tx) {
-        const assetLabel = spec.asset === "ETH" ? "ETH" : "USDC";
+        const assetLabel = spec.asset === "ETH" ? "ETH" : spec.asset === "LREACT" ? "lREACT" : "USDC";
         ctx.push("info", `${tag} Sending exactly ${spec.amount} ${assetLabel} to ${spec.recipient} on ${S.label}…`);
-        const tx = cp.delivery?.circleId ? await resumeCircleTx(cp.delivery.circleId, ctx.signal)
-          : spec.asset === "ETH"
-          ? await circleTransferNative(spec.src, key("deliver"), spec.recipient, spec.amount, ctx.signal, async (cid) => {
-            cp!.delivery = { circleId: cid, by };
-            await save(cp!);
-          }, wallet)
-          : await circleTransferUsdc(spec.src, key("deliver"), spec.recipient, spec.amount, ctx.signal, async (cid) => {
-            cp!.delivery = { circleId: cid, by };
-            await save(cp!);
-          }, wallet);
-        cp.delivery = { ...cp.delivery, circleId: tx.circleId, tx: tx.txHash, by, at: new Date().toISOString() };
+        const onBroadcast = async (hash: Hex) => {
+          cp!.delivery = { tx: hash, by, at: new Date().toISOString() };
+          await save(cp!);
+        };
+        const tx = spec.asset === "ETH" || spec.asset === "LREACT"
+          ? await nativeTransferGas(spec.src, signer!, spec.recipient, spec.amount, onBroadcast)
+          : await nativeTransferUsdc(spec.src as CctpChainId, signer!, spec.recipient, spec.amount, onBroadcast);
+        cp.delivery = { ...cp.delivery, tx: tx.txHash, by, at: new Date().toISOString() };
         await save(cp);
         ctx.push("ok", `${tag} Delivery Tx on ${S.label}: ${tx.txHash} (${explorerTx(spec.src, tx.txHash)})`);
       }
-      const verified = await verifyOnRpc(spec.src, cp.delivery.tx!);
+      const verified = await verifyTxOnchain(spec.src, cp.delivery.tx!);
       if (!verified.ok) throw new Error(`delivery ${cp.delivery.tx} reverted on ${S.label}`);
-      const receipt = await rpcClient(spec.src).getTransactionReceipt({ hash: cp.delivery.tx! });
+      const receipt = await chainPublicClient(spec.src).getTransactionReceipt({ hash: cp.delivery.tx! });
       let paid: boolean;
-      if (spec.asset === "ETH") {
+      if (spec.asset === "ETH" || spec.asset === "LREACT") {
         // Native transfers emit no ERC20 logs — verify the value transfer itself.
-        const tx = await rpcClient(spec.src).getTransaction({ hash: cp.delivery.tx! });
+        const tx = await chainPublicClient(spec.src).getTransaction({ hash: cp.delivery.tx! });
         paid = tx.to?.toLowerCase() === spec.recipient.toLowerCase()
           && tx.value === parseUnits(spec.amount, 18)
           && tx.from.toLowerCase() === cp!.wallet.toLowerCase();
       } else {
         paid = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
-          .some((log) => log.address.toLowerCase() === S.usdc.toLowerCase()
+          .some((log) => log.address.toLowerCase() === S.usdc!.toLowerCase()
             && log.args.from.toLowerCase() === cp!.wallet.toLowerCase()
             && log.args.to.toLowerCase() === spec.recipient.toLowerCase()
             && log.args.value === BigInt(cp!.quote.amountRaw));
       }
-      const assetLabel = spec.asset === "ETH" ? "ETH" : "USDC";
+      const assetLabel = spec.asset === "ETH" ? "ETH" : spec.asset === "LREACT" ? "lREACT" : "USDC";
       if (receipt.status !== "success" || !paid) throw new Error(`delivery ${cp.delivery.tx} not confirmed as ${spec.amount} ${assetLabel} to ${spec.recipient}`);
       cp.delivery.verified = true;
       cp.delivery.block = verified.block;
@@ -798,31 +905,43 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     return { markdown, sha256: createHash("sha256").update(markdown).digest("hex"), checkpoint: cp };
   }
 
-  // 1. approve + burn on source
+  // 1. approve + burn on source (bridges are USDC-only on CCTP chains — lasna never appears here)
+  const srcCctpChain = spec.src as CctpChainId;
+  const dstCctpChain = spec.dst as CctpChainId;
   if (!cp.burn?.tx) {
     guard();
-    const allowance = await rpcClient(spec.src).readContract({ address: S.usdc, abi: erc20Abi, functionName: "allowance", args: [cp.wallet, TOKEN_MESSENGER_V2] });
+    const allowance = await rpcClient(srcCctpChain).readContract({ address: S.usdc!, abi: erc20Abi, functionName: "allowance", args: [cp.wallet, TOKEN_MESSENGER_V2] });
     if (allowance < burnRaw) {
-      ctx.push("info", `${tag} Approving TokenMessengerV2 to burn ${cp.quote.burnAmount} USDC on ${S.label} (Circle EOA, no wallet popup)…`);
-      const a = cp.approve?.circleId && !cp.approve.tx ? await resumeCircleTx(cp.approve.circleId, ctx.signal)
-        : await circleExecute(spec.src, key("approve"), S.usdc, "approve(address,uint256)", [TOKEN_MESSENGER_V2, burnRaw.toString()], ctx.signal, async (cid) => { cp!.approve = { circleId: cid, by }; await save(cp!); }, wallet);
-      const v = await verifyOnRpc(spec.src, a.txHash);
+      ctx.push("info", `${tag} Approving TokenMessengerV2 to burn ${cp.quote.burnAmount} USDC on ${S.label} (SnowMoon wallet, no wallet popup)…`);
+      const a = cp.approve?.tx ? { txHash: cp.approve.tx }
+        : await nativeContractCall(srcCctpChain, signer!, {
+          address: S.usdc!, abi: erc20Abi, functionName: "approve",
+          args: [TOKEN_MESSENGER_V2, burnRaw],
+        }, async (hash) => { cp!.approve = { tx: hash, by }; await save(cp!); });
+      const v = await verifyOnRpc(srcCctpChain, a.txHash);
       if (!v.ok) throw new Error(`approve ${a.txHash} reverted on ${S.label}`);
-      cp.approve = { circleId: a.circleId, tx: a.txHash, block: v.block, verified: true, by, at: new Date().toISOString() };
+      cp.approve = { tx: a.txHash, block: v.block, verified: true, by, at: new Date().toISOString() };
       await save(cp);
       ctx.push("ok", `${tag} Approve confirmed on ${S.label} (tx: ${a.txHash})`);
     }
     guard();
     ctx.push("info", `${tag} Burning ${cp.quote.burnAmount} USDC on ${S.label} via CCTP V2 depositForBurn -> ${D.label} (domain ${D.domain}, fast finality ${cp.quote.finality})…`);
-    const params = [burnRaw.toString(), D.domain, b32(cp.wallet), S.usdc, b32("0x0000000000000000000000000000000000000000"), cp.quote.maxFeeRaw, cp.quote.finality];
-    const r: CircleTxResult = cp.burn?.circleId ? await resumeCircleTx(cp.burn.circleId, ctx.signal)
-      : await circleExecute(spec.src, key("burn"), TOKEN_MESSENGER_V2, "depositForBurn(uint256,uint32,bytes32,address,bytes32,uint256,uint32)", params, ctx.signal, async (cid) => { cp!.burn = { circleId: cid, by }; await save(cp!); }, wallet);
-    cp.burn = { ...cp.burn, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
+    const depositForBurnAbi = [
+      { type: "function", name: "depositForBurn", stateMutability: "nonpayable",
+        inputs: [{ name: "amount", type: "uint256" }, { name: "destinationDomain", type: "uint32" }, { name: "mintRecipient", type: "bytes32" }, { name: "burnToken", type: "address" }, { name: "destinationCaller", type: "bytes32" }, { name: "maxFee", type: "uint256" }, { name: "minFinalityThreshold", type: "uint32" }],
+        outputs: [] },
+    ] as const;
+    const r = cp.burn?.tx ? { txHash: cp.burn.tx }
+      : await nativeContractCall(srcCctpChain, signer!, {
+        address: TOKEN_MESSENGER_V2, abi: depositForBurnAbi, functionName: "depositForBurn",
+        args: [burnRaw, D.domain, b32(cp.wallet), S.usdc!, b32("0x0000000000000000000000000000000000000000"), BigInt(cp.quote.maxFeeRaw), cp.quote.finality],
+      }, async (hash) => { cp!.burn = { tx: hash, by }; await save(cp!); });
+    cp.burn = { ...cp.burn, tx: r.txHash, by, at: new Date().toISOString() };
     await save(cp);
     ctx.push("ok", `${tag} Burn Tx on ${S.label}: ${r.txHash} (${explorerTx(spec.src, r.txHash)})`);
   }
   if (!cp.burn.verified) {
-    const v = await verifyOnRpc(spec.src, cp.burn.tx!);
+    const v = await verifyOnRpc(srcCctpChain, cp.burn.tx!);
     if (!v.ok) throw new Error(`burn ${cp.burn.tx} has status 0 on ${S.label}`);
     cp.burn.verified = true; cp.burn.block = v.block; await mark("BURN_VERIFIED");
     ctx.push("ok", `${tag} Burn verified on ${S.label} official RPC: status 1, block ${v.block} -> checkpoint BURN_VERIFIED saved`);
@@ -861,14 +980,14 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     const burnToken = getAddress(slice(body, 16, 36)), mintRecipient = getAddress(slice(body, 48, 68)), amount = BigInt(slice(body, 68, 100));
     const problems = [
       srcDomain !== S.domain && `source domain ${srcDomain}`, dstDomain !== D.domain && `destination domain ${dstDomain}`,
-      burnToken.toLowerCase() !== S.usdc.toLowerCase() && `burn token ${burnToken}`, mintRecipient.toLowerCase() !== cp.wallet.toLowerCase() && `mint recipient ${mintRecipient}`,
+      burnToken.toLowerCase() !== S.usdc!.toLowerCase() && `burn token ${burnToken}`, mintRecipient.toLowerCase() !== cp.wallet.toLowerCase() && `mint recipient ${mintRecipient}`,
       amount !== burnRaw && `amount ${amount}`,
     ].filter(Boolean);
     if (problems.length) throw new Error(`attestation message does not match the burn: ${problems.join(", ")}`);
     const digest = keccak256(message);
     const sigs = Array.from({ length: Math.floor(size(attestation) / 65) }, (_, i) => slice(attestation, i * 65, i * 65 + 65));
     const signers = await Promise.all(sigs.map((s) => recoverAddress({ hash: digest, signature: s })));
-    const pc = rpcClient(spec.dst);
+    const pc = rpcClient(dstCctpChain);
     const [threshold, enabled] = await Promise.all([
       pc.readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "signatureThreshold" }).then(Number).catch(() => null),
       Promise.all(signers.map((a) => pc.readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "isEnabledAttester", args: [a] }).catch(() => null))),
@@ -884,34 +1003,34 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
   // 3. mint on destination
   if (!cp.mint?.verified) {
     if (!cp.mint?.tx) {
-      const used = await rpcClient(spec.dst).readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "usedNonces", args: [cp.attestation.nonce] });
-      if (used !== 0n && !cp.mint?.circleId) {
+      const used = await rpcClient(dstCctpChain).readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "usedNonces", args: [cp.attestation.nonce] });
+      if (used !== 0n) {
         cp.mint = { verified: true, by, at: new Date().toISOString(), note: "nonce already used on destination (minted earlier); skipping duplicate receiveMessage" };
         await mark("MINT_VERIFIED");
         ctx.push("warn", `${tag} CCTP nonce already used on ${D.label}: mint happened earlier, not repeating it`);
       } else {
-        if (!cp.mint?.circleId) {
-          const att = cp.attestation;
-          try {
-            const gas = await withBackoff(() => rpcClient(spec.dst).estimateContractGas({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "receiveMessage", args: [att.message, att.attestation], account: cp!.wallet }), 4,
-              (n, e) => ctx.push("warn", `${tag} receiveMessage gas estimate failed on ${D.label} (try ${n}): ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 120)} — retrying with backoff / fallback RPC`));
-            ctx.push("ok", `${tag} receiveMessage simulated on ${D.label} RPC: ${gas.toString()} gas, will not revert`);
-          } catch (e) {
-            await ctx.explain?.(`receiveMessage simulation on ${D.label}`, e);
-            throw e;
-          }
+        const att = cp.attestation;
+        try {
+          const gas = await withBackoff(() => rpcClient(dstCctpChain).estimateContractGas({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "receiveMessage", args: [att.message, att.attestation], account: cp!.wallet }), 4,
+            (n, e) => ctx.push("warn", `${tag} receiveMessage gas estimate failed on ${D.label} (try ${n}): ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 120)} — retrying with backoff / fallback RPC`));
+          ctx.push("ok", `${tag} receiveMessage simulated on ${D.label} RPC: ${gas.toString()} gas, will not revert`);
+        } catch (e) {
+          await ctx.explain?.(`receiveMessage simulation on ${D.label}`, e);
+          throw e;
         }
         guard();
-        ctx.push("info", `${tag} Minting on ${D.label}: MessageTransmitterV2.receiveMessage (Circle EOA, no wallet popup)…`);
-        const r = cp.mint?.circleId ? await resumeCircleTx(cp.mint.circleId, ctx.signal)
-          : await circleExecute(spec.dst, key("mint"), MESSAGE_TRANSMITTER_V2, "receiveMessage(bytes,bytes)", [cp.attestation.message, cp.attestation.attestation], ctx.signal, async (cid) => { cp!.mint = { circleId: cid, by }; await save(cp!); }, wallet);
-        cp.mint = { ...cp.mint, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
+        ctx.push("info", `${tag} Minting on ${D.label}: MessageTransmitterV2.receiveMessage (SnowMoon wallet, no wallet popup)…`);
+        const r = await nativeContractCall(dstCctpChain, signer!, {
+          address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "receiveMessage",
+          args: [cp.attestation.message, cp.attestation.attestation],
+        }, async (hash) => { cp!.mint = { tx: hash, by }; await save(cp!); });
+        cp.mint = { ...cp.mint, tx: r.txHash, by, at: new Date().toISOString() };
         await save(cp);
         ctx.push("ok", `${tag} Mint Tx on ${D.label}: ${r.txHash} (${explorerTx(spec.dst, r.txHash)})`);
       }
     }
     if (cp.mint.tx && !cp.mint.verified) {
-      const v = await verifyOnRpc(spec.dst, cp.mint.tx);
+      const v = await verifyOnRpc(dstCctpChain, cp.mint.tx);
       if (!v.ok) throw new Error(`mint ${cp.mint.tx} has status 0 on ${D.label}`);
       cp.mint.verified = true; cp.mint.block = v.block; await mark("MINT_VERIFIED");
       ctx.push("ok", `${tag} Mint verified on ${D.label} official RPC: status 1, block ${v.block} -> checkpoint MINT_VERIFIED`);
@@ -922,19 +1041,21 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
   // 4. exact payout to recipient
   if (!cp.delivery?.verified) {
     if (!cp.delivery?.tx) {
-      const bal = await rpcClient(spec.dst).readContract({ address: D.usdc, abi: erc20Abi, functionName: "balanceOf", args: [cp.wallet] });
+      const bal = await rpcClient(dstCctpChain).readContract({ address: D.usdc!, abi: erc20Abi, functionName: "balanceOf", args: [cp.wallet] });
       const amountRaw = BigInt(cp.quote.amountRaw);
-      if (bal < amountRaw && !cp.delivery?.circleId) throw new Error(`Circle EOA holds ${formatUnits(bal, 6)} USDC on ${D.label}, below the ${spec.amount} payout`);
+      if (bal < amountRaw) throw new Error(`SnowMoon wallet holds ${formatUnits(bal, 6)} USDC on ${D.label}, below the ${spec.amount} payout`);
       ctx.push("info", `${tag} Sending exactly ${spec.amount} USDC to ${spec.recipient} on ${D.label}…`);
-      const r = cp.delivery?.circleId ? await resumeCircleTx(cp.delivery.circleId, ctx.signal)
-        : await circleTransferUsdc(spec.dst, key("deliver"), spec.recipient, spec.amount, ctx.signal, async (cid) => { cp!.delivery = { circleId: cid, by }; await save(cp!); }, wallet);
-      cp.delivery = { ...cp.delivery, circleId: r.circleId, tx: r.txHash, by, at: new Date().toISOString() };
+      const r = await nativeTransferUsdc(dstCctpChain, signer!, spec.recipient, spec.amount, async (hash) => {
+        cp!.delivery = { tx: hash, by, at: new Date().toISOString() };
+        await save(cp!);
+      });
+      cp.delivery = { ...cp.delivery, tx: r.txHash, by, at: new Date().toISOString() };
       await save(cp);
       ctx.push("ok", `${tag} Delivery Tx on ${D.label}: ${r.txHash} (${explorerTx(spec.dst, r.txHash)})`);
     }
-    const receipt = await rpcClient(spec.dst).waitForTransactionReceipt({ hash: cp.delivery.tx!, timeout: 120_000 });
+    const receipt = await rpcClient(dstCctpChain).waitForTransactionReceipt({ hash: cp.delivery.tx!, timeout: 120_000 });
     const paid = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
-      .some((l) => l.address.toLowerCase() === D.usdc.toLowerCase() && l.args.from.toLowerCase() === cp!.wallet.toLowerCase()
+      .some((l) => l.address.toLowerCase() === D.usdc!.toLowerCase() && l.args.from.toLowerCase() === cp!.wallet.toLowerCase()
         && l.args.to.toLowerCase() === spec.recipient.toLowerCase() && l.args.value === BigInt(cp!.quote.amountRaw));
     if (receipt.status !== "success" || !paid) throw new Error(`delivery ${cp.delivery.tx} not confirmed as ${spec.amount} USDC to ${spec.recipient}`);
     cp.delivery.verified = true; cp.delivery.block = receipt.blockNumber.toString();
@@ -947,14 +1068,15 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
 }
 
 function proofReport(cp: Checkpoint): string {
-  const S = CCTP_CHAINS[cp.spec.src], D = CCTP_CHAINS[cp.spec.dst];
-  const row = (name: string, chain: CctpChainId, s?: TxStep) => `| ${name} | ${CCTP_CHAINS[chain].label} | ${s?.tx ? `[${s.tx}](${explorerTx(chain, s.tx)})` : s?.note ?? "—"} | ${s?.block ?? "—"} | ${s?.by ?? "—"} |`;
+  const S = { label: chainLabel(cp.spec.src) }, D = { label: chainLabel(cp.spec.dst) };
+  const row = (name: string, chain: ChainId, s?: TxStep) => `| ${name} | ${chainLabel(chain)} | ${s?.tx ? `[${s.tx}](${explorerTx(chain, s.tx)})` : s?.note ?? "—"} | ${s?.block ?? "—"} | ${s?.by ?? "—"} |`;
+  const proofAsset = cp.spec.asset === "ETH" ? "ETH" : cp.spec.asset === "LREACT" ? "lREACT" : "USDC";
   if (cp.spec.mode === "DIRECT_TRANSFER") {
     return [
-      `# Direct USDC Transfer · Task #${cp.taskId}`,
+      `# Direct ${proofAsset} Transfer · Task #${cp.taskId}`,
       "",
       "## Summary",
-      `Delivered **${cp.spec.amount} USDC** on **${S.label}** to \`${cp.spec.recipient}\` from Circle developer-controlled EOA \`${cp.wallet}\`. The transfer was checked against the official RPC and the exact USDC Transfer log.`,
+      `Delivered **${cp.spec.amount} ${proofAsset}** on **${S.label}** to \`${cp.spec.recipient}\` from SnowMoon Native Wallet \`${cp.wallet}\`. The transfer was checked against the official RPC and the exact on-chain transfer.`,
       "",
       "## Proof",
       "| Step | Chain | Transaction | Block | Agent |",
@@ -970,7 +1092,7 @@ function proofReport(cp: Checkpoint): string {
     `# Cross-Chain USDC Execution · Task #${cp.taskId}`,
     "",
     "## Summary",
-    `Delivered **${cp.spec.amount} USDC** to \`${cp.spec.recipient}\` on **${D.label}**, bridged from **${S.label}** with Circle CCTP V2 (fast transfer, max fee ${cp.quote.maxFee} USDC). Executed from Circle developer-controlled EOA \`${cp.wallet}\`; every transaction was re-checked on the chain's official RPC.`,
+    `Delivered **${cp.spec.amount} USDC** to \`${cp.spec.recipient}\` on **${D.label}**, bridged from **${S.label}** with Circle CCTP V2 (fast transfer, max fee ${cp.quote.maxFee} USDC). Executed from SnowMoon Native Wallet \`${cp.wallet}\`; every transaction was re-checked on the chain's official RPC.`,
     "",
     "## Proof",
     "| Step | Chain | Transaction | Block | Agent |",
