@@ -191,7 +191,7 @@ export function resolveSemanticAmount(intent: FinancialIntent, srcUsdcBalance: n
     case "all": {
       // Reserve the 0.01 USDC watchdog fee AND the CCTP fast-transfer fee (~1.3bps of the burned
       // amount with headroom), otherwise the pre-flight balance check fails on the max itself.
-      const n = floor6((bal - 0.01) / 1.0002);
+      const n = floor6((bal - 0.01) / 1.001);
       if (n <= 0) return { error: `Your source balance is ${bal} USDC — after reserving the 0.01 USDC Reactive watchdog fee there is nothing left to bridge.` };
       return { amount: fmt(n), note: `Auto-calculated max bridgeable amount (full balance minus the 0.01 USDC Reactive watchdog fee and the small CCTP transfer fee).` };
     }
@@ -208,7 +208,7 @@ export function resolveSemanticAmount(intent: FinancialIntent, srcUsdcBalance: n
     }
     case "rest_after_leave": {
       const leave = Number(intent.leave ?? "0");
-      const n = floor6((bal - leave - 0.01) / 1.0002);
+      const n = floor6((bal - leave - 0.01) / 1.001);
       if (n <= 0) return { error: `Leaving ${leave} USDC plus the 0.01 USDC watchdog fee exceeds your live balance of ${bal} USDC.` };
       return { amount: fmt(n), note: `Auto-calculated: balance ${bal} − leave ${leave} − 0.01 USDC watchdog fee.` };
     }
@@ -364,7 +364,7 @@ export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bi
 
 const KNOWN_CONTRACTS = (id: CctpChainId) => new Set([CCTP_CHAINS[id].usdc.toLowerCase(), TOKEN_MESSENGER_V2.toLowerCase(), MESSAGE_TRANSMITTER_V2.toLowerCase()]);
 
-export async function runPreflight(input: CctpFields, ambiguous: string[] = [], identity: { owner?: Address; client?: Address } = {}): Promise<Preflight> {
+export async function runPreflight(input: CctpFields, ambiguous: string[] = [], identity: { owner?: Address; client?: Address } = {}, opts: { escrowLocked?: boolean } = {}): Promise<Preflight> {
   const checks: PreflightCheck[] = [];
   const add = (id: string, label: string, status: CheckStatus, detail: string) => checks.push({ id, label, status, detail });
   const missing: string[] = [];
@@ -454,9 +454,11 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       ]);
       const feeKnown = mode !== "CROSS_CHAIN_BRIDGE" || !!quote;
       const maxFeeRaw = mode === "CROSS_CHAIN_BRIDGE" ? BigInt(quote?.maxFeeRaw ?? "0") : 0n;
-      const need = amountRaw + WATCHDOG_FEE_RAW + maxFeeRaw;
+      // When the watchdog fee is already locked in escrow it has left the wallet — demanding it again
+      // double-counts 0.01 USDC and falsely blocks "bridge all" executions.
+      const need = amountRaw + maxFeeRaw + (opts.escrowLocked ? 0n : WATCHDOG_FEE_RAW);
       const sourceShortfall = sourceBalance < need ? need - sourceBalance : 0n;
-      const baseFeeShortfall = baseBalance < WATCHDOG_FEE_RAW ? WATCHDOG_FEE_RAW - baseBalance : 0n;
+      const baseFeeShortfall = opts.escrowLocked ? 0n : baseBalance < WATCHDOG_FEE_RAW ? WATCHDOG_FEE_RAW - baseBalance : 0n;
       const details = [`${CCTP_CHAINS[srcChain].label}: has ${formatUnits(sourceBalance, 6)} USDC, needs ${formatUnits(need, 6)}${sourceShortfall ? ` (shortfall ${formatUnits(sourceShortfall, 6)} USDC)` : ""}.`];
       if (srcChain !== "base-sepolia") details.push(`Base Sepolia watchdog fee: has ${formatUnits(baseBalance, 6)}, needs ${WATCHDOG_FEE}${baseFeeShortfall ? ` (shortfall ${formatUnits(baseFeeShortfall, 6)} USDC)` : ""}.`);
       if (!feeKnown) details.push("CCTP max fee unavailable; bridge cannot proceed.");
@@ -654,7 +656,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
     ctx.push("info", `${tag} ${spec.mode === "DIRECT_TRANSFER" ? "Execution" : "CCTP"} checkpoint loaded: ${cp.stage}${cp.burn?.tx ? ` (burn ${cp.burn.tx.slice(0, 10)}… verified=${!!cp.burn.verified})` : ""} -> ${by} resumes from here, nothing is redone`);
   } else {
     ctx.push("info", `${tag} Pre-flight re-check before any funds move (official RPCs + Circle API)…`);
-    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient }, [], ctx.client ? { client: ctx.client } : {});
+    const pf = await runPreflight({ src: spec.src, dst: spec.dst, amount: spec.amount, recipient: spec.recipient }, [], ctx.client ? { client: ctx.client } : {}, { escrowLocked: true });
     if (!pf.ok || (!pf.quote && spec.mode === "CROSS_CHAIN_BRIDGE") || !pf.wallet) throw new PreflightBlocked(pf);
     const amountRaw = parseUnits(spec.amount, 6);
     const quote = pf.quote ?? { feeBps: 0, maxFee: "0", burnAmount: spec.amount, finality: 0, amountRaw: amountRaw.toString(), maxFeeRaw: "0", burnRaw: amountRaw.toString() };
