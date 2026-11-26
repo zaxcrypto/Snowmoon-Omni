@@ -312,7 +312,8 @@ export function mountMcp(deps: McpDeps) {
         const capDecimals = pf.spec?.asset === "ETH" || fields.asset === "ETH" ? 18 : 6;
         const amountRaw = pf.spec ? parseUnits(pf.spec.amount, capDecimals) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, capDecimals) : null);
         if (amountRaw !== null) {
-          if (amountRaw > parseUnits(key.perTxUsdc, 6)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} USDC exceeds this key's per-transaction cap of ${key.perTxUsdc} USDC. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
+          const capAsset = capDecimals === 18 ? "ETH" : "USDC";
+          if (amountRaw > parseUnits(key.perTxUsdc, capDecimals)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} ${capAsset} exceeds this key's per-transaction cap of ${key.perTxUsdc} ${capAsset}. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
           const spent = await dailySpend(owner);
           if (spent + amountRaw > parseUnits(key.dailyUsdc, 6)) {
             return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} USDC (already used ${formatUnits(spent, 6)} today). Try again tomorrow or raise the cap.`);
