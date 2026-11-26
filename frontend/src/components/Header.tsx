@@ -162,19 +162,7 @@ export function Header() {
               <button className="btn btn-sm hdr-pill" aria-haspopup="dialog" aria-expanded={walletOpen} aria-controls="circle-wallet-popover" onClick={() => setWalletOpen((open) => !open)}>
                 <img src="/badges/circle.png" alt="" width={16} height={16} /> Circle · {shortAddr(circle.wallet.address)}
               </button>
-              {walletOpen && <div id="circle-wallet-popover" className="popover header-wallet-popover p-3" role="dialog" aria-label="Circle wallet">
-                <div className="header-wallet-address-row">
-                  <span className="header-wallet-address mono text-xs">{circle.wallet.address}</span>
-                  <button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button>
-                </div>
-                {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => (
-                  <div key={chain} className="mt-2 text-xs text-muted">
-                    {chain === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"} · {circle.balances[chain].usdc} USDC · {circle.balances[chain].eth} ETH
-                  </div>
-                ))}
-                <a className="btn btn-sm mt-3 w-full" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
-                <button className="btn btn-sm mt-2 w-full" onClick={() => { disconnect(); setWalletOpen(false); }}>Disconnect</button>
-              </div>}
+              {walletOpen && <CircleWalletPopover address={circle.wallet.address} balances={circle.balances} onDisconnect={() => { disconnect(); setWalletOpen(false); }} />}
             </div>
           )}
           {wrongChain ? (
@@ -234,5 +222,83 @@ export function Header() {
         document.body,
       )}
     </header>
+  );
+}
+
+const trimDecimals = (raw: string, decimals: number): string => {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return "0";
+  return n.toFixed(decimals);
+};
+
+function AssetRow({ token, chain, chainBadge, primary, secondary, eth = false }: {
+  token: string; chain: string; chainBadge: string; primary: string; secondary: string; eth?: boolean;
+}) {
+  return (
+    <div className="cw-asset-row">
+      <span className="cw-token-wrap">
+        {eth
+          ? <span className="cw-eth-chip"><img src={`/badges/${token}.svg`} alt="" width={20} height={20} /></span>
+          : <img className="cw-token-logo" src={`/badges/${token}.svg`} alt="" width={36} height={36} />}
+        <img className="cw-chain-badge" src={`/badges/${chainBadge}`} alt={chain} width={14} height={14} />
+      </span>
+      <span className="cw-asset-names">
+        <span className="cw-asset-name">{token === "usdc" ? "USDC" : "ETH"}</span>
+        <span className="cw-asset-sub">{token === "usdc" ? "USDC" : "ETH"} on {chain}</span>
+      </span>
+      <span className="cw-asset-vals">
+        <span className="cw-asset-primary">{primary}</span>
+        <span className="cw-asset-secondary">{secondary}</span>
+      </span>
+    </div>
+  );
+}
+
+function CircleWalletPopover({ address, balances, onDisconnect }: {
+  address: string;
+  balances: Record<"base-sepolia" | "unichain-sepolia", { usdc: string; eth: string; error?: string }>;
+  onDisconnect: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const copyAddress = () => {
+    void navigator.clipboard.writeText(address);
+    setCopied(true);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopied(false), 1600);
+  };
+  return (
+    <div id="circle-wallet-popover" className="popover header-wallet-popover cw-popover" role="dialog" aria-label="Circle wallet">
+      <div className="cw-header">
+        <img src="/badges/circle.png" alt="" width={22} height={22} className="cw-circle-logo" />
+        <span className="cw-title">Circle Agent Wallet</span>
+        <span className="cw-addr mono">{shortAddr(address)}</span>
+      </div>
+      <div className="cw-assets">
+        <AssetRow token="usdc" chain="Base Sepolia" chainBadge="base.svg"
+          primary={`$${trimDecimals(balances["base-sepolia"].usdc, 2)}`}
+          secondary={`${trimDecimals(balances["base-sepolia"].usdc, 4)} USDC`} />
+        <AssetRow token="eth" chain="Base Sepolia" chainBadge="base.svg" eth
+          primary={`${trimDecimals(balances["base-sepolia"].eth, 4)} ETH`}
+          secondary="Gas" />
+        <AssetRow token="usdc" chain="Unichain Sepolia" chainBadge="unichain.png"
+          primary={`$${trimDecimals(balances["unichain-sepolia"].usdc, 2)}`}
+          secondary={`${trimDecimals(balances["unichain-sepolia"].usdc, 4)} USDC`} />
+        <AssetRow token="eth" chain="Unichain Sepolia" chainBadge="unichain.png" eth
+          primary={`${trimDecimals(balances["unichain-sepolia"].eth, 4)} ETH`}
+          secondary="Gas" />
+      </div>
+      <div className="cw-copy-wrap">
+        <button className="cw-copy-btn" onClick={copyAddress}>
+          <Icon name={copied ? "check" : "copy"} size={13} />
+          {copied ? "Copied!" : "Copy Wallet Address"}
+        </button>
+      </div>
+      <div className="cw-secondary">
+        <a className="cw-secondary-btn" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
+        <button className="cw-secondary-btn" onClick={onDisconnect}>Disconnect</button>
+      </div>
+    </div>
   );
 }

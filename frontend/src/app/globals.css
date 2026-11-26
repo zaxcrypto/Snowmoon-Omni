@@ -811,3 +811,47 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 
 /* Budget pills: one uniform height, tight gap, no stray spacing. */
 .popover .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 12px; box-sizing: border-box; }
+
+/* Circle Agent Wallet popover — consumer wallet asset cards */
+.cw-popover { padding: 12px; width: min(340px, calc(100vw - 24px)); }
+.cw-header { display: flex; align-items: center; gap: 8px; padding: 2px 4px 10px; }
+.cw-circle-logo { border-radius: 999px; flex: none; }
+.cw-title { font-size: 13px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
+.cw-addr { margin-left: auto; font-size: 11px; color: var(--muted); }
+.cw-assets { display: flex; flex-direction: column; gap: 6px; }
+.cw-asset-row {
+  display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-radius: 13px;
+  background: var(--panel-2); border: 1px solid var(--border);
+}
+.cw-token-wrap { position: relative; width: 36px; height: 36px; flex: none; }
+.cw-token-logo { display: block; width: 36px; height: 36px; border-radius: 999px; }
+.cw-eth-chip {
+  display: inline-flex; width: 36px; height: 36px; align-items: center; justify-content: center;
+  border-radius: 999px; background: var(--accent-bg); border: 1px solid var(--border);
+}
+.cw-chain-badge {
+  position: absolute; right: -2px; bottom: -2px; width: 15px; height: 15px;
+  border-radius: 999px; border: 2px solid var(--panel-2); object-fit: cover; background: #fff;
+}
+.cw-asset-names { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
+.cw-asset-name { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.25; }
+.cw-asset-sub { font-size: 11px; color: var(--muted); line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-asset-vals { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; flex: none; }
+.cw-asset-primary { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.cw-asset-secondary { font-size: 11px; color: var(--muted); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.cw-copy-wrap { display: flex; justify-content: center; margin-top: 12px; }
+.cw-copy-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 20px;
+  border-radius: 999px; border: 0; cursor: pointer; font-size: 12.5px; font-weight: 600; color: #ffffff;
+  background: linear-gradient(180deg, #078c64 0%, #05684c 100%);
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+.cw-copy-btn:hover { opacity: 0.93; transform: translateY(-0.5px); }
+.cw-secondary { display: flex; gap: 6px; margin-top: 8px; }
+.cw-secondary-btn {
+  display: inline-flex; flex: 1; align-items: center; justify-content: center; height: 30px; padding: 0 10px;
+  border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted);
+  font-size: 11.5px; font-weight: 500; cursor: pointer; text-decoration: none;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.cw-secondary-btn:hover { color: var(--text); border-color: var(--border-2); background: var(--hover); }
