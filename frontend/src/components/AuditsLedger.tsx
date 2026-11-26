@@ -7,9 +7,9 @@ import remarkGfm from "remark-gfm";
 import { useAccount } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, type Task } from "@/lib/abi";
-import { capabilityById, describeSpec } from "@/lib/capabilities";
+import { capabilityById, describeSpec, cctpInstruction, parseTransferSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr, shortHash } from "@/lib/format";
-import { postCircleExec, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
+import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import type React from "react";
@@ -292,9 +292,48 @@ function BottomSheet({ task, mode, setMode, onClose }: { task: Task; mode: Sheet
 
 function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
   const { profile } = useNetwork();
+  const cctp = parseTransferSpec(task.targetCodeOrSpec);
+  const cpq = useCctpCheckpoint(task.id.toString(), !!cctp, task.status <= 2);
   const esc = proof?.escalation;
   const loop = proof?.loops.find((l) => l.kind === "escalation");
   const failover = proof?.loops.find((l) => l.kind === "failover" && l.callbackTx);
+  if (cctp) {
+    const cp = cpq.data;
+    const B = profile.basescanUrl;
+    const DST = cp?.explorers?.dst ?? B;
+    const bridge = cctp.mode === "CROSS_CHAIN_BRIDGE";
+    type Act = { label: string; hash?: string; base: string; extra?: string };
+    const acts: Act[] = [
+      { label: "1 · Watchdog Lock", hash: proof?.createdTx, base: B },
+      bridge
+        ? { label: "2 · Burn", hash: cp?.burn?.tx, base: B }
+        : { label: "2 · Send", hash: cp?.delivery?.tx, base: B },
+    ];
+    let n = 3;
+    if (failover) { acts.push({ label: `${n} · Reactive Failover`, hash: failover.reactiveTx, base: profile.reactscanUrl, extra: failover.callbackTx }); n++; }
+    if (bridge) { acts.push({ label: `${n} · Mint & Delivery`, hash: cp?.delivery?.tx ?? cp?.mint?.tx, base: DST }); n++; }
+    acts.push({ label: `${n} · Settlement`, hash: cp?.settle?.tx ?? proof?.settledTx, base: B });
+    return (
+      <div>
+        <div className="sheet-label">{bridge ? "Bridge" : "Transfer"} proof ledger</div>
+        <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
+          {acts.map((a) => (
+            <div key={a.label} className="min-w-0">
+              <div className="text-[11px] text-muted-2">{a.label}</div>
+              <div className="flex flex-col text-xs">
+                {a.hash ? <TxLink hash={a.hash} base={a.base} /> : <span className="mono text-muted-2">—</span>}
+                {a.extra && <span className="text-muted-2">callback <TxLink hash={a.extra} base={B} /></span>}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="mt-2 text-xs text-muted">
+          {bridge ? "CCTP V2 cross-chain bridge" : "Same-chain USDC transfer"} · 0.01 USDC watchdog fee auto-settled after verified delivery
+          {failover && <> · Reactive failover <TxLink hash={failover.callbackTx} base={B} /></>}
+        </div>
+      </div>
+    );
+  }
   const acts = [
     { label: "1 · Lock", hash: proof?.createdTx, base: profile.basescanUrl },
     { label: "2 · Escalation", hash: esc?.requestTx, base: profile.basescanUrl },
@@ -340,7 +379,10 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   const [err, setErr] = useState("");
   const [refundResult, setRefundResult] = useState<RefundStatus | null>(null);
   const spec = describeSpec(task.targetCodeOrSpec);
-  const prompt = task.targetCodeOrSpec.replace(/^\[snowmoon:capability=[a-z-]+\]\s*/, "");
+  const cctp = parseTransferSpec(task.targetCodeOrSpec);
+  const prompt = cctp
+    ? cctpInstruction(task.targetCodeOrSpec)
+    : task.targetCodeOrSpec.replace(/^\[snowmoon:capability=[a-z-]+\]\s*/, "");
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const worker = failedOver ? task.backupAgent : task.primaryAgent;
   const expected = reportHash(task.auditReportURI);
@@ -355,7 +397,9 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   const meta = [
     { k: "Task ID", v: `#${task.id}` },
     { k: "Worker", v: `${failedOver ? "Backup" : "Primary"} ${shortAddr(worker)}` },
-    { k: "Capability", v: `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` },
+    { k: "Capability", v: cctp
+        ? cctp.mode === "CROSS_CHAIN_BRIDGE" ? "Cross-Chain Bridge · CCTP V2" : "Direct Transfer"
+        : `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` },
     { k: "Verification", v: verification },
     { k: "Delivery hash", v: preview.data ? `${preview.data.sha256.slice(0, 8)}…${preview.data.sha256.slice(-6)}` : expected ? `${expected.slice(0, 8)}…${expected.slice(-6)}` : "—" },
   ];
@@ -433,7 +477,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
             <button className="btn btn-sm" onClick={() => onSheet("preview")}>Preview</button>
           </>
         )}
-        {isSettled(task) && (
+        {isSettled(task) && !cctp && (
           <>
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={download}>Download Report</button>
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => onSheet("full")}>View Full Audit</button>
@@ -464,7 +508,9 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
       </button>
     );
   } else if (isSettled(task)) {
-    action = <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => downloadReport(task).catch((e: Error) => setErr(e.message))}>Download</button>;
+    action = parseTransferSpec(task.targetCodeOrSpec)
+      ? <button className="btn btn-sm" onClick={() => onSheet(task, "trace")}>Live Trace</button>
+      : <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => downloadReport(task).catch((e: Error) => setErr(e.message))}>Download</button>;
   } else if (task.status <= 2) {
     action = <button className="btn btn-sm" onClick={() => (onOpenLive ? onOpenLive(task.id) : onSheet(task, "trace"))}>Live</button>;
   }

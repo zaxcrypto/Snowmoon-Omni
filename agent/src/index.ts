@@ -867,8 +867,18 @@ export async function circleLockTask(owner: Address, wallet: CircleWallet, param
       if (prior) {
         const { taskId: priorId, at } = JSON.parse(prior) as { taskId: string; at: number };
         const priorCp = await loadCheckpoint(priorId).catch(() => null);
-        const active = priorCp?.stage !== "DELIVERY_VERIFIED";
-        if (active || Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS) {
+        const delivered = priorCp?.stage === "DELIVERY_VERIFIED";
+        // A prior task only blocks a retry while it is genuinely alive on-chain: dead, refunded,
+        // expired or settled tasks must never permanently lock a transfer spec.
+        let aliveOnchain = false;
+        if (!delivered) {
+          const priorTask = await chain.getTask(BigInt(priorId)).catch(() => null);
+          aliveOnchain = !!priorTask && priorTask.client !== zeroAddress
+            && priorTask.status <= TaskStatus.REASSIGNED
+            && Number(priorTask.executionDeadline) * 1000 > Date.now();
+        }
+        const active = aliveOnchain && !delivered;
+        if (active || (delivered && Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS)) {
           return { ok: false, status: 409, body: {
             error: active
               ? `The same transfer is already running as task #${priorId}. It was not sent again.`
@@ -901,6 +911,9 @@ export async function circleLockTask(owner: Address, wallet: CircleWallet, param
       const txs = { approve: approve.txHash, create: create.txHash };
       await kvSet(lockKey, JSON.stringify({ taskId, txs, at: Date.now() }));
       if (isTransfer) await kvSet(specKey, JSON.stringify({ taskId, at: Date.now() }));
+      // Start execution immediately in this process instead of waiting for the indexer to
+      // observe TaskCreated — after a fresh deploy the indexer may still be backfilling.
+      void consider(BigInt(taskId)).catch((e) => log("system", `immediate exec spawn for #${taskId} failed: ${errMsg(e)}`));
       return { ok: true, taskId, txs };
     } catch (e) {
       // Only a terminal Circle failure (nothing pending on-chain) unlocks a retry with fresh idempotency keys;

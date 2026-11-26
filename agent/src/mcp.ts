@@ -294,11 +294,12 @@ export function mountMcp(deps: McpDeps) {
         src: z.enum(CCTP_CHAIN_IDS).optional().describe("Source chain (required for bridges)."),
         dst: z.enum(CCTP_CHAIN_IDS).optional().describe("Destination chain (required for bridges)."),
         amount: z.string().describe("USDC amount as a decimal string, e.g. \"2.5\"."),
-        recipient: z.string().describe("0x… recipient address."),
+        recipient: z.string().optional().describe("0x… recipient address. Optional for bridges — defaults to the owner's own Circle Agent Wallet (self-bridge). Required for direct transfers."),
       },
     }, async (args) => {
       try {
-        const fields: CctpFields = { amount: args.amount, recipient: args.recipient };
+        const fields: CctpFields = { amount: args.amount };
+        if (args.recipient) fields.recipient = args.recipient;
         if (args.mode) fields.mode = args.mode;
         if (args.src) fields.src = args.src;
         if (args.dst) fields.dst = args.dst;

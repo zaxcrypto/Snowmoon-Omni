@@ -96,6 +96,7 @@ function deterministicParse(message: string): Pick<Parsed, "fields" | "ambiguous
   const full = [...new Set([...message.matchAll(/\b0x[0-9a-fA-F]{40}\b/g)].map((m) => m[0]))];
   if (full.length === 1) fields.recipient = full[0];
   else if (full.length > 1) ambiguous.push("recipient (more than one address)");
+  else if (/\b(?:to\s+)?(?:my\s+(?:own\s+)?(?:circle\s+)?(?:agent\s+)?wallet|myself|me)\b/i.test(message) && /\b(?:send|transfer|bridge|move|pay)\b/i.test(message)) fields.recipient = "self";
   else if (/\b0x(?:[0-9a-fA-F]{1,39}\b|[0-9a-fA-F]*(?:\.{2,}|…)[0-9a-fA-F]*)/.test(message)) ambiguous.push("recipient (shortened address — paste the full 42-character 0x address)");
   return { fields, ambiguous };
 }
@@ -150,6 +151,14 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
   if (overrides.mode === "DIRECT_TRANSFER" || overrides.mode === "CROSS_CHAIN_BRIDGE") fields.mode = overrides.mode;
   const ambiguous = det.ambiguous.filter((a) => !(a.startsWith("amount") && overrides.amount) && !(a.startsWith("recipient") && overrides.recipient));
   const bridgeWords = /\b(bridge|cctp|cross[\s-]?chain)\b/i.test(message);
+  // "move N usdc to <chain>" relocates funds across chains: default the unnamed source to the other supported chain.
+  if (/\b(move|bridge)\b/i.test(message) && fields.dst && !fields.src) {
+    const dr = resolveChain(fields.dst);
+    if (dr && dr !== "unsupported") {
+      fields.src = dr === "base-sepolia" ? "unichain-sepolia" : "base-sepolia";
+      if (!fields.mode) fields.mode = "CROSS_CHAIN_BRIDGE";
+    }
+  }
   const src = resolveChain(fields.src), dst = resolveChain(fields.dst);
   const directVerb = /\b(send|transfer|pay)\b/i.test(message);
   const mode = fields.mode ?? (bridgeWords || (src && dst && src !== dst) ? "CROSS_CHAIN_BRIDGE" : "DIRECT_TRANSFER");
@@ -157,7 +166,7 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
     .filter((c) => { c.re.lastIndex = 0; return c.re.test(message); }).map((c) => c.id))];
   if (mode === "CROSS_CHAIN_BRIDGE" && mentionedChains.length < 2 && !overrides.src && !overrides.dst) {
     if (fields.dst && !fields.src) fields.dst = undefined;
-    if (!ambiguous.some((a) => a.startsWith("destination chain") || a.startsWith("source chain"))) {
+    if ((!fields.src || !fields.dst) && !ambiguous.some((a) => a.startsWith("destination chain") || a.startsWith("source chain"))) {
       ambiguous.push("destination chain (a bridge request must name both chains)");
     }
   }
@@ -177,11 +186,11 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
 // ---------- pre-flight ----------
 export type CheckStatus = "pass" | "fail" | "warn" | "skip";
 export interface PreflightCheck { id: string; label: string; status: CheckStatus; detail: string }
-export interface Quote { feeBps: number; maxFee: string; burnAmount: string; finality: number; amountRaw: string; maxFeeRaw: string; burnRaw: string }
+export interface Quote { feeBps: number; maxFee: string; burnAmount: string; finality: number; amountRaw: string; maxFeeRaw: string; burnRaw: string; note?: string }
 export interface Preflight {
   ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; spec: CctpSpec | null;
   checks: PreflightCheck[]; quote: Quote | null; wallet: Address | null; needsWalletSetup: boolean;
-  faucetUrl: string; checkedAt: string;
+  faucetUrl: string; checkedAt: string; isSelfBridge?: boolean;
 }
 const WATCHDOG_FEE_RAW = 10_000n;
 const WATCHDOG_FEE = "0.01";
@@ -197,17 +206,39 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bigint): Promise<Quote> {
+const STANDARD_FINALITY = 2000;
+
+async function fetchFeeRows(src: CctpChainId, dst: CctpChainId): Promise<{ finalityThreshold: number; minimumFee: number }[]> {
   const r = await fetch(`${IRIS_API}/v2/burn/USDC/fees/${CCTP_CHAINS[src].domain}/${CCTP_CHAINS[dst].domain}`, { signal: AbortSignal.timeout(8_000) });
   if (!r.ok) throw new Error(`Iris fee API ${r.status}`);
   const rows = (await r.json()) as { finalityThreshold: number; minimumFee: number }[];
-  const fast = rows.find((x) => x.finalityThreshold === FAST_FINALITY) ?? rows[0];
+  if (!Array.isArray(rows) || !rows.length) throw new Error("Iris fee API returned no rows");
+  return rows;
+}
+
+export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bigint): Promise<Quote> {
+  let rows: { finalityThreshold: number; minimumFee: number }[] | null = null;
+  let note: string | undefined;
+  try {
+    rows = await fetchFeeRows(src, dst);
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    rows = await fetchFeeRows(src, dst).catch(() => null);
+  }
+  let fast: { finalityThreshold: number; minimumFee: number } | undefined;
+  if (!rows) {
+    // Iris fee endpoint unreachable: fall back to standard CCTP finality, which carries zero fast-transfer fee.
+    fast = { finalityThreshold: STANDARD_FINALITY, minimumFee: 0 };
+    note = "Iris fast-fee quote unreachable; using standard finality (no fast-transfer fee).";
+  } else {
+    fast = rows.find((x) => x.finalityThreshold === FAST_FINALITY) ?? rows.find((x) => x.finalityThreshold === STANDARD_FINALITY) ?? rows[0];
+  }
   const bps = Number(fast?.minimumFee ?? 0);
   // Fee is charged on the burned amount; burn amount + headroom so the recipient still receives the exact amount.
   const milli = BigInt(Math.ceil(bps * 1000));
   const maxFee = milli === 0n ? 0n : (amountRaw * milli * 12n) / (10_000_000n * 10n) + 1n;
   const burn = amountRaw + maxFee;
-  return { feeBps: bps, finality: fast?.finalityThreshold ?? FAST_FINALITY, amountRaw: amountRaw.toString(), maxFeeRaw: maxFee.toString(), burnRaw: burn.toString(), maxFee: formatUnits(maxFee, 6), burnAmount: formatUnits(burn, 6) };
+  return { feeBps: bps, finality: fast?.finalityThreshold ?? FAST_FINALITY, amountRaw: amountRaw.toString(), maxFeeRaw: maxFee.toString(), burnRaw: burn.toString(), maxFee: formatUnits(maxFee, 6), burnAmount: formatUnits(burn, 6), ...(note ? { note } : {}) };
 }
 
 const KNOWN_CONTRACTS = (id: CctpChainId) => new Set([CCTP_CHAINS[id].usdc.toLowerCase(), TOKEN_MESSENGER_V2.toLowerCase(), MESSAGE_TRANSMITTER_V2.toLowerCase()]);
@@ -230,7 +261,7 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   if (!fields.src) missing.push("source chain");
   if (mode === "CROSS_CHAIN_BRIDGE" && !fields.dst) missing.push("destination chain");
   if (!fields.amount) missing.push("amount");
-  if (!fields.recipient) missing.push("recipient address");
+  if (!fields.recipient && mode !== "CROSS_CHAIN_BRIDGE") missing.push("recipient address");
   const unsupported = src === "unsupported" || dst === "unsupported";
   const routeValid = !!src && !!dst && src !== "unsupported" && dst !== "unsupported"
     && (mode === "DIRECT_TRANSFER" ? src === dst : src !== dst);
@@ -338,7 +369,18 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   }
 
   let recipient: Address | null = null;
-  if (!fields.recipient) {
+  let isSelfBridge = false;
+  const selfRequested = fields.recipient === "self";
+  const selfDefault = !fields.recipient && mode === "CROSS_CHAIN_BRIDGE";
+  if ((selfRequested || selfDefault) && wallet) {
+    recipient = getAddress(wallet);
+    isSelfBridge = true;
+    fields.recipient = recipient;
+    add("recipient", "Recipient address and destination", "pass",
+      `${recipient} · your own Circle Agent Wallet (Self-Bridge) — verified on both chains.`);
+  } else if ((selfRequested || selfDefault) && !wallet) {
+    add("recipient", "Recipient address and destination", "skip", "Resolves to your Circle Agent Wallet once the wallet check passes.");
+  } else if (!fields.recipient) {
     add("recipient", "Recipient address and destination", "fail", "Enter a full 42-character 0x recipient address.");
   } else if (!isAddress(fields.recipient, { strict: false })) {
     add("recipient", "Recipient address and destination", "fail", "Not a valid 42-character EVM address.");
@@ -380,7 +422,7 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       const status = live && quote ? "pass" : "fail";
       const detail = [
         live ? `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode.` : "Could not confirm CCTP V2 contract bytecode via official RPCs.",
-        quote ? `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : "Circle Iris fee quote unavailable.",
+        quote ? quote.note ? `${quote.note} Fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : "Circle Iris fee quote unavailable.",
       ].join(" ");
       add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", status, detail);
     } else {
@@ -394,7 +436,7 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   return {
     ok, missing, ambiguous,
     fields: { ...fields, ...(srcChain ? { src: srcChain } : {}), ...(dstChain ? { dst: dstChain } : {}), ...(recipient ? { recipient } : {}) },
-    spec: ok ? spec : null, checks, quote, wallet, needsWalletSetup, faucetUrl: CIRCLE_FAUCET_URL, checkedAt: new Date().toISOString(),
+    spec: ok ? spec : null, checks, quote, wallet, needsWalletSetup, faucetUrl: CIRCLE_FAUCET_URL, checkedAt: new Date().toISOString(), isSelfBridge,
   };
 }
 

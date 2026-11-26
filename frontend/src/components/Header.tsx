@@ -176,9 +176,7 @@ export function Header() {
             <button className="btn btn-sm btn-neg hdr-pill" disabled={switching} onClick={switchToBase}>
               {switching ? "Switching…" : `Switch to ${profile.baseLabel.split(" · ")[0]}`}
             </button>
-          ) : profile.id === "testnet" ? (
-            <a className="btn btn-sm hdr-pill" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
-          ) : profile.canMint ? (
+          ) : profile.id === "testnet" ? null : profile.canMint ? (
             <button
               className="btn btn-sm"
               disabled={!isConnected || !profile.usdcAddress || !!tx.pending}

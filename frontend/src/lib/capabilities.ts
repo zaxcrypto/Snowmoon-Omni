@@ -55,8 +55,16 @@ export function parseTransferSpec(spec: string): TransferSpec | null {
   }
 }
 
+const shortHex = (t: string) => t.replace(/0x[0-9a-fA-F]{40}/g, (m) => `${m.slice(0, 6)}...${m.slice(-4)}`);
+
+/** The human-readable instruction line of a cctp spec (line 2), with no `[snowmoon:cctp]` JSON metadata. */
+export function cctpInstruction(spec: string): string {
+  if (!isCctpSpec(spec)) return spec;
+  return spec.split("\n").slice(1).join("\n").trim() || "USDC transfer";
+}
+
 export function describeSpec(spec: string): { capability: CapabilityId; title: string; cctp?: boolean } {
-  if (isCctpSpec(spec)) return { capability: "analysis", title: (spec.split("\n")[1] ?? "USDC transfer").slice(0, 80), cctp: true };
+  if (isCctpSpec(spec)) return { capability: "analysis", title: shortHex(cctpInstruction(spec).split("\n")[0] ?? "USDC transfer").slice(0, 90), cctp: true };
   const m = /^\[snowmoon:capability=([a-z-]+)\]\s*/.exec(spec);
   const capability = (m ? capabilityById(m[1]!).id : "security-audit") as CapabilityId;
   const body = m ? spec.slice(m[0].length) : spec;

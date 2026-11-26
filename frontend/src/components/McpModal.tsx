@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Address } from "viem";
 import { ensureSession } from "@/lib/session";
 import { Icon } from "./Icons";
+import { ClaudeIcon, OpenAiIcon, GeminiIcon, CursorIcon } from "./BrandIcons";
 
 interface McpKey { id: string; label: string; perTxUsdc: string; dailyUsdc: string; createdAt: string; lastUsedAt?: string }
 interface Props {
@@ -14,21 +15,25 @@ interface Props {
   onClose: () => void;
 }
 
-const CLIENT_TABS: { id: string; label: string; snippet: (endpoint: string) => string }[] = [
+const CLIENT_TABS: { id: string; label: string; Logo: (p: { size?: number }) => React.ReactElement; snippet: (endpoint: string) => string }[] = [
   {
     id: "claude", label: "Claude",
+    Logo: ({ size = 15 }) => <ClaudeIcon size={size} />,
     snippet: (e) => `# Claude Desktop — claude_desktop_config.json\n{\n  "mcpServers": {\n    "snowmoon-omni": {\n      "type": "http",\n      "url": "${e}",\n      "headers": { "Authorization": "Bearer sm_mcp_…" }\n    }\n  }\n}`,
   },
   {
     id: "chatgpt", label: "ChatGPT",
-    snippet: (e) => `# ChatGPT → Settings → Apps & Connectors → Advanced → Developer Mode → New App\n# (or a Custom MCP connector)\nServer URL: ${e}\nAuthentication: Bearer token\nToken: sm_mcp_…`,
+    Logo: ({ size = 15 }) => <OpenAiIcon size={size} />,
+    snippet: (e) => `# ChatGPT → Settings → Apps & Connectors → Advanced\n# → Developer Mode → New App (or a Custom MCP connector)\nServer URL: ${e}\nAuthentication: Bearer token\nToken: sm_mcp_…`,
   },
   {
-    id: "gemini", label: "Gemini / MCP CLI",
+    id: "gemini", label: "Gemini",
+    Logo: ({ size = 15 }) => <GeminiIcon size={size} />,
     snippet: (e) => `# gemini-cli or any MCP client\nmcp-remote ${e} \\\n  --header "Authorization: Bearer sm_mcp_…"`,
   },
   {
     id: "cursor", label: "Cursor",
+    Logo: ({ size = 15 }) => <CursorIcon size={size} />,
     snippet: (e) => `# Cursor → Settings → MCP → New MCP Server (~/.cursor/mcp.json)\n{\n  "mcpServers": {\n    "snowmoon-omni": {\n      "url": "${e}",\n      "headers": { "Authorization": "Bearer sm_mcp_…" }\n    }\n  }\n}`,
   },
 ];
@@ -83,61 +88,87 @@ export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
 
   const copy = (label: string, value: string) => { void navigator.clipboard.writeText(value); setCopied(label); setTimeout(() => setCopied(""), 1500); };
 
+  const activeSnippet = CLIENT_TABS.find((t) => t.id === tab)!.snippet(endpoint);
+
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-black/40" ref={overlay} onMouseDown={(e) => { if (e.target === overlay.current) onClose(); }}>
-      <section className="sheet mcp-sheet p-6" role="dialog" aria-modal="true" aria-label="Connect AI via MCP">
+      <section className="sheet mcp-sheet" role="dialog" aria-modal="true" aria-label="Connect AI via MCP">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold text-ink">Connect AI (MCP)</h2>
           <button className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" size={15} /></button>
         </div>
-        <p className="mt-2 text-sm text-muted">ChatGPT, Claude, Gemini or Cursor can run pre-flight checked transfers, bridges and audits — scoped to your Circle Agent Wallet with a personal key and USDC caps. If a client stops mid-task, the Reactive watchdog fails over to the Backup Agent.</p>
+        <p className="mt-2 text-sm leading-relaxed text-muted">Run pre-flight checked transfers, bridges and audits from your AI client — with spending caps and Reactive failover.</p>
 
-        <div className="mt-4">
-          <div className="text-xs font-medium text-ink">MCP Endpoint</div>
-          <div className="mt-1.5 flex items-center gap-2">
-            <code className="mono flex-1 truncate rounded-lg border border-line bg-panel-2 px-3 py-2 text-xs">{endpoint}</code>
-            <button className="btn btn-sm" onClick={() => copy("endpoint", endpoint)}>{copied === "endpoint" ? "Copied" : "Copy"}</button>
+        {/* Step 1 — Endpoint */}
+        <div className="mcp-step">
+          <div className="mcp-step-label"><span className="mcp-step-num">1</span> Copy Endpoint URL</div>
+          <div className="flex items-center gap-2">
+            <code className="mono flex-1 truncate rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-xs">{endpoint}</code>
+            <button className="mcp-copy-mini" onClick={() => copy("endpoint", endpoint)}>
+              <Icon name={copied === "endpoint" ? "check" : "copy"} size={13} /> {copied === "endpoint" ? "Copied!" : "Copy"}
+            </button>
           </div>
         </div>
 
-        {newToken && (
-          <div className="mt-4 rounded-lg border border-accent/40 bg-accent/10 p-3">
-            <div className="text-xs font-medium text-ink">Your MCP key — shown once, save it now</div>
-            <div className="mt-1.5 flex items-center gap-2">
-              <code className="mono flex-1 truncate rounded-lg border border-line bg-panel px-3 py-2 text-xs">{newToken}</code>
-              <button className="btn btn-sm" onClick={() => copy("token", newToken)}>{copied === "token" ? "Copied" : "Copy"}</button>
-            </div>
+        {/* Step 2 — Caps & key */}
+        <div className="mcp-step">
+          <div className="mcp-step-label"><span className="mcp-step-num">2</span> Set Safety Caps &amp; Generate Key</div>
+          <div className="mcp-caps-grid">
+            <label className="mcp-cap-field">
+              <span>Per-tx cap (USDC)</span>
+              <input className="field num" value={perTx} inputMode="decimal" onChange={(e) => setPerTx(e.target.value.trim())} />
+            </label>
+            <label className="mcp-cap-field">
+              <span>Daily cap (USDC)</span>
+              <input className="field num" value={daily} inputMode="decimal" onChange={(e) => setDaily(e.target.value.trim())} />
+            </label>
           </div>
-        )}
+          <button className="mcp-generate-btn" disabled={busy} onClick={() => void generate()}>
+            {busy ? "Working…" : keys && keys.length ? "Generate New Key" : "Generate Key"}
+          </button>
 
-        <div className="mt-4 flex items-end gap-2">
-          <label className="text-xs text-muted">Per-tx cap (USDC)<input className="field num mt-1 !w-20 !rounded-lg !px-2 !py-1.5 !text-xs" value={perTx} inputMode="decimal" onChange={(e) => setPerTx(e.target.value.trim())} /></label>
-          <label className="text-xs text-muted">Daily cap (USDC)<input className="field num mt-1 !w-20 !rounded-lg !px-2 !py-1.5 !text-xs" value={daily} inputMode="decimal" onChange={(e) => setDaily(e.target.value.trim())} /></label>
-          <button className="btn btn-sm btn-snow" disabled={busy} onClick={() => void generate()}>{busy ? "Working…" : keys && keys.length ? "Generate new key" : "Generate key"}</button>
-        </div>
-
-        {keys && keys.length > 0 && (
-          <div className="mt-4">
-            <div className="text-xs font-medium text-ink">Your keys</div>
-            {keys.map((k) => (
-              <div key={k.id} className="mt-2 flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs">
-                <code className="mono text-muted">sm_mcp_…{k.id}</code>
-                {k.label && <span className="text-muted">{k.label}</span>}
-                <span className="flex-1 text-muted">{k.perTxUsdc}/tx · {k.dailyUsdc}/day</span>
-                <button className="ghost-btn !text-neg" disabled={busy} onClick={() => void revoke(k.id)}>Revoke</button>
+          {newToken && (
+            <div className="mcp-token-banner">
+              <div className="text-xs font-medium text-ink">Your MCP key — shown once, save it now</div>
+              <div className="mt-2 flex items-center gap-2">
+                <code className="mono flex-1 truncate rounded-lg border border-line bg-panel px-3 py-2 text-xs">{newToken}</code>
+                <button className="mcp-copy-mini" onClick={() => copy("token", newToken)}>
+                  <Icon name={copied === "token" ? "check" : "copy"} size={13} /> {copied === "token" ? "Copied!" : "Copy"}
+                </button>
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          )}
 
-        <div className="mt-4">
-          <div className="text-xs font-medium text-ink">Setup</div>
-          <div className="mt-2 flex gap-1">
+          {keys && keys.length > 0 && (
+            <div className="mt-3">
+              {keys.map((k) => (
+                <div key={k.id} className="mt-2 flex items-center gap-2 rounded-xl border border-line px-3 py-2 text-xs">
+                  <code className="mono text-muted">sm_mcp_…{k.id}</code>
+                  {k.label && <span className="text-muted">{k.label}</span>}
+                  <span className="flex-1 text-muted">{k.perTxUsdc}/tx · {k.dailyUsdc}/day</span>
+                  <button className="ghost-btn !text-neg" disabled={busy} onClick={() => void revoke(k.id)}>Revoke</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Step 3 — AI client setup */}
+        <div className="mcp-step">
+          <div className="mcp-step-label"><span className="mcp-step-num">3</span> Connect in Your AI App</div>
+          <div className="mcp-client-tabs">
             {CLIENT_TABS.map((t) => (
-              <button key={t.id} className={`pill ${tab === t.id ? "pill-on" : ""}`} onClick={() => setTab(t.id)}>{t.label}</button>
+              <button key={t.id} className={`mcp-client-tab ${tab === t.id ? "on" : ""}`} onClick={() => setTab(t.id)}>
+                <t.Logo size={15} /> <span>{t.label}</span>
+              </button>
             ))}
           </div>
-          <pre className="mono mt-2 overflow-auto rounded-lg border border-line bg-panel-2 p-3 text-[11px] leading-relaxed text-muted">{CLIENT_TABS.find((t) => t.id === tab)!.snippet(endpoint)}</pre>
+          <div className="mcp-code-wrap">
+            <button className="mcp-code-copy" onClick={() => copy("snippet", activeSnippet)}>
+              <Icon name={copied === "snippet" ? "check" : "copy"} size={12} /> {copied === "snippet" ? "Copied!" : "Copy"}
+            </button>
+            <pre className="mono mcp-code">{activeSnippet}</pre>
+          </div>
         </div>
 
         {error && <p className="mt-3 text-xs text-neg">{error}</p>}
