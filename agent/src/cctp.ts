@@ -231,11 +231,12 @@ export function resolveSemanticAmount(intent: FinancialIntent, srcUsdcBalance: n
   const fmt = (n: number) => String(floor6(n));
   switch (intent.amountMode) {
     case "all": {
-      // Reserve the 0.01 USDC watchdog fee AND the CCTP fast-transfer fee (~1.3bps of the burned
-      // amount with headroom), otherwise the pre-flight balance check fails on the max itself.
-      const n = floor6((bal - 0.01) / 1.001);
-      if (n <= 0) return { error: `Your source balance is ${bal} USDC — after reserving the 0.01 USDC Reactive watchdog fee there is nothing left to bridge.` };
-      return { amount: fmt(n), note: `Auto-calculated max bridgeable amount (full balance minus the 0.01 USDC Reactive watchdog fee and the small CCTP transfer fee).` };
+      // Reserve the 0.01 USDC watchdog fee; bridges also need headroom for the CCTP fast-transfer
+      // fee (~1.3bps of the burned amount), direct transfers do not.
+      const bridging = intent.kind === "bridge";
+      const n = bridging ? floor6((bal - 0.01) / 1.001) : floor6(bal - 0.01);
+      if (n <= 0) return { error: `Your source balance is ${bal} USDC — after reserving the 0.01 USDC Reactive watchdog fee there is nothing left to move.` };
+      return { amount: fmt(n), note: bridging ? `Auto-calculated max bridgeable amount (full balance minus the 0.01 USDC Reactive watchdog fee and the small CCTP transfer fee).` : `Auto-calculated max sendable amount (full balance minus the 0.01 USDC Reactive watchdog fee).` };
     }
     case "half": {
       const n = floor6(bal / 2);

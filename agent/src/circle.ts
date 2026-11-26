@@ -318,11 +318,19 @@ export async function circleTransferNative(chain: CctpChainId, key: string, to: 
   const w = selectedWallet ?? await ensureCircleWallet();
   const walletId = w.ids[chain];
   if (!walletId) throw new Error(`No Circle wallet on ${CCTP_CHAINS[chain].label}`);
-  const res = await client().createTransaction({
+  const payload = {
     walletId, destinationAddress: to, amount: [amountEth],
     tokenAddress: "", blockchain: CCTP_CHAINS[chain].circle,
     fee: { type: "level", config: { feeLevel: "MEDIUM" } }, idempotencyKey: uuidFrom(key),
-  } as unknown as Parameters<ReturnType<typeof client>["createTransaction"]>[0]);
+  } as unknown as Parameters<ReturnType<typeof client>["createTransaction"]>[0];
+  let res;
+  try {
+    res = await client().createTransaction(payload);
+  } catch (e) {
+    const ax = e as { response?: { data?: unknown; status?: number }; code?: string; message?: string };
+    console.error(`[circle-native-transfer] walletId=${walletId} chain=${chain} amount=${amountEth} key=${key} status=${ax.response?.status ?? "?"} code=${ax.code ?? "?"} body=${JSON.stringify(ax.response?.data ?? null)?.slice(0, 500)}`);
+    throw e;
+  }
   const id = res.data?.id;
   if (!id) throw new Error("Circle did not return a transaction id");
   await onSubmitted?.(id);

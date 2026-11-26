@@ -221,7 +221,7 @@ function txLink(chainId: CctpChainId, tx?: string) {
 function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): string {
   if (!cp) return `### Task #${taskId}\nStatus: ${taskStatus != null ? (["OPEN","LOCKED","REASSIGNED","SUBMITTED","COMPLETED","DISPUTED","FAILED"][taskStatus] ?? "?") : "unknown"} (no checkpoint yet).`;
   const rows: string[] = [`### Task #${taskId} — ${cp.stage === "DELIVERY_VERIFIED" ? "Completed On-Chain" : cp.stage}`];
-  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} USDC** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
+  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} ${cp.spec.asset === 'ETH' ? 'ETH' : 'USDC'}** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
   rows.push(`- Lock: ${txLink("base-sepolia", cp.approve?.tx)}`);
   if (cp.burn?.tx) rows.push(`- Burn: ${txLink(cp.spec!.src, cp.burn.tx)}`);
   if (cp.mint?.tx) rows.push(`- Mint: ${txLink(cp.spec!.dst, cp.mint.tx)}`);
@@ -336,7 +336,7 @@ export function mountMcp(deps: McpDeps) {
             ? `Send ${pf.spec!.amount} USDC on ${CCTP_CHAINS[pf.spec!.src].label} to ${pf.spec!.recipient}`
             : `Bridge ${pf.spec!.amount} USDC ${CCTP_CHAINS[pf.spec!.src].label} → ${CCTP_CHAINS[pf.spec!.dst].label} to ${pf.spec!.recipient}`,
         });
-        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} USDC** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
+        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} ${pf.spec!.asset === 'ETH' ? 'ETH' : 'USDC'}** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
         return text(lines.join("\n"));
       } catch (e) { return fail(`Pre-flight failed: ${errMsg(e).slice(0, 300)}`); }
     });
