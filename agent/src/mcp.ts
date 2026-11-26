@@ -194,14 +194,19 @@ async function takeConfirmation(owner: Address, token: string): Promise<{ rec?: 
 
 /* -------------------------------- spending --------------------------------- */
 
-async function dailySpend(owner: Address): Promise<bigint> {
-  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+async function dailySpend(owner: Address, asset = "USDC"): Promise<bigint> {
+  const key = `mcp:spend:${asset.toLowerCase()}:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
   const raw = await kvGet(key).catch(() => null);
+  // legacy USDC records were stored without the asset prefix — keep counting them for USDC
+  if (!raw && asset === "USDC") {
+    const legacy = await kvGet(`mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`).catch(() => null);
+    return legacy ? BigInt(legacy) : 0n;
+  }
   return raw ? BigInt(raw) : 0n;
 }
-async function addSpend(owner: Address, amountRaw: bigint) {
-  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
-  await kvSet(key, ((await dailySpend(owner)) + amountRaw).toString());
+async function addSpend(owner: Address, amountRaw: bigint, asset = "USDC") {
+  const key = `mcp:spend:${asset.toLowerCase()}:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+  await kvSet(key, ((await dailySpend(owner, asset)) + amountRaw).toString());
 }
 
 /* --------------------------------- output ---------------------------------- */
@@ -314,9 +319,9 @@ export function mountMcp(deps: McpDeps) {
         if (amountRaw !== null) {
           const capAsset = capDecimals === 18 ? "ETH" : "USDC";
           if (amountRaw > parseUnits(key.perTxUsdc, capDecimals)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} ${capAsset} exceeds this key's per-transaction cap of ${key.perTxUsdc} ${capAsset}. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
-          const spent = await dailySpend(owner);
-          if (spent + amountRaw > parseUnits(key.dailyUsdc, 6)) {
-            return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} USDC (already used ${formatUnits(spent, 6)} today). Try again tomorrow or raise the cap.`);
+          const spent = await dailySpend(owner, capAsset);
+          if (spent + amountRaw > parseUnits(key.dailyUsdc, capDecimals)) {
+            return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} ${capAsset} (already used ${formatUnits(spent, capDecimals)} today). Try again tomorrow or raise the cap.`);
           }
         }
         if (!pf.ok) {
@@ -354,7 +359,8 @@ export function mountMcp(deps: McpDeps) {
       }, lockId);
       if (!result.ok) return fail(`**${(result.body as { error?: string }).error ?? "Lock failed"}**`);
       const taskId = result.taskId;
-      await addSpend(owner, isTransfer ? parseUnits(parseCctpSpec(target)?.amount ?? "0", 6) : lockAmount);
+      const spentSpec = isTransfer ? parseCctpSpec(target) : null;
+      await addSpend(owner, isTransfer ? parseUnits(spentSpec?.amount ?? "0", spentSpec?.asset === "ETH" ? 18 : 6) : lockAmount, spentSpec?.asset === "ETH" ? "ETH" : "USDC");
       await sendProgress(extra, 2, 6, `ESCROW_LOCKED — task #${taskId} created on-chain (${txLink("base-sepolia", result.txs.create)})`);
       deps.push("ok", `#${taskId} [MCP] ${rec.label} — locked via remote MCP client (${key.id})`);
 
