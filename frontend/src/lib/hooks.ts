@@ -506,6 +506,7 @@ export function useCircleWallet(enabled = true) {
 export interface CircleUserWalletInfo {
   wallet: { address: Address; walletIds: Partial<Record<"base-sepolia" | "unichain-sepolia", string>> } | null;
   balances: Record<"base-sepolia" | "unichain-sepolia", { usdc: string; eth: string; error?: string }>;
+  lreact?: string;
   steps?: string[];
 }
 

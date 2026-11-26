@@ -15,7 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ServerNotification } from "@modelcontextprotocol/sdk/types.js";
 import { kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
-import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, type CircleWallet, type CctpChainId } from "./circle.js";
+import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, lasnaReactBalance, type CircleWallet, type CctpChainId } from "./circle.js";
 import { encodeCctpSpec, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type Preflight } from "./cctp.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
@@ -194,14 +194,19 @@ async function takeConfirmation(owner: Address, token: string): Promise<{ rec?: 
 
 /* -------------------------------- spending --------------------------------- */
 
-async function dailySpend(owner: Address): Promise<bigint> {
-  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+async function dailySpend(owner: Address, asset = "USDC"): Promise<bigint> {
+  const key = `mcp:spend:${asset.toLowerCase()}:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
   const raw = await kvGet(key).catch(() => null);
+  // legacy USDC records were stored without the asset prefix — keep counting them for USDC
+  if (!raw && asset === "USDC") {
+    const legacy = await kvGet(`mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`).catch(() => null);
+    return legacy ? BigInt(legacy) : 0n;
+  }
   return raw ? BigInt(raw) : 0n;
 }
-async function addSpend(owner: Address, amountRaw: bigint) {
-  const key = `mcp:spend:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
-  await kvSet(key, ((await dailySpend(owner)) + amountRaw).toString());
+async function addSpend(owner: Address, amountRaw: bigint, asset = "USDC") {
+  const key = `mcp:spend:${asset.toLowerCase()}:${owner.toLowerCase()}:${new Date().toISOString().slice(0, 10)}`;
+  await kvSet(key, ((await dailySpend(owner, asset)) + amountRaw).toString());
 }
 
 /* --------------------------------- output ---------------------------------- */
@@ -216,7 +221,7 @@ function txLink(chainId: CctpChainId, tx?: string) {
 function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): string {
   if (!cp) return `### Task #${taskId}\nStatus: ${taskStatus != null ? (["OPEN","LOCKED","REASSIGNED","SUBMITTED","COMPLETED","DISPUTED","FAILED"][taskStatus] ?? "?") : "unknown"} (no checkpoint yet).`;
   const rows: string[] = [`### Task #${taskId} — ${cp.stage === "DELIVERY_VERIFIED" ? "Completed On-Chain" : cp.stage}`];
-  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} USDC** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
+  if (cp.spec) rows.push(`- ${cp.spec.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"}: **${cp.spec.amount} ${cp.spec.asset === 'ETH' ? 'ETH' : 'USDC'}** ${CCTP_CHAINS[cp.spec.src].label}${cp.spec.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[cp.spec.dst].label}` : ""} to \`${cp.spec.recipient}\``);
   rows.push(`- Lock: ${txLink("base-sepolia", cp.approve?.tx)}`);
   if (cp.burn?.tx) rows.push(`- Burn: ${txLink(cp.spec!.src, cp.burn.tx)}`);
   if (cp.mint?.tx) rows.push(`- Mint: ${txLink(cp.spec!.dst, cp.mint.tx)}`);
@@ -271,6 +276,7 @@ export function mountMcp(deps: McpDeps) {
         const wallet = await getUserCircleWallet(owner);
         if (!wallet) return fail("No Circle Agent Wallet is linked to this MCP key's owner. Set it up in the SnowMoon Omni app first.");
         const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, wallet.address)));
+        const lreact = await lasnaReactBalance(wallet.address as `0x${string}`).catch(() => "0");
         const lines = [`### Circle Agent Wallet\n\`${wallet.address}\`\n`];
         let low = false;
         for (const row of rows) {
@@ -278,6 +284,7 @@ export function mountMcp(deps: McpDeps) {
           if (parseFloat(row.usdc) < 0.01 || parseFloat(row.gas) < 0.0001) low = true;
           lines.push(`- **${row.label}:** ${row.usdc} USDC · ${row.gas} ${row.gasSymbol}`);
         }
+        lines.push(`- **Reactive Lasna:** ${parseFloat(lreact).toFixed(4)} lREACT (read-only — Circle signing does not support chain 5318007)`);
         if (low) lines.push(`\nFunds are low — claim free testnet USDC: https://faucet.circle.com`);
         return text(lines.join("\n"));
       } catch (e) { return fail(`Wallet check failed: ${errMsg(e).slice(0, 200)}`); }
@@ -293,24 +300,28 @@ export function mountMcp(deps: McpDeps) {
         mode: z.enum(["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE"]).optional().describe("Required for transfers; bridges need src + dst."),
         src: z.enum(CCTP_CHAIN_IDS).optional().describe("Source chain (required for bridges)."),
         dst: z.enum(CCTP_CHAIN_IDS).optional().describe("Destination chain (required for bridges)."),
-        amount: z.string().describe("USDC amount as a decimal string, e.g. \"2.5\"."),
+        amount: z.string().describe("Amount as a decimal string, e.g. \"2.5\"."),
+        asset: z.enum(["USDC", "ETH"]).optional().describe("Asset to move — USDC (default) or native ETH. ETH is same-chain direct transfer only (never bridged)."),
         recipient: z.string().optional().describe("0x… recipient address. Optional for bridges — defaults to the owner's own Circle Agent Wallet (self-bridge). Required for direct transfers."),
       },
     }, async (args) => {
       try {
         const fields: CctpFields = { amount: args.amount };
+        if (args.asset) fields.asset = args.asset;
         if (args.recipient) fields.recipient = args.recipient;
         if (args.mode) fields.mode = args.mode;
         if (args.src) fields.src = args.src;
         if (args.dst) fields.dst = args.dst;
         const pf: Preflight = await runPreflight(fields, [], { owner });
         if (pf.fields.src && !(CCTP_CHAIN_IDS as string[]).includes(pf.fields.src)) return fail(`Chain "${pf.fields.src}" is not allowed. Only Base Sepolia and Unichain Sepolia are reachable.`);
-        const amountRaw = pf.spec ? parseUnits(pf.spec.amount, 6) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, 6) : null);
+        const capDecimals = pf.spec?.asset === "ETH" || fields.asset === "ETH" ? 18 : 6;
+        const amountRaw = pf.spec ? parseUnits(pf.spec.amount, capDecimals) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, capDecimals) : null);
         if (amountRaw !== null) {
-          if (amountRaw > parseUnits(key.perTxUsdc, 6)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} USDC exceeds this key's per-transaction cap of ${key.perTxUsdc} USDC. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
-          const spent = await dailySpend(owner);
-          if (spent + amountRaw > parseUnits(key.dailyUsdc, 6)) {
-            return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} USDC (already used ${formatUnits(spent, 6)} today). Try again tomorrow or raise the cap.`);
+          const capAsset = capDecimals === 18 ? "ETH" : "USDC";
+          if (amountRaw > parseUnits(key.perTxUsdc, capDecimals)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} ${capAsset} exceeds this key's per-transaction cap of ${key.perTxUsdc} ${capAsset}. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
+          const spent = await dailySpend(owner, capAsset);
+          if (spent + amountRaw > parseUnits(key.dailyUsdc, capDecimals)) {
+            return fail(`**Action Required** — this would exceed the key's daily cap of ${key.dailyUsdc} ${capAsset} (already used ${formatUnits(spent, capDecimals)} today). Try again tomorrow or raise the cap.`);
           }
         }
         if (!pf.ok) {
@@ -325,7 +336,7 @@ export function mountMcp(deps: McpDeps) {
             ? `Send ${pf.spec!.amount} USDC on ${CCTP_CHAINS[pf.spec!.src].label} to ${pf.spec!.recipient}`
             : `Bridge ${pf.spec!.amount} USDC ${CCTP_CHAINS[pf.spec!.src].label} → ${CCTP_CHAINS[pf.spec!.dst].label} to ${pf.spec!.recipient}`,
         });
-        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} USDC** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
+        const lines = [`### Pre-Flight Verified\n`, `**Plan:** ${pf.spec!.mode === "DIRECT_TRANSFER" ? "Direct transfer" : "CCTP V2 bridge"} — **${pf.spec!.amount} ${pf.spec!.asset === 'ETH' ? 'ETH' : 'USDC'}** to \`${pf.spec!.recipient}\``, `Route: ${CCTP_CHAINS[pf.spec!.src].label}${pf.spec!.mode === "CROSS_CHAIN_BRIDGE" ? ` → ${CCTP_CHAINS[pf.spec!.dst].label}` : ""}`, `Watchdog fee: ${MCP_WATCHDOG_USDC} USDC (auto-settled after verified delivery)`, ``, `**Checks:** ${pf.checks.map((c) => `${c.status === "pass" ? "✓" : "!"} ${c.label}`).join(" · ")}`, ``, `**To execute:** confirm with the user, then call \`execute_financial_task\` with:`, `\`\`\``, `confirmationToken: "${token}"`, `\`\`\``, `_Expires in 2 minutes; single use._`];
         return text(lines.join("\n"));
       } catch (e) { return fail(`Pre-flight failed: ${errMsg(e).slice(0, 300)}`); }
     });
@@ -348,7 +359,8 @@ export function mountMcp(deps: McpDeps) {
       }, lockId);
       if (!result.ok) return fail(`**${(result.body as { error?: string }).error ?? "Lock failed"}**`);
       const taskId = result.taskId;
-      await addSpend(owner, isTransfer ? parseUnits(parseCctpSpec(target)?.amount ?? "0", 6) : lockAmount);
+      const spentSpec = isTransfer ? parseCctpSpec(target) : null;
+      await addSpend(owner, isTransfer ? parseUnits(spentSpec?.amount ?? "0", spentSpec?.asset === "ETH" ? 18 : 6) : lockAmount, spentSpec?.asset === "ETH" ? "ETH" : "USDC");
       await sendProgress(extra, 2, 6, `ESCROW_LOCKED — task #${taskId} created on-chain (${txLink("base-sepolia", result.txs.create)})`);
       deps.push("ok", `#${taskId} [MCP] ${rec.label} — locked via remote MCP client (${key.id})`);
 

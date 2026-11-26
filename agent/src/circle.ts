@@ -313,6 +313,46 @@ export async function circleExecute(chain: CctpChainId, key: string, contractAdd
   return waitCircle(id, signal);
 }
 
+/** Exact native ETH transfer from the Circle EOA (no token contract). */
+export async function circleTransferNative(chain: CctpChainId, key: string, to: Address, amountEth: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void | Promise<void>, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
+  const w = selectedWallet ?? await ensureCircleWallet();
+  const walletId = w.ids[chain];
+  if (!walletId) throw new Error(`No Circle wallet on ${CCTP_CHAINS[chain].label}`);
+  const payload = {
+    walletId, destinationAddress: to, amount: [amountEth],
+    tokenAddress: "", blockchain: CCTP_CHAINS[chain].circle,
+    fee: { type: "level", config: { feeLevel: "MEDIUM" } }, idempotencyKey: uuidFrom(key),
+  } as unknown as Parameters<ReturnType<typeof client>["createTransaction"]>[0];
+  let res;
+  try {
+    res = await client().createTransaction(payload);
+  } catch (e) {
+    const ax = e as { response?: { data?: unknown; status?: number }; code?: string; message?: string };
+    const detail = JSON.stringify(ax.response?.data ?? null)?.slice(0, 400);
+    throw new Error(`${ax.message ?? e} [native-transfer debug: status=${ax.response?.status ?? "?"} code=${ax.code ?? "?"} wallet=${walletId.slice(0, 8)} body=${detail}]`);
+  }
+  const id = res.data?.id;
+  if (!id) throw new Error("Circle did not return a transaction id");
+  await onSubmitted?.(id);
+  return waitCircle(id, signal);
+}
+
+/** Reactive Lasna (5318007) — read-only native lREACT balance for the unified EVM address.
+ *  Circle's signing API rejects chainId 5318007 (error 155807), so lREACT is display-only. */
+export const LASNA_RPC = "https://lasna-rpc.rnk.dev/";
+export async function lasnaReactBalance(address: Address): Promise<string> {
+  try {
+    const res = await fetch(LASNA_RPC, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const json = await res.json() as { result?: string };
+    if (!json.result) return "0";
+    return formatUnits(BigInt(json.result), 18);
+  } catch { return "0"; }
+}
+
 /** Exact USDC transfer from the Circle EOA. */
 export async function circleTransferUsdc(chain: CctpChainId, key: string, to: Address, amount: string, signal?: AbortSignal, onSubmitted?: (circleId: string) => void | Promise<void>, selectedWallet?: CircleWallet): Promise<CircleTxResult> {
   return circleExecute(chain, `${key}:erc20`, CCTP_CHAINS[chain].usdc, "transfer(address,uint256)", [to, parseUnits(amount, 6).toString()], signal, onSubmitted, selectedWallet);
