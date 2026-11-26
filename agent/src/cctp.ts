@@ -116,6 +116,107 @@ async function llmParse(message: string): Promise<CctpFields | null> {
   } catch { return null; }
 }
 
+// ---------- Gemini financial planner with live wallet context ----------
+export interface WalletContext {
+  wallet: string | null;
+  network: string;
+  balances: Record<string, { usdc: string; eth: string }>;
+}
+export interface FinancialIntent {
+  kind: "bridge" | "transfer" | "query" | "unrelated";
+  src?: string; dst?: string;
+  amountMode?: "exact" | "all" | "half" | "percent" | "rest_after_leave";
+  amount?: string; percent?: number; leave?: string;
+  recipient?: string;
+  query?: "balances" | "gas" | "chains" | "other";
+  reply?: string;
+}
+
+/** Gemini (gemini-2.5-flash via NEAR AI Cloud) reasons over the user's message with their live
+ *  Circle wallet balances injected, returning structured intent semantics. Deterministic code —
+ *  never the LLM — computes the final amounts from the live balances. */
+export async function geminiFinancialIntent(message: string, ctx: WalletContext): Promise<FinancialIntent | null> {
+  const apiKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
+  const baseUrl = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").trim();
+  if (!apiKey) return null;
+  const model = process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash";
+  const bal = Object.entries(ctx.balances).map(([id, b]) => `${id}: ${b.usdc} USDC, ${b.eth} ETH`).join("; ");
+  const system = [
+    "You are the financial intent planner for SnowMoon Omni, a USDC transfer/bridge agent. Classify the user's message and extract intent as JSON only.",
+    `Live context: network=${ctx.network}; supported chains: base-sepolia (Base Sepolia), unichain-sepolia (Unichain Sepolia); user's Circle Agent Wallet: ${ctx.wallet ?? "not set up yet"}; live balances: ${bal || "unknown"}.`,
+    'Reply JSON only: {"kind":"bridge"|"transfer"|"query"|"unrelated","src":chain|null,"dst":chain|null,"amountMode":"exact"|"all"|"half"|"percent"|"rest_after_leave"|null,"amount":string|null,"percent":number|null,"leave":string|null,"recipient":"0x...or self"|null,"query":"balances"|"gas"|"chains"|"other"|null,"reply":string|null}.',
+    "Rules: kind=bridge for cross-chain moves (bridge/move/cctp between two chains, or 'move X to <chain>' implying a relocation), kind=transfer for same-chain sends.",
+    'amountMode: "all" for all/max/everything; "half" for half; "percent" with percent for percentage requests; "rest_after_leave" with leave for "leave N and move the rest"; "exact" with amount for explicit amounts; null when no amount mentioned.',
+    'query: use for non-financial questions about the user\'s balances, gas, or supported chains — and write a crisp 1-2 sentence answer in reply using the live balance numbers exactly as given.',
+    'recipient: a full 0x address only if literally present, or "self" when the user says my wallet/myself/me; otherwise null. Never invent addresses or chain names. Chains must be exactly base-sepolia or unichain-sepolia.',
+    'Examples: "bridge all usdc from base to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"all","recipient":null}. "leave 5 usdc on base and bridge the rest to unichain" -> {"kind":"bridge","src":"base-sepolia","dst":"unichain-sepolia","amountMode":"rest_after_leave","leave":"5"}. "bridge half my usdc to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"half"}. "send 25% of my base usdc to 0xabc" -> {"kind":"transfer","src":"base-sepolia","amountMode":"percent","percent":25}. "move everything to unichain" -> {"kind":"bridge","dst":"unichain-sepolia","amountMode":"all"}. In query replies write chain names as "Base Sepolia" and "Unichain Sepolia", never the raw ids, and round balances to at most 4 decimals.',
+  ].join("\n");
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model, temperature: 0, max_tokens: 500, response_format: { type: "json_object" },
+        messages: [{ role: "system", content: system }, { role: "user", content: message.slice(0, 4000) }],
+      }),
+      signal: AbortSignal.timeout(9_000),
+    });
+    if (!res.ok) return null;
+    const json = await res.json() as { choices?: { message?: { content?: string } }[] };
+    const content = json.choices?.[0]?.message?.content;
+    if (!content) return null;
+    const j = JSON.parse(content.replace(/<think>[\s\S]*?<\/think>/g, "").replace(/^```json\s*|```$/g, "").trim()) as Record<string, unknown>;
+    const kind = j.kind === "bridge" || j.kind === "transfer" || j.kind === "query" ? j.kind : "unrelated";
+    const out: FinancialIntent = { kind };
+    if (typeof j.src === "string") out.src = j.src;
+    if (typeof j.dst === "string") out.dst = j.dst;
+    if (j.amountMode === "exact" || j.amountMode === "all" || j.amountMode === "half" || j.amountMode === "percent" || j.amountMode === "rest_after_leave") out.amountMode = j.amountMode;
+    if (typeof j.amount === "string" && /^\d+(\.\d+)?$/.test(j.amount)) out.amount = j.amount;
+    if (typeof j.percent === "number" && j.percent > 0 && j.percent <= 100) out.percent = j.percent;
+    if (typeof j.leave === "string" && /^\d+(\.\d+)?$/.test(j.leave)) out.leave = j.leave;
+    if (typeof j.recipient === "string" && (isAddress(j.recipient, { strict: false }) || j.recipient === "self")) out.recipient = j.recipient;
+    if (j.query === "balances" || j.query === "gas" || j.query === "chains" || j.query === "other") out.query = j.query;
+    if (typeof j.reply === "string" && j.reply.trim()) out.reply = j.reply.trim().slice(0, 600);
+    return out;
+  } catch { return null; }
+}
+
+const floor6 = (n: number) => Math.floor(n * 1e6) / 1e6;
+
+/** Deterministic amount math from live balances — Gemini never computes the final number itself. */
+export function resolveSemanticAmount(intent: FinancialIntent, srcUsdcBalance: number): { amount?: string; note?: string; error?: string } {
+  const bal = srcUsdcBalance;
+  const fmt = (n: number) => String(floor6(n));
+  switch (intent.amountMode) {
+    case "all": {
+      // Reserve the 0.01 USDC watchdog fee AND the CCTP fast-transfer fee (~1.3bps of the burned
+      // amount with headroom), otherwise the pre-flight balance check fails on the max itself.
+      const n = floor6((bal - 0.01) / 1.0002);
+      if (n <= 0) return { error: `Your source balance is ${bal} USDC — after reserving the 0.01 USDC Reactive watchdog fee there is nothing left to bridge.` };
+      return { amount: fmt(n), note: `Auto-calculated max bridgeable amount (full balance minus the 0.01 USDC Reactive watchdog fee and the small CCTP transfer fee).` };
+    }
+    case "half": {
+      const n = floor6(bal / 2);
+      if (n <= 0) return { error: `Your source balance is ${bal} USDC — half of it rounds to zero.` };
+      return { amount: fmt(n), note: `Half of your live source balance (${bal} USDC).` };
+    }
+    case "percent": {
+      const p = intent.percent ?? 0;
+      const n = floor6((bal * p) / 100);
+      if (n <= 0) return { error: `${p}% of your live balance (${bal} USDC) rounds to zero.` };
+      return { amount: fmt(n), note: `${p}% of your live source balance (${bal} USDC).` };
+    }
+    case "rest_after_leave": {
+      const leave = Number(intent.leave ?? "0");
+      const n = floor6((bal - leave - 0.01) / 1.0002);
+      if (n <= 0) return { error: `Leaving ${leave} USDC plus the 0.01 USDC watchdog fee exceeds your live balance of ${bal} USDC.` };
+      return { amount: fmt(n), note: `Auto-calculated: balance ${bal} − leave ${leave} − 0.01 USDC watchdog fee.` };
+    }
+    default:
+      return intent.amount ? { amount: intent.amount } : {};
+  }
+}
+
 function deterministicIntentComplete(message: string, fields: CctpFields): boolean {
   const chains = [...new Set(CHAIN_WORDS.filter((c) => c.id !== "unsupported").filter((c) => { c.re.lastIndex = 0; return c.re.test(message); }).map((c) => c.id))];
   if (!fields.amount || !fields.recipient || !fields.src) return false;
@@ -125,8 +226,10 @@ function deterministicIntentComplete(message: string, fields: CctpFields): boole
 }
 
 /** Gemini reads the sentence; only values that literally appear in it (or resolve to a named chain) survive. */
-export async function parseCctpIntent(message: string, overrides: CctpFields = {}): Promise<Parsed & { router: string }> {
+export async function parseCctpIntent(message: string, overrides: CctpFields = {}, walletCtx?: WalletContext | null, finPrefetched?: FinancialIntent | null): Promise<Parsed & { router: string; fin?: FinancialIntent | null; amountNote?: string; amountError?: string }> {
   const det = deterministicParse(message);
+  // Gemini reasons over every prompt with the live wallet context when it is available.
+  const fin = finPrefetched !== undefined ? finPrefetched : walletCtx ? await geminiFinancialIntent(message, walletCtx) : null;
   const llm = deterministicIntentComplete(message, det.fields) ? null : await llmParse(message);
   const fields: CctpFields = { ...det.fields };
   let router = "deterministic";
@@ -146,6 +249,23 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
     };
     if (!fields.src && ls && mentioned(llm.src, ls)) fields.src = ls === "unsupported" ? llm.src : ls;
     if (!fields.dst && ld && mentioned(llm.dst, ld)) fields.dst = ld === "unsupported" ? llm.dst : ld;
+  }
+  let amountNote: string | undefined;
+  let amountError: string | undefined;
+  if (fin && (fin.kind === "bridge" || fin.kind === "transfer")) {
+    const fsrc = resolveChain(fin.src), fdst = resolveChain(fin.dst);
+    if (!fields.src && fsrc) fields.src = fsrc === "unsupported" ? fin.src : fsrc;
+    if (!fields.dst && fdst) fields.dst = fdst === "unsupported" ? fin.dst : fdst;
+    if (!fields.recipient && fin.recipient) fields.recipient = fin.recipient;
+    if (fin.amountMode && fin.amountMode !== "exact") {
+      const srcId = resolveChain(fields.src);
+      const bal = srcId && srcId !== "unsupported" && walletCtx ? Number(walletCtx.balances[srcId]?.usdc ?? "0") : 0;
+      const r = resolveSemanticAmount(fin, bal);
+      if (r.amount) { fields.amount = r.amount; amountNote = r.note; }
+      else if (r.error) amountError = r.error;
+    } else if (!fields.amount && fin.amountMode === "exact" && fin.amount) {
+      fields.amount = fin.amount;
+    }
   }
   for (const k of ["src", "dst", "amount", "recipient"] as const) if (overrides[k]?.trim()) fields[k] = overrides[k]!.trim();
   if (overrides.mode === "DIRECT_TRANSFER" || overrides.mode === "CROSS_CHAIN_BRIDGE") fields.mode = overrides.mode;
@@ -180,7 +300,8 @@ export async function parseCctpIntent(message: string, overrides: CctpFields = {
   }
   if (directVerb && !bridgeWords && src && src !== "unsupported" && !fields.dst) fields.dst = src;
   fields.mode = mode;
-  return { fields, ambiguous, mode, router };
+  if (fin?.kind === "bridge" || fin?.kind === "transfer") router = `gemini ${process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash"}`;
+  return { fields, ambiguous, mode, router, fin, ...(amountNote ? { amountNote } : {}), ...(amountError ? { amountError } : {}) };
 }
 
 // ---------- pre-flight ----------
@@ -190,7 +311,7 @@ export interface Quote { feeBps: number; maxFee: string; burnAmount: string; fin
 export interface Preflight {
   ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; spec: CctpSpec | null;
   checks: PreflightCheck[]; quote: Quote | null; wallet: Address | null; needsWalletSetup: boolean;
-  faucetUrl: string; checkedAt: string; isSelfBridge?: boolean;
+  faucetUrl: string; checkedAt: string; isSelfBridge?: boolean; amountNote?: string;
 }
 const WATCHDOG_FEE_RAW = 10_000n;
 const WATCHDOG_FEE = "0.01";
@@ -419,12 +540,16 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
         rpcClient(dstChain).getCode({ address: MESSAGE_TRANSMITTER_V2 }).catch(() => undefined),
       ]);
       const live = !!srcTm && srcTm !== "0x" && !!dstMt && dstMt !== "0x";
-      const status = live && quote ? "pass" : "fail";
-      const detail = [
-        live ? `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode.` : "Could not confirm CCTP V2 contract bytecode via official RPCs.",
-        quote ? quote.note ? `${quote.note} Fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : "Circle Iris fee quote unavailable.",
-      ].join(" ");
-      add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", status, detail);
+      if (!live) {
+        add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "fail", "Could not confirm CCTP V2 contract bytecode via official RPCs.");
+      } else if (!quote) {
+        // Amount unresolved or quote pending — never a red X and never blamed on Iris.
+        add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "skip",
+          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode. Iris fee quote resolves once the amount is known; if the fast-fee endpoint is unreachable the transfer falls back to standard finality with zero fast fee.`);
+      } else {
+        add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "pass",
+          `TokenMessengerV2 on ${CCTP_CHAINS[srcChain].label} and MessageTransmitterV2 on ${CCTP_CHAINS[dstChain].label} have bytecode. ${quote.note ? `${quote.note} Fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.` : `Iris fast-transfer fee ${quote.feeBps} bps; max ${quote.maxFee} USDC.`}`);
+      }
     } else {
       add("cctp", "CCTP V2 contracts and Iris fee (bridge only)", "skip", "Requires two different supported chains.");
     }
