@@ -328,8 +328,8 @@ export async function circleTransferNative(chain: CctpChainId, key: string, to: 
     res = await client().createTransaction(payload);
   } catch (e) {
     const ax = e as { response?: { data?: unknown; status?: number }; code?: string; message?: string };
-    console.error(`[circle-native-transfer] walletId=${walletId} chain=${chain} amount=${amountEth} key=${key} status=${ax.response?.status ?? "?"} code=${ax.code ?? "?"} body=${JSON.stringify(ax.response?.data ?? null)?.slice(0, 500)}`);
-    throw e;
+    const detail = JSON.stringify(ax.response?.data ?? null)?.slice(0, 400);
+    throw new Error(`${ax.message ?? e} [native-transfer debug: status=${ax.response?.status ?? "?"} code=${ax.code ?? "?"} wallet=${walletId.slice(0, 8)} body=${detail}]`);
   }
   const id = res.data?.id;
   if (!id) throw new Error("Circle did not return a transaction id");
