@@ -142,6 +142,27 @@ export function PinnedTask({ task }: { task: Task }) {
     }
   }
 
+  async function rerunPreflight() {
+    setBusy(true);
+    setActionError("");
+    try {
+      const response = profile.id === "testnet" && address
+        ? await sessionPost(profile.agentUrl, `/tasks/${task.id}/restart`, address, {}, signMessageAsync)
+        : await fetch(`${profile.agentUrl}/tasks/${task.id}/restart`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ signature: await signMessageAsync({ message: `SnowMoon Omni: restart task #${task.id}` }) }),
+        });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || `agent responded ${response.status}`);
+      await taskState.refetch();
+    } catch (error) {
+      setActionError((error as Error).message.split("\n")[0] || "Re-run failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function cancelTask() {
     setBusy(true);
     setActionError("");
@@ -225,7 +246,26 @@ export function PinnedTask({ task }: { task: Task }) {
 
       {!transferSpec && <Countdown task={task} now={now} />}
 
-      {actionRequired && (
+      {actionRequired && transferSpec && (
+        <div className="mt-3 border-l-2 border-neg pl-3">
+          <div className="text-[12px] font-semibold text-neg">Action Required · Pre-Flight Blocked</div>
+          <p className="mt-1 break-words text-xs text-ink-2">{taskState.data?.reason}</p>
+          {cancelled || taskState.data?.cancelled ? (
+            <p className="mt-2 text-xs text-muted">Cancelled. The escrow refund is expected at the execution deadline.</p>
+          ) : (
+            <div className="mt-2 flex items-center gap-2 overflow-x-auto whitespace-nowrap">
+              <button className="btn btn-sm" disabled={!isClient || busy} onClick={() => void rerunPreflight()}>{busy ? "Checking…" : "Re-run Pre-Flight"}</button>
+              <button className="btn btn-sm btn-neg" disabled={!isClient || busy} onClick={() => void cancelTask()}>{busy ? "Cancelling…" : "Cancel & Refund"}</button>
+            </div>
+          )}
+          {actionError && <p className="mt-2 text-xs text-neg">{actionError}</p>}
+          <p className="mt-2 text-[11px] text-muted-2">
+            If not resolved, the escrow refunds you automatically in {deadlineLeft > 0 ? formatDuration(deadlineLeft) : "now"}.
+          </p>
+        </div>
+      )}
+
+      {actionRequired && !transferSpec && (
         <div className="mt-3 border-l-2 border-neg pl-3">
           <div className="text-[12px] font-semibold text-neg">Action Required · Source Unreachable</div>
           <p className="mt-1 break-words text-xs text-ink-2">{taskState.data?.reason}</p>
