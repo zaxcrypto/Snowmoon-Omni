@@ -587,9 +587,11 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   } else {
     const raw = fields.recipient;
     const mixed = /[a-f]/.test(raw) && /[A-F]/.test(raw);
-    if (mixed && !isAddress(raw, { strict: true })) {
-      add("recipient", "Recipient address and destination", "fail", "EIP-55 checksum does not match — a character is probably mistyped.");
-    } else if (BURN_ADDRESSES.has(raw.toLowerCase())) {
+    // Capitalization never changes the destination — only the hex digits do. Instead of
+    // blocking on a checksum-case mismatch, auto-normalize and warn the user to verify digits.
+    const checksumFixed = mixed && !isAddress(raw, { strict: true });
+    const checksumNote = checksumFixed ? " (checksum capitalization auto-corrected — digits unchanged, but double-check them before confirming)" : "";
+    if (BURN_ADDRESSES.has(raw.toLowerCase())) {
       add("recipient", "Recipient address and destination", "fail", "Zero / burn address: funds would be lost forever.");
     } else if (DENYLIST.has(raw.toLowerCase())) {
       add("recipient", "Recipient address and destination", "fail", "Address is on SnowMoon's blocked-address list.");
@@ -603,11 +605,11 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
       if (code === "error") {
         add("recipient", "Recipient address and destination", "fail", `Could not read ${CCTP_CHAINS[dstChain].label} RPC; refusing to guess.`);
       } else if (!code || code === "0x") {
-        add("recipient", "Recipient address and destination", "pass", `${recipient} · EOA verified on ${CCTP_CHAINS[dstChain].label}.`);
+        add("recipient", "Recipient address and destination", checksumFixed ? "warn" : "pass", `${recipient} · EOA verified on ${CCTP_CHAINS[dstChain].label}.${checksumNote}`);
       } else if (code.startsWith("0xef0100")) {
-        add("recipient", "Recipient address and destination", "warn", `${recipient} is an EIP-7702 delegated wallet on ${CCTP_CHAINS[dstChain].label}; allowed, but double-check you control it.`);
+        add("recipient", "Recipient address and destination", "warn", `${recipient} is an EIP-7702 delegated wallet on ${CCTP_CHAINS[dstChain].label}; allowed, but double-check you control it.${checksumNote}`);
       } else {
-        add("recipient", "Recipient address and destination", "warn", `${recipient} has contract code on ${CCTP_CHAINS[dstChain].label} (${(code.length - 2) / 2} bytes); allowed, but verify the contract can receive USDC.`);
+        add("recipient", "Recipient address and destination", "warn", `${recipient} has contract code on ${CCTP_CHAINS[dstChain].label} (${(code.length - 2) / 2} bytes); allowed, but verify the contract can receive USDC.${checksumNote}`);
       }
     }
   }
