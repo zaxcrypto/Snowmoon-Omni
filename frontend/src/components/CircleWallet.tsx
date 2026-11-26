@@ -27,6 +27,16 @@ export function CircleWalletPanel({ compact = false }: { compact?: boolean }) {
             <span className="mono text-muted">{data.balances[chain].error ? <span className="text-neg">RPC error</span> : `${Number(data.balances[chain].eth).toFixed(5)} ETH gas`}</span>
           </div>
         ))}
+        {data.lreact !== undefined && (
+          <div className="contents">
+            <span className="flex items-center gap-1 text-ink-2" title="lREACT on Reactive Lasna">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19.5 9.5H12.5L13 2Z" fill="#ef4444" opacity="0.85"/></svg>
+              Reactive Lasna
+            </span>
+            <span className="mono text-ink-2">{Number(data.lreact).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 })} lREACT</span>
+            <span className="text-[10.5px] text-muted-2">read-only</span>
+          </div>
+        )}
       </div>
     </div>
   );

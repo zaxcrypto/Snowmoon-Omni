@@ -30,7 +30,7 @@ import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
 import {
   CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet, findCircleWalletByAddress,
-  getUserCircleWallet, resumeCircleTx, rpcClient, verifyOnRpc, walletOverview, withBackoff,
+  getUserCircleWallet, lasnaReactBalance, resumeCircleTx, rpcClient, verifyOnRpc, walletOverview, withBackoff,
   type CircleWallet,
 } from "./circle.js";
 import {
@@ -658,7 +658,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       : {};
     const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
     const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
-    const financialish = looksCrossChain(message) || /\b(usdc|balance|balances|gas|wallet|chains?|how much|how many)\b/i.test(message);
+    const financialish = looksCrossChain(message) || /\b(usdc|eth|ether|react|lreact|balance|balances|gas|wallet|chains?|how much|how many)\b/i.test(message);
     if (CCTP_ENABLED && (Object.keys(overrides).length || financialish)) {
       // Build the live wallet context first so Gemini reasons with real balances, not regex guesses.
       let wc: WalletContext | null = null;
@@ -667,10 +667,12 @@ const chatHandler: express.RequestHandler = async (req, res) => {
           const wallet = await getUserCircleWallet(owner);
           const addr = wallet?.address ?? owner;
           const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, addr)));
+          const lreact = wallet?.address ? await lasnaReactBalance(wallet.address as `0x${string}`).catch(() => "0") : "0";
           wc = {
             wallet: wallet?.address ?? null, network: "testnet",
             balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas }])),
-          };
+            lreact,
+          } as WalletContext & { lreact?: string };
         } catch { wc = null; }
       }
       const fin = wc ? await geminiFinancialIntent(message, wc) : null;
@@ -759,9 +761,11 @@ async function userWalletResponse(owner: Address) {
   const wallet = await getUserCircleWallet(owner);
   const address = wallet?.address ?? owner;
   const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, address)));
+  const lreact = await lasnaReactBalance(address).catch(() => "0");
   return {
     wallet: wallet ? { address: wallet.address, walletIds: wallet.ids } : null,
     balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas, error: row.error }])),
+    lreact,
   };
 }
 const SESSION_TTL_MS = 30 * 24 * 3600_000;

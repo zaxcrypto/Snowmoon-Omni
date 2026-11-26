@@ -15,7 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { ServerNotification } from "@modelcontextprotocol/sdk/types.js";
 import { kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
-import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, type CircleWallet, type CctpChainId } from "./circle.js";
+import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, getUserCircleWallet, lasnaReactBalance, type CircleWallet, type CctpChainId } from "./circle.js";
 import { encodeCctpSpec, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type Preflight } from "./cctp.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
@@ -271,6 +271,7 @@ export function mountMcp(deps: McpDeps) {
         const wallet = await getUserCircleWallet(owner);
         if (!wallet) return fail("No Circle Agent Wallet is linked to this MCP key's owner. Set it up in the SnowMoon Omni app first.");
         const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, wallet.address)));
+        const lreact = await lasnaReactBalance(wallet.address as `0x${string}`).catch(() => "0");
         const lines = [`### Circle Agent Wallet\n\`${wallet.address}\`\n`];
         let low = false;
         for (const row of rows) {
@@ -278,6 +279,7 @@ export function mountMcp(deps: McpDeps) {
           if (parseFloat(row.usdc) < 0.01 || parseFloat(row.gas) < 0.0001) low = true;
           lines.push(`- **${row.label}:** ${row.usdc} USDC · ${row.gas} ${row.gasSymbol}`);
         }
+        lines.push(`- **Reactive Lasna:** ${parseFloat(lreact).toFixed(4)} lREACT (read-only — Circle signing does not support chain 5318007)`);
         if (low) lines.push(`\nFunds are low — claim free testnet USDC: https://faucet.circle.com`);
         return text(lines.join("\n"));
       } catch (e) { return fail(`Wallet check failed: ${errMsg(e).slice(0, 200)}`); }
@@ -293,19 +295,22 @@ export function mountMcp(deps: McpDeps) {
         mode: z.enum(["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE"]).optional().describe("Required for transfers; bridges need src + dst."),
         src: z.enum(CCTP_CHAIN_IDS).optional().describe("Source chain (required for bridges)."),
         dst: z.enum(CCTP_CHAIN_IDS).optional().describe("Destination chain (required for bridges)."),
-        amount: z.string().describe("USDC amount as a decimal string, e.g. \"2.5\"."),
+        amount: z.string().describe("Amount as a decimal string, e.g. \"2.5\"."),
+        asset: z.enum(["USDC", "ETH"]).optional().describe("Asset to move — USDC (default) or native ETH. ETH is same-chain direct transfer only (never bridged)."),
         recipient: z.string().optional().describe("0x… recipient address. Optional for bridges — defaults to the owner's own Circle Agent Wallet (self-bridge). Required for direct transfers."),
       },
     }, async (args) => {
       try {
         const fields: CctpFields = { amount: args.amount };
+        if (args.asset) fields.asset = args.asset;
         if (args.recipient) fields.recipient = args.recipient;
         if (args.mode) fields.mode = args.mode;
         if (args.src) fields.src = args.src;
         if (args.dst) fields.dst = args.dst;
         const pf: Preflight = await runPreflight(fields, [], { owner });
         if (pf.fields.src && !(CCTP_CHAIN_IDS as string[]).includes(pf.fields.src)) return fail(`Chain "${pf.fields.src}" is not allowed. Only Base Sepolia and Unichain Sepolia are reachable.`);
-        const amountRaw = pf.spec ? parseUnits(pf.spec.amount, 6) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, 6) : null);
+        const capDecimals = pf.spec?.asset === "ETH" || fields.asset === "ETH" ? 18 : 6;
+        const amountRaw = pf.spec ? parseUnits(pf.spec.amount, capDecimals) : (pf.fields.amount && /^\d+(\.\d+)?$/.test(pf.fields.amount) ? parseUnits(pf.fields.amount, capDecimals) : null);
         if (amountRaw !== null) {
           if (amountRaw > parseUnits(key.perTxUsdc, 6)) return fail(`**Action Required** — ${pf.fields.amount ?? pf.spec?.amount} USDC exceeds this key's per-transaction cap of ${key.perTxUsdc} USDC. Raise the cap in the app's Connect AI modal, or send a smaller amount.`);
           const spent = await dailySpend(owner);

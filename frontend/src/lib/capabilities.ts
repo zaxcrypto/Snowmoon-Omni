@@ -26,7 +26,7 @@ export function encodeSpec(capability: CapabilityId, text: string, files: Attach
 export const CCTP_TAG = "[snowmoon:cctp]";
 export const isCctpSpec = (spec: string) => spec.startsWith(CCTP_TAG);
 export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
-export interface TransferSpec { mode: TransferMode; src: string; dst: string; amount: string; recipient: string }
+export interface TransferSpec { mode: TransferMode; src: string; dst: string; amount: string; recipient: string; asset?: "USDC" | "ETH" }
 
 export function transferPromptMode(message: string): TransferMode | null {
   if (/github\.com\//i.test(message)) return null;
@@ -49,7 +49,7 @@ export function parseTransferSpec(spec: string): TransferSpec | null {
     const mode = value.mode === "DIRECT_TRANSFER" || value.mode === "CROSS_CHAIN_BRIDGE"
       ? value.mode
       : value.src === value.dst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE";
-    return { mode, src: value.src, dst: value.dst, amount: value.amount, recipient: value.recipient };
+    return { mode, src: value.src, dst: value.dst, amount: value.amount, recipient: value.recipient, ...(value.asset === "ETH" ? { asset: "ETH" as const } : {}) };
   } catch {
     return null;
   }
