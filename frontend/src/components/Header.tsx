@@ -199,30 +199,36 @@ export function Header() {
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
         <div className="fixed inset-0 z-[100] bg-black/40">
-          <section className="sheet onboarding-sheet p-6" role="dialog" aria-modal="true" aria-label="Setup Your Agent Wallet">
-            <img src="/favicon.svg" alt="SnowMoon" width={36} height={36} className="mb-4" />
-            <h2 className="text-lg font-semibold text-ink">Create SnowMoon Wallet</h2>
-            <p className="mt-2 text-sm text-muted">One click creates your SnowMoon Native Wallet — a single unified EOA that works across Base Sepolia, Unichain Sepolia and Reactive Lasna. Your connected wallet signs ownership only; the key is generated inside the agent and encrypted at rest (AES-256-GCM).</p>
-            {!circle?.wallet && <button className="btn btn-sm mt-4" disabled={creating} onClick={() => void setupWallet()}>{creating ? "Creating your SnowMoon Wallet…" : "Create SnowMoon Wallet"}</button>}
-            {creating && <p className="mt-3 text-sm text-muted">Creating your SnowMoon Wallet…</p>}
-            {!circle?.wallet && <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
-              <button className="btn btn-sm" disabled={addChain.state === "adding"} onClick={() => void addChain.add()}>
-                {addChain.state === "adding" ? "Check your wallet…" : addChain.state === "added" ? `${addChain.chainName} added ✓` : `Add ${addChain.chainName} to Wallet`}
-              </button>
-              <span>{wrongChain ? `Your wallet is on another network. We'll switch it to ${baseChainName} for you.` : `Wallet is on ${baseChainName}.`}</span>
-            </div>}
-            {(addChain.error || switchError) && <p className="mt-2 text-xs text-neg">{addChain.error || switchError}</p>}
-            {steps.map((step) => <p key={step} className="mt-2 text-xs text-muted">{step}</p>)}
-            {circle?.wallet && <>
-              <div className="mt-4 flex items-center gap-2"><code className="mono text-xs">{circle.wallet.address}</code><button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button></div>
-              {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => {
-                const lowGas = Number(circle.balances[chain].eth) < 0.001;
-                return <p key={chain} className="mt-2 text-xs text-muted">{chain === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"}: {circle.balances[chain].eth} ETH gas{lowGas ? " — add gas to continue" : " — ready"}</p>;
-              })}
-              <a className="btn btn-sm mt-4" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
-              <button className="btn btn-sm ml-2 mt-4" onClick={() => setSetupOpen(false)}>Done</button>
-            </>}
-            {error && <p className="mt-3 text-xs text-neg">{error}</p>}
+          <section className="sheet onboarding-sheet" role="dialog" aria-modal="true" aria-label="Create SnowMoon Wallet">
+            <div className="p-7">
+              <img src="/favicon.svg" alt="SnowMoon" width={36} height={36} className="mb-4" />
+              <h2 className="text-lg font-semibold text-ink">Create SnowMoon Wallet</h2>
+              {!circle?.wallet && <>
+                <p className="mt-1.5 text-sm text-muted">One wallet across Base Sepolia, Unichain Sepolia, and Reactive Lasna.</p>
+                <button className="btn-green mt-5" disabled={creating} onClick={() => void setupWallet()}>
+                  {creating ? "Creating your wallet…" : "Create SnowMoon Wallet"}
+                </button>
+                {steps.map((step) => <p key={step} className="mt-2 text-xs text-muted">{step}</p>)}
+                <details className="how-it-works mt-4">
+                  <summary>How it works</summary>
+                  <ul className="mt-2 space-y-1.5">
+                    <li>Your connected wallet signs ownership only.</li>
+                    <li>Your key is generated on the agent and never leaves it.</li>
+                    <li>Encrypted at rest with AES-256-GCM.</li>
+                  </ul>
+                </details>
+              </>}
+              {circle?.wallet && <>
+                <div className="mt-4 flex items-center gap-2"><code className="mono text-xs">{circle.wallet.address}</code><button className="ghost-btn" onClick={() => void navigator.clipboard.writeText(circle.wallet!.address)}>Copy</button></div>
+                {(["base-sepolia", "unichain-sepolia"] as const).map((chain) => {
+                  const lowGas = Number(circle.balances[chain].eth) < 0.001;
+                  return <p key={chain} className="mt-2 text-xs text-muted">{chain === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"}: {circle.balances[chain].eth} ETH gas{lowGas ? ", add gas to continue" : ", ready"}</p>;
+                })}
+                <a className="btn btn-sm mt-4" href="https://faucet.circle.com" target="_blank" rel="noreferrer">Claim USDC Faucet</a>
+                <button className="btn btn-sm ml-2 mt-4" onClick={() => setSetupOpen(false)}>Done</button>
+              </>}
+              {error && <p className="mt-3 text-xs text-neg">{error}</p>}
+            </div>
           </section>
         </div>,
         document.body,
