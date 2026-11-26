@@ -89,10 +89,11 @@ export async function nativeSend(id: NativeChainId, account: PrivateKeyAccount, 
     const pc = nativePublicClient(id);
     const wc = walletClientFor(id, account);
     const nonce = await withBackoff(() => pc.getTransactionCount({ address: account.address, blockTag: "pending" }), 4);
+    // Reactive Lasna does not support EIP-1559 — use legacy gasPrice there; CCTP chains use 1559.
+    const legacy = id === "reactive-lasna" ? { gasPrice: await pc.getGasPrice().catch(() => undefined), type: "legacy" as const } : {};
     const hash = await withBackoff(() => wc.sendTransaction({
-      to: tx.to, data: tx.data, value: tx.value, nonce,
-      // viem derives EIP-1559 fees from the live fee history of the chain.
-    }), 3);
+      to: tx.to, data: tx.data, value: tx.value, nonce, ...legacy,
+    } as never), 3);
     await onBroadcast?.(hash);
     return { txHash: hash };
   });
