@@ -11,7 +11,7 @@ interface NetworkContextValue {
 const NetworkContext = createContext<NetworkContextValue | null>(null);
 
 export function NetworkProvider({ children }: { children: ReactNode }) {
-  const [network, setNetworkState] = useState<NetworkId>("mainnet");
+  const [network, setNetworkState] = useState<NetworkId>("testnet");
 
   useEffect(() => {
     const stored = window.localStorage.getItem("snowmoon.network");

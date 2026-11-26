@@ -44,7 +44,7 @@ export function Header() {
   const { data: usdc } = useUsdc();
   const { data: circle, refetch: refetchCircle } = useCircleUserWallet();
   const tx = useTx();
-  const { profile } = useNetwork();
+  const { profile, setNetwork } = useNetwork();
   const [mounted, setMounted] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   useEffect(() => {
@@ -144,6 +144,13 @@ export function Header() {
           <span className="badge badge-accent">OMNI</span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="net-seg" role="group" aria-label="Network">
+            {(["testnet", "mainnet"] as const).map((n) => (
+              <button key={n} type="button" className={profile.id === n ? "on" : ""} aria-pressed={profile.id === n} onClick={() => setNetwork(n)}>
+                {n === "testnet" ? "Testnet" : "Mainnet"}
+              </button>
+            ))}
+          </div>
           {isConnected && !wrongChain && profile.id === "testnet" && circle?.wallet && (
             <span className="badge mono !text-xs !text-ink">USDC · {circle.balances["base-sepolia"].usdc}</span>
           )}
@@ -189,6 +196,7 @@ export function Header() {
       {mcpOpen && address && (
         <McpModal agentUrl={profile.agentUrl} owner={address} signMessage={signMessageAsync} onClose={() => setMcpOpen(false)} />
       )}
+      {switchError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{switchError} <button className="underline" onClick={() => { setSwitchError(""); void addChain.add(); }}>Add {baseChainName} to Wallet</button></div>}
       {signInError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{signInError} <button className="underline" onClick={() => void signIn()}>Sign in again</button></div>}
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
