@@ -771,16 +771,26 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
       const verified = await verifyOnRpc(spec.src, cp.delivery.tx!);
       if (!verified.ok) throw new Error(`delivery ${cp.delivery.tx} reverted on ${S.label}`);
       const receipt = await rpcClient(spec.src).getTransactionReceipt({ hash: cp.delivery.tx! });
-      const paid = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
-        .some((log) => log.address.toLowerCase() === S.usdc.toLowerCase()
-          && log.args.from.toLowerCase() === cp!.wallet.toLowerCase()
-          && log.args.to.toLowerCase() === spec.recipient.toLowerCase()
-          && log.args.value === BigInt(cp!.quote.amountRaw));
-      if (receipt.status !== "success" || !paid) throw new Error(`delivery ${cp.delivery.tx} not confirmed as ${spec.amount} USDC to ${spec.recipient}`);
+      let paid: boolean;
+      if (spec.asset === "ETH") {
+        // Native transfers emit no ERC20 logs — verify the value transfer itself.
+        const tx = await rpcClient(spec.src).getTransaction({ hash: cp.delivery.tx! });
+        paid = tx.to?.toLowerCase() === spec.recipient.toLowerCase()
+          && tx.value === parseUnits(spec.amount, 18)
+          && tx.from.toLowerCase() === cp!.wallet.toLowerCase();
+      } else {
+        paid = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
+          .some((log) => log.address.toLowerCase() === S.usdc.toLowerCase()
+            && log.args.from.toLowerCase() === cp!.wallet.toLowerCase()
+            && log.args.to.toLowerCase() === spec.recipient.toLowerCase()
+            && log.args.value === BigInt(cp!.quote.amountRaw));
+      }
+      const assetLabel = spec.asset === "ETH" ? "ETH" : "USDC";
+      if (receipt.status !== "success" || !paid) throw new Error(`delivery ${cp.delivery.tx} not confirmed as ${spec.amount} ${assetLabel} to ${spec.recipient}`);
       cp.delivery.verified = true;
       cp.delivery.block = verified.block;
       await mark("DELIVERY_VERIFIED");
-      ctx.push("ok", `${tag} Delivery verified on ${S.label} official RPC: status 1, USDC Transfer of exactly ${spec.amount} to ${spec.recipient} -> checkpoint DELIVERY_VERIFIED`);
+      ctx.push("ok", `${tag} Delivery verified on ${S.label} official RPC: status 1, ${assetLabel} transfer of exactly ${spec.amount} to ${spec.recipient} -> checkpoint DELIVERY_VERIFIED`);
     }
     const markdown = proofReport(cp);
     return { markdown, sha256: createHash("sha256").update(markdown).digest("hex"), checkpoint: cp };
