@@ -85,7 +85,7 @@ export function loadIndexerConfig(env: NodeJS.ProcessEnv, escrow: Address, agent
     escrow, agents, reportDir, reactive,
     floatPool: env.FLOAT_POOL_ADDRESS && /^0x[0-9a-fA-F]{40}$/.test(env.FLOAT_POOL_ADDRESS) ? (env.FLOAT_POOL_ADDRESS as Address) : undefined,
     logRpcUrl: env.LOG_RPC_URL || NETWORK_PROFILE.baseRpcUrl,
-    blockRange: BigInt(env.LOG_BLOCK_RANGE || 200),
+    blockRange: BigInt(env.LOG_BLOCK_RANGE || 2000),
     deployBlock: BigInt(env.ESCROW_DEPLOY_BLOCK || 0),
     reactiveRpcUrl: NETWORK_PROFILE.reactiveRpcUrl,
     reactiveDeployBlock: BigInt(env.REACTIVE_DEPLOY_BLOCK || 0),
@@ -411,6 +411,75 @@ export class EscrowIndexer {
     }
   }
 
+  private async handleReactiveLog(log: { eventName: string; args: any; transactionHash: Hex }, live: boolean) {
+    if (log.eventName === "StrikeRecorded") {
+      const agent = String(log.args.agent).toLowerCase();
+      const strikes = Number(log.args.strikes);
+      const role = agent === this.cfg.agents.backup.toLowerCase() ? "Backup" : "Primary";
+      this.strikes.set(agent, strikes);
+      if (live) this.push("reactive", `${log.args.taskId !== undefined ? `#${log.args.taskId} ` : ""}Strike #${strikes} recorded for ${role} Agent`);
+      return;
+    }
+    if (log.eventName === "AgentQuarantined") {
+      const agent = String(log.args.agent).toLowerCase();
+      this.quarantined.add(agent);
+      if (live) this.push("alert", `Reactive quarantined ${short(agent)} at ${Number(log.args.strikes)} strikes`);
+      return;
+    }
+    if (log.eventName === "CircuitBreakerDispatched") {
+      this.breakerTripped = true;
+      if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
+      if (live) this.mcpTrace(undefined, "circuit breaker", () => traceReactiveTx(log.transactionHash as Hex, RNK_NET));
+      return;
+    }
+    if (log.eventName === "EscalationSuppressed") {
+      if (live) this.push("warn", `Escalation #${log.args.taskId} suppressed by the FloatPool circuit breaker`);
+      return;
+    }
+    const kind = KINDS[Number(log.args.kind)];
+    if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) return;
+    const reactiveTx = log.transactionHash as Hex;
+    this.rec(log.args.taskId as bigint).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash as bigint, { size: 32 }), reactiveTx };
+    if (live) {
+      const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
+      const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
+      this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
+      this.mcpTrace(log.args.taskId, `${kind} reaction`, () => traceReactiveTx(reactiveTx, RNK_NET));
+    }
+  }
+
+  /** Historical scan from the deploy block up to the live-streaming start point. Runs in the
+   *  background; ranges never overlap the live cursor, so nothing is double-counted. */
+  private async backfill(start: bigint, upto: bigint, log: (m: string) => void) {
+    try {
+      let cursor = start - 1n;
+      while (cursor < upto) {
+        const from = cursor + 1n;
+        const to = upto - cursor > this.cfg.blockRange ? cursor + this.cfg.blockRange : upto;
+        await this.retryRpc("eth_getLogs", `base ${from}-${to}`, () => this.scanEscrow(from, to, false), log);
+        cursor = to;
+      }
+      if (this.cfg.reactive) {
+        const rStart = this.cfg.reactiveDeployBlock || 0n;
+        const rEnd = this.reactiveCursor;
+        let rc = rStart > 0n ? rStart - 1n : rEnd > 9000n ? rEnd - 9000n : 0n;
+        while (rc < rEnd) {
+          const from = rc + 1n;
+          const to = rEnd - rc > 9000n ? rc + 9000n : rEnd;
+          const logs = await this.retryRpc("eth_getLogs", `reactive ${from}-${to}`, () => this.lasna.getContractEvents({
+            address: this.cfg.reactive!, abi: reactiveEvents, fromBlock: from, toBlock: to,
+          }), log);
+          for (const l of logs) await this.handleReactiveLog(l, false);
+          rc = to;
+        }
+      }
+      this.push("info", `Indexer history backfill complete: ${this.tasks.size} audit(s) indexed from Base block ${start}${this.cfg.reactive ? " + Reactive" : ""}.`);
+      log(`backfill complete: ${this.tasks.size} audits from block ${start} to ${upto}`);
+    } catch (e) {
+      log(`backfill failed (live streaming unaffected): ${rpcErrorMessage(e)}`);
+    }
+  }
+
   private async scanReactive(live: boolean, log: (message: string) => void) {
     if (!this.cfg.reactive) return;
     const head = await this.retryRpc("eth_blockNumber", "reactive latest", () => this.lasna.getBlockNumber(), log);
@@ -421,64 +490,28 @@ export class EscrowIndexer {
       const logs = await this.retryRpc("eth_getLogs", `reactive ${from}-${to}`, () => this.lasna.getContractEvents({
         address: this.cfg.reactive!, abi: reactiveEvents, fromBlock: from, toBlock: to,
       }), log);
-      for (const log of logs) {
-        if (log.eventName === "StrikeRecorded") {
-          const agent = String(log.args.agent).toLowerCase();
-          const strikes = Number(log.args.strikes);
-          const role = agent === this.cfg.agents.backup.toLowerCase() ? "Backup" : "Primary";
-          this.strikes.set(agent, strikes);
-          if (live) this.push("reactive", `${log.args.taskId !== undefined ? `#${log.args.taskId} ` : ""}Strike #${strikes} recorded for ${role} Agent`);
-          continue;
-        }
-        if (log.eventName === "AgentQuarantined") {
-          const agent = String(log.args.agent).toLowerCase();
-          this.quarantined.add(agent);
-          if (live) this.push("alert", `Reactive quarantined ${short(agent)} at ${Number(log.args.strikes)} strikes`);
-          continue;
-        }
-        if (log.eventName === "CircuitBreakerDispatched") {
-          this.breakerTripped = true;
-          if (live) this.push("alert", `Reactive circuit breaker tripped at ${Number(log.args.escalationsInWindow)} escalations`);
-          if (live) this.mcpTrace(undefined, "circuit breaker", () => traceReactiveTx(log.transactionHash as Hex, RNK_NET));
-          continue;
-        }
-        if (log.eventName === "EscalationSuppressed") {
-          if (live) this.push("warn", `Escalation #${log.args.taskId} suppressed by the FloatPool circuit breaker`);
-          continue;
-        }
-        const kind = KINDS[Number(log.args.kind)];
-        if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) continue;
-        const reactiveTx = log.transactionHash as Hex;
-        this.rec(log.args.taskId).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash, { size: 32 }), reactiveTx };
-        if (live) {
-          const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
-          const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
-          this.push("alert", `REACTIVE: ${what} on audit #${log.args.taskId} -> triggering ${then} callback... (tx: ${short(reactiveTx)})`);
-          this.mcpTrace(log.args.taskId, `${kind} reaction`, () => traceReactiveTx(reactiveTx, RNK_NET));
-        }
-      }
+      for (const l of logs) await this.handleReactiveLog(l, live);
       this.reactiveCursor = to;
     }
     this.reactiveError = null;
   }
 
-  /** Backfills from the deployment blocks, then follows the chain heads forever. */
+  /** Starts live streaming from the chain head immediately, then backfills history in the
+   *  background — a freshly locked task is seen within one poll instead of waiting for a
+   *  full rescan from the deploy block (which took 15+ minutes on public RPCs). */
   async run(pollMs: number, log: (m: string) => void) {
     const head = await this.retryRpc("eth_blockNumber", "base latest", () => this.base.getBlockNumber(), log);
     const start = this.cfg.deployBlock || (head > 5000n ? head - 5000n : 0n);
-    this.cursor = start - 1n;
-    while (this.cursor < head) {
-      const from = this.cursor + 1n;
-      const to = head - this.cursor > this.cfg.blockRange ? this.cursor + this.cfg.blockRange : head;
-      await this.retryRpc("eth_getLogs", `base ${from}-${to}`, () => this.scanEscrow(from, to, false), log);
-      this.cursor = to;
+    if (this.cfg.reactive) {
+      const rHead = await this.retryRpc("eth_blockNumber", "reactive latest", () => this.lasna.getBlockNumber(), log);
+      this.reactiveCursor = rHead;
     }
-    await this.scanReactive(false, log);
+    this.cursor = head;
     this.error = null;
     this.ready = true;
-    log(`indexed ${this.tasks.size} audits from block ${start} to ${head}`);
-    this.push("info", `Indexer synced: ${this.tasks.size} audit(s) from Base block ${start}${this.cfg.reactive ? " + Reactive" : ""}. Streaming live events...`);
+    this.push("info", `Indexer streaming live from Base block ${head} — new tasks are seen within seconds; history backfill runs in the background.`);
     this.onSynced();
+    void this.backfill(start, head, log);
     for (;;) {
       await new Promise((r) => setTimeout(r, pollMs));
       try {

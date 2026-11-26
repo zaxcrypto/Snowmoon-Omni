@@ -41,7 +41,7 @@ interface CrossChainPreflight {
   ok: boolean; missing: string[]; ambiguous: string[]; fields: CctpFields; checks: PreflightCheck[];
   spec: { mode: TransferMode; src: string; dst: string; amount: string; recipient: string } | null; specText: string | null;
   quote: { feeBps: number; maxFee: string; burnAmount: string } | null; wallet: string | null;
-  needsWalletSetup: boolean; faucetUrl: string; checkedAt: string;
+  needsWalletSetup: boolean; faucetUrl: string; checkedAt: string; isSelfBridge?: boolean;
 }
 
 interface ChatResponse {
@@ -236,9 +236,9 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
           </>}
           <div className="mt-2 grid gap-2 sm:grid-cols-[120px_1fr]">
             <label className="text-[11px] text-muted-2">Amount (USDC)<input className="field mt-1 !w-full !text-xs" inputMode="decimal" placeholder="10" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
-            <label className="text-[11px] text-muted-2">Recipient (full 0x address)<input className="field mono mt-1 !w-full !text-xs" placeholder="0x…" value={recipient} onChange={(e) => setRecipient(e.target.value)} /></label>
+            <label className="text-[11px] text-muted-2">Recipient (full 0x address{mode === "CROSS_CHAIN_BRIDGE" ? " · blank = your Circle wallet" : ""})<input className="field mono mt-1 !w-full !text-xs" placeholder={mode === "CROSS_CHAIN_BRIDGE" ? "0x… or leave blank for self-bridge" : "0x…"} value={recipient} onChange={(e) => setRecipient(e.target.value)} /></label>
           </div>
-          <button className="btn btn-sm mt-3" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount.trim() || !recipient.trim()} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
+          <button className="btn btn-sm mt-3" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount.trim() || (mode === "DIRECT_TRANSFER" && !recipient.trim())} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
         </div>
       )}
       {gasFailure && pf.wallet && <button className="btn btn-sm mt-2" onClick={() => void navigator.clipboard?.writeText(pf.wallet!)}>Copy Circle deposit address</button>}
@@ -252,7 +252,7 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
             <div className="mt-1 text-[12px] text-muted">{involved.map((id) => `${chainLabel(id)} · ${circle?.balances[id as "base-sepolia" | "unichain-sepolia"]?.usdc ?? "—"} USDC · ${circle?.balances[id as "base-sepolia" | "unichain-sepolia"]?.eth ?? "—"} ETH`).join(" · ")}</div>
             <div className="mt-1 text-[12px] text-muted">Route · {mode === "DIRECT_TRANSFER" ? `${chainLabel(pf.spec.src)} · direct transfer` : `${chainLabel(pf.spec.src)} → ${chainLabel(pf.spec.dst)} · CCTP V2`}</div>
             <div className="mt-1 text-[12px] text-muted">Amount · {pf.spec.amount} USDC</div>
-            <div className="mt-1 text-[12px] text-muted">Recipient · <span className="mono break-all text-ink">{pf.spec.recipient}</span> · {contractWarning ? <span className="text-amber-600">Contract recipient warning</span> : "EOA verified"}</div>
+            <div className="mt-1 text-[12px] text-muted">Recipient · <span className="mono break-all text-ink">{pf.spec.recipient}</span> · {pf.isSelfBridge ? "Your Circle Agent Wallet · Self-Bridge" : contractWarning ? <span className="text-amber-600">Contract recipient warning</span> : "EOA verified"}</div>
             <div className="mt-1 text-[12px] text-muted">Watchdog fee 0.01 USDC · auto-settled after delivery</div>
           </section>
           {rcDown && <div className="jr-warn mt-3"><b>Execution is paused: the Reactive watchdog is offline.</b> Nothing was sent.</div>}
@@ -268,7 +268,7 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
           {!isConnected && pf.checks.some((c) => c.id === "wallet" && c.status === "fail") && <button className="btn btn-sm" onClick={() => openConnectModal?.()}>Connect external wallet</button>}
           {pf.checks.some((c) => c.id === "src-usdc" && c.status === "fail") && <a className="btn btn-sm" href={faucetUrl} target="_blank" rel="noreferrer">Claim USDC Faucet</a>}
           {lockedTask === undefined && !fieldIssue && !pf.needsWalletSetup && (
-            <button className="btn btn-sm" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount || !recipient} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
+            <button className="btn btn-sm" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount || (mode === "DIRECT_TRANSFER" && !recipient)} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
           )}
         </div>
       )}
@@ -1001,7 +1001,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     </div>
                   )}
                 </div>
-                {liveTask || thinking ? (
+                {(thinking || (!!liveTask && !stopHandled)) ? (
                   <button
                     className="send-btn stop-btn"
                     disabled={stopping || (!thinking && stopHandled)}
