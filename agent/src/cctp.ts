@@ -759,7 +759,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
           ? await circleTransferNative(spec.src, key("deliver"), spec.recipient, spec.amount, ctx.signal, async (cid) => {
             cp!.delivery = { circleId: cid, by };
             await save(cp!);
-          })
+          }, wallet)
           : await circleTransferUsdc(spec.src, key("deliver"), spec.recipient, spec.amount, ctx.signal, async (cid) => {
             cp!.delivery = { circleId: cid, by };
             await save(cp!);
