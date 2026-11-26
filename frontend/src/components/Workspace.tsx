@@ -412,6 +412,16 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
 
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [thread.length, thinking]);
   useEffect(() => {
+    const onPrefill = (event: Event) => {
+      const detail = (event as CustomEvent<{ prompt?: string }>).detail;
+      if (!detail?.prompt) return;
+      setText(detail.prompt);
+      textarea.current?.focus();
+    };
+    window.addEventListener("snowmoon:prefill-prompt", onPrefill);
+    return () => window.removeEventListener("snowmoon:prefill-prompt", onPrefill);
+  }, []);
+  useEffect(() => {
     const el = textarea.current;
     if (!el) return;
     el.style.height = "auto";

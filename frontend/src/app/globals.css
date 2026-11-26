@@ -925,3 +925,15 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
   .mcp-client-tabs { grid-template-columns: repeat(2, 1fr); }
   .mcp-caps-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* Circle wallet popover — withdraw button */
+.cw-withdraw-btn {
+  position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; border-radius: 7px;
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  cursor: pointer; opacity: 0; transition: opacity .12s, color .12s, border-color .12s;
+}
+.cw-asset-row { position: relative; }
+.cw-asset-row:hover .cw-withdraw-btn, .cw-withdraw-btn:focus-visible { opacity: 1; }
+.cw-withdraw-btn:hover { color: var(--acc); border-color: var(--acc); }
