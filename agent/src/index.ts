@@ -27,12 +27,12 @@ import {
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
 import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
+import { nativeConfirm, nativeContractCall, nativeGasBalance } from "./nativeexec.js";
+import { ensureUserNativeWallet, getUserNativeWallet, nativeSigningAccount, nativeSigningAccountForAddress, ownerForNativeWallet, walletCryptoConfigured, type NativeWallet } from "./nativewallet.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
 import {
-  CCTP_CHAIN_IDS, chainBalance, circleExecute, circleMissingEnv, ensureUserCircleWallet, findCircleWalletByAddress,
-  getUserCircleWallet, lasnaReactBalance, resumeCircleTx, rpcClient, verifyOnRpc, walletOverview, withBackoff,
-  type CircleWallet,
-} from "./circle.js";
+  CCTP_CHAIN_IDS, chainBalance,
+  rpcClient, verifyOnRpc, withBackoff,} from "./circle.js";
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
   parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
@@ -423,8 +423,8 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
   try {
     let cp = await loadCheckpoint(taskId);
     if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
-    const wallet = await findCircleWalletByAddress(task.client);
-    if (!wallet || wallet.address.toLowerCase() !== cp.wallet.toLowerCase()) return;
+    const signer = await nativeSigningAccountForAddress(task.client);
+    if (!signer || signer.address.toLowerCase() !== cp.wallet.toLowerCase()) return;
     await withBackoff(async () => {
       cp = await loadCheckpoint(taskId);
       if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
@@ -432,11 +432,12 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
       if (cp.settle?.tx) {
         txHash = cp.settle.tx;
       } else {
-        const result = cp.settle?.circleId
-          ? await resumeCircleTx(cp.settle.circleId)
-          : await circleExecute("base-sepolia", `auto-settle:${chain.escrow.toLowerCase()}:${taskId}`,
-            chain.escrow, "approveWork(uint256)", [taskId], undefined,
-            (circleId) => recordAutoSettlementSubmitted(taskId, circleId), wallet);
+        const approveWorkAbi = [
+          { type: "function", name: "approveWork", stateMutability: "nonpayable", inputs: [{ name: "taskId", type: "uint256" }], outputs: [] },
+        ] as const;
+        const result = await nativeContractCall("base-sepolia", signer, {
+          address: chain.escrow, abi: approveWorkAbi, functionName: "approveWork", args: [task.id],
+        });
         txHash = result.txHash;
       }
       const verified = await verifyOnRpc("base-sepolia", txHash);
@@ -592,7 +593,7 @@ function statusBody() {
     uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     forceSpecialist,
     forcedTasks: [...forcedTasks],
-    cctp: { enabled: CCTP_ENABLED, crashAfterBurn, missingEnv: CCTP_ENABLED ? circleMissingEnv() : [] },
+    cctp: { enabled: CCTP_ENABLED, crashAfterBurn, missingEnv: CCTP_ENABLED && !walletCryptoConfigured() ? ["WALLET_ENCRYPTION_KEY"] : [] },
     specialist: specialistAccount?.address ?? null,
     floatPool: process.env.FLOAT_POOL_ADDRESS ?? null,
     usdc: USDC_ADDRESS || null,
@@ -664,10 +665,10 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       let wc: WalletContext | null = null;
       if (owner) {
         try {
-          const wallet = await getUserCircleWallet(owner);
+          const wallet = await getUserNativeWallet(owner);
           const addr = wallet?.address ?? owner;
           const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, addr)));
-          const lreact = wallet?.address ? await lasnaReactBalance(wallet.address as `0x${string}`).catch(() => "0") : "0";
+          const lreact = wallet?.address ? await nativeGasBalance("reactive-lasna", wallet.address).catch(() => "0") : "0";
           wc = {
             wallet: wallet?.address ?? null, network: "testnet",
             balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas }])),
@@ -677,7 +678,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       }
       const fin = wc ? await geminiFinancialIntent(message, wc) : null;
       if (fin?.kind === "query" && !Object.keys(overrides).length) {
-        const fallback = wc ? `Your Circle Agent Wallet holds ${wc.balances["base-sepolia"]?.usdc ?? "?"} USDC on Base Sepolia and ${wc.balances["unichain-sepolia"]?.usdc ?? "?"} USDC on Unichain Sepolia.` : "Connect your wallet first so I can read your live balances.";
+        const fallback = wc ? `Your SnowMoon Wallet holds ${wc.balances["base-sepolia"]?.usdc ?? "?"} USDC on Base Sepolia and ${wc.balances["unichain-sepolia"]?.usdc ?? "?"} USDC on Unichain Sepolia.` : "Connect your wallet first so I can read your live balances.";
         indexer.push("info", `Chat route · CONVERSATION via gemini (live wallet context)`);
         res.json({ intent: "CONVERSATION", reply: fin.reply?.trim() || fallback, router: { provider: "gemini", model: process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash" } });
         return;
@@ -689,9 +690,10 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       const pf = await runPreflight(parsed.fields, parsed.ambiguous, owner ? { owner } : {});
       if (parsed.amountNote) pf.amountNote = parsed.amountNote;
       const fails = pf.checks.filter((c) => c.status === "fail");
+      const replyAsset = pf.spec?.asset === "ETH" ? "ETH" : pf.spec?.asset === "LREACT" ? "lREACT" : "USDC";
       const reply = pf.ok && pf.spec
         ? pf.spec.mode === "DIRECT_TRANSFER"
-          ? `Pre-flight passed. I'll send **${pf.spec.amount} USDC** on **${pf.fields.src}** directly to \`${pf.spec.recipient}\`. Reactive watches the escrow task; the 0.01 USDC watchdog fee is auto-settled after delivery is verified.`
+          ? `Pre-flight passed. I'll send **${pf.spec.amount} ${replyAsset}** on **${pf.fields.src}** directly to \`${pf.spec.recipient}\`. Reactive watches the escrow task; the 0.01 USDC watchdog fee is auto-settled after delivery is verified.`
           : `Pre-flight passed. I'll bridge **${pf.spec.amount} USDC** from **${pf.fields.src}** to **${pf.fields.dst}** with Circle CCTP V2, then send exactly ${pf.spec.amount} USDC to \`${pf.spec.recipient}\`. Reactive watches the escrow task and the 0.01 USDC watchdog fee auto-settles after delivery is verified.${parsed.amountNote ? ` *${parsed.amountNote}*` : ""}`
         : parsed.amountError
           ? `${parsed.amountError} Nothing has been locked or sent.`
@@ -751,19 +753,22 @@ const chatHandler: express.RequestHandler = async (req, res) => {
   }
 };
 app.post("/chat", chatHandler);
-let walletCache: { at: number; body: Awaited<ReturnType<typeof walletOverview>> } | null = null;
-app.get("/circle/wallet", async (req, res) => {
+app.get("/circle/wallet", async (_req, res) => {
   if (!CCTP_ENABLED) { res.json({ enabled: false }); return; }
-  if (!walletCache || Date.now() - walletCache.at > 15_000 || req.query.fresh) walletCache = { at: Date.now(), body: await walletOverview() };
-  res.json({ enabled: true, checkedAt: new Date(walletCache.at).toISOString(), ...walletCache.body });
+  res.json({
+    enabled: true, checkedAt: new Date().toISOString(),
+    configured: walletCryptoConfigured(), native: true,
+    missing: walletCryptoConfigured() ? [] : ["WALLET_ENCRYPTION_KEY"],
+    chains: CCTP_CHAIN_IDS.map((id) => ({ id, label: id === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia" })),
+  });
 });
 async function userWalletResponse(owner: Address) {
-  const wallet = await getUserCircleWallet(owner);
+  const wallet = await getUserNativeWallet(owner);
   const address = wallet?.address ?? owner;
   const rows = await Promise.all(CCTP_CHAIN_IDS.map((id) => chainBalance(id, address)));
-  const lreact = await lasnaReactBalance(address).catch(() => "0");
+  const lreact = await nativeGasBalance("reactive-lasna", address).catch(() => "0");
   return {
-    wallet: wallet ? { address: wallet.address, walletIds: wallet.ids } : null,
+    wallet: wallet ? { address: wallet.address } : null,
     balances: Object.fromEntries(rows.map((row) => [row.chain, { usdc: row.usdc, eth: row.gas, error: row.error }])),
     lreact,
   };
@@ -793,7 +798,7 @@ async function sessionOwnsTask(req: express.Request, client: Address): Promise<b
   if (!CCTP_ENABLED) return false;
   const owner = await sessionOwner(req);
   if (!owner) return false;
-  const wallet = await getUserCircleWallet(owner).catch(() => null);
+  const wallet = await getUserNativeWallet(owner).catch(() => null);
   return !!wallet && wallet.address.toLowerCase() === client.toLowerCase();
 }
 function freshSignedMessage(message: string, pattern: RegExp, owner: Address): boolean {
@@ -816,7 +821,7 @@ app.post("/circle/session", async (req, res) => {
   const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
   if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
   if (!await kvSetIfAbsent(`session:nonce:${sha256Hex(body.message)}`, "1")) { res.status(409).json({ error: "sign-in message already used" }); return; }
-  res.json({ ...(await issueSession(owner)), wallet: (await getUserCircleWallet(owner).catch(() => null))?.address ?? null });
+  res.json({ ...(await issueSession(owner)), wallet: (await getUserNativeWallet(owner).catch(() => null))?.address ?? null });
 });
 app.get("/circle/user-wallet", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "Circle user wallets are testnet-only" }); return; }
@@ -832,7 +837,8 @@ app.post("/circle/user-wallet", async (req, res) => {
     res.status(400).json({ error: "owner, message and signature are required" }); return;
   }
   const owner = getAddress(body.owner);
-  const match = /^SnowMoon Omni: setup Circle Agent Wallet\nOwner: (0x[0-9a-fA-F]{40})\nTimestamp: (.+)$/.exec(body.message);
+  const match = /^SnowMoon Omni: setup Circle Agent Wallet\nOwner: (0x[0-9a-fA-F]{40})\nTimestamp: (.+)$/.exec(body.message)
+    ?? /^SnowMoon Omni: setup SnowMoon Wallet\nOwner: (0x[0-9a-fA-F]{40})\nTimestamp: (.+)$/.exec(body.message);
   const timestamp = match?.[2] ?? "";
   const parsedAt = Date.parse(timestamp);
   if (!match || match[1]!.toLowerCase() !== owner.toLowerCase() || !Number.isFinite(parsedAt)
@@ -842,9 +848,12 @@ app.post("/circle/user-wallet", async (req, res) => {
   const valid = await verifyMessage({ address: owner, message: body.message, signature: body.signature as Hex }).catch(() => false);
   if (!valid) { res.status(401).json({ error: "signature does not match owner" }); return; }
   try {
-    const result = await ensureUserCircleWallet(owner);
+    const result = await ensureUserNativeWallet(owner);
     const response = await userWalletResponse(owner);
-    res.json({ ...response, steps: result.steps, session: await issueSession(owner) });
+    const steps = result.created
+      ? ["Generated your SnowMoon Native Wallet — one unified EOA across Base Sepolia, Unichain Sepolia and Reactive Lasna.", "Encrypted the key in the server vault (AES-256-GCM). It never leaves the agent."]
+      : ["Found your existing SnowMoon Native Wallet."];
+    res.json({ ...response, steps, session: await issueSession(owner) });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
 });
 /** Owners with a lock currently being executed; a second lock from the same owner waits for the first to finish. */
@@ -860,7 +869,7 @@ export type CircleLockResult =
   | { ok: false; status: number; body: Record<string, unknown> };
 /** Locks `amount` of Base Sepolia USDC in escrow and creates the task from the owner's Circle wallet.
     Idempotent per `lockId` and per transfer spec; one lock per owner at a time. Shared by /circle/exec and /mcp. */
-export async function circleLockTask(owner: Address, wallet: CircleWallet, params: CircleLockParams, lockId: string): Promise<CircleLockResult> {
+export async function circleLockTask(owner: Address, wallet: NativeWallet, params: CircleLockParams, lockId: string): Promise<CircleLockResult> {
   const primary = typeof params.primary === "string" && isAddress(params.primary) ? getAddress(params.primary) : null;
   const backup = typeof params.backup === "string" && isAddress(params.backup) ? getAddress(params.backup) : zeroAddress;
   const amount = typeof params.amount === "string" && /^\d+$/.test(params.amount) ? BigInt(params.amount) : 0n;
@@ -930,12 +939,19 @@ export async function circleLockTask(owner: Address, wallet: CircleWallet, param
     try {
       if (await chain.usdcBalance(wallet.address) < amount) {
         await kvSet(lockKey, JSON.stringify({ failed: attempt - 1 }));
-        return { ok: false, status: 409, body: { error: "Circle wallet has insufficient Base Sepolia USDC" } };
+        return { ok: false, status: 409, body: { error: "SnowMoon wallet has insufficient Base Sepolia USDC" } };
       }
-      const approve = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:approve`, USDC_ADDRESS, "approve(address,uint256)", [chain.escrow, amount.toString()], undefined, undefined, wallet);
+      const signer = await nativeSigningAccount(owner);
+      if (!signer || signer.address.toLowerCase() !== wallet.address.toLowerCase()) throw new Error("SnowMoon wallet vault lookup failed for this owner");
+      const approve = await nativeContractCall("base-sepolia", signer, {
+        address: USDC_ADDRESS, abi: [{ type: "function", name: "approve", stateMutability: "nonpayable", inputs: [{ name: "spender", type: "address" }, { name: "value", type: "uint256" }], outputs: [{ type: "bool" }] }] as const,
+        functionName: "approve", args: [chain.escrow, amount],
+      });
       if (!(await verifyOnRpc("base-sepolia", approve.txHash)).ok) throw new Error(`USDC approval ${approve.txHash} failed RPC verification`);
-      const create = await circleExecute("base-sepolia", `circle-exec:${ownerKey}:${lockId}:${attempt}:create`, chain.escrow, "createTask(address,address,uint256,uint256,uint256,uint256,string)",
-        [primary, backup, amount.toString(), heartbeat, execution, review, target], undefined, undefined, wallet);
+      const create = await nativeContractCall("base-sepolia", signer, {
+        address: chain.escrow, abi: escrowAbi, functionName: "createTask",
+        args: [primary, backup, amount, BigInt(heartbeat), BigInt(execution), BigInt(review), target],
+      });
       if (!(await verifyOnRpc("base-sepolia", create.txHash)).ok) throw new Error(`task creation ${create.txHash} failed RPC verification`);
       const receipt = await rpcClient("base-sepolia").getTransactionReceipt({ hash: create.txHash });
       const created = parseEventLogs({ abi: escrowAbi, eventName: "TaskCreated", logs: receipt.logs })[0];
@@ -949,10 +965,9 @@ export async function circleLockTask(owner: Address, wallet: CircleWallet, param
       void consider(BigInt(taskId)).catch((e) => log("system", `immediate exec spawn for #${taskId} failed: ${errMsg(e)}`));
       return { ok: true, taskId, txs };
     } catch (e) {
-      // Only a terminal Circle failure (nothing pending on-chain) unlocks a retry with fresh idempotency keys;
-      // anything else (timeouts, RPC errors) keeps the same keys so Circle returns the original transaction.
-      const terminal = /Circle transaction \S+ ended (FAILED|DENIED|CANCELLED)/.test((e instanceof Error ? e.message : String(e)));
-      await kvSet(lockKey, JSON.stringify({ failed: terminal ? attempt : attempt - 1 })).catch(() => {});
+      // Native signing has no idempotency-key layer: exactly-once comes from the persisted lockKey/specKey
+      // records and on-chain verification, so a failure here simply keeps the lock retryable.
+      await kvSet(lockKey, JSON.stringify({ failed: attempt })).catch(() => {});
       throw e;
     }
   } finally { lockingOwners.delete(ownerKey); }
@@ -995,8 +1010,8 @@ app.post("/circle/exec", async (req, res) => {
     if (!await kvSetIfAbsent(nonceKey, new Date().toISOString())) {
       res.status(409).json({ error: "this request has already been used" }); return;
     }
-    const wallet = await getUserCircleWallet(owner);
-    if (!wallet) { res.status(409).json({ error: "set up the owner's Circle Agent Wallet first" }); return; }
+    const wallet = await getUserNativeWallet(owner);
+    if (!wallet) { res.status(409).json({ error: "create the owner's SnowMoon Wallet first" }); return; }
     if (action === "lock") {
       const lockId = typeof body.lockId === "string" && /^[A-Za-z0-9:-]{4,80}$/.test(body.lockId) ? body.lockId : null;
       if (!lockId) { res.status(400).json({ error: "lockId is required" }); return; }
@@ -1009,10 +1024,16 @@ app.post("/circle/exec", async (req, res) => {
     if (!taskId) { res.status(400).json({ error: "taskId is required" }); return; }
     const task = await chain.getTask(taskId).catch(() => null);
     if (!task) { res.status(404).json({ error: "unknown task" }); return; }
-    if (task.client.toLowerCase() !== wallet.address.toLowerCase()) { res.status(403).json({ error: "task is not owned by this Circle wallet" }); return; }
+    if (task.client.toLowerCase() !== wallet.address.toLowerCase()) { res.status(403).json({ error: "task is not owned by this SnowMoon wallet" }); return; }
     if (action === "accept") {
       if (Number(task.status) !== TaskStatus.SUBMITTED) { res.status(409).json({ error: "task is not awaiting review" }); return; }
-      const result = await circleExecute("base-sepolia", `circle-exec:${requestHash}:accept`, chain.escrow, "approveWork(uint256)", [taskId.toString()], undefined, undefined, wallet);
+      const signer = await nativeSigningAccount(owner);
+      if (!signer) throw new Error("SnowMoon wallet vault lookup failed for this owner");
+      const result = await nativeContractCall("base-sepolia", signer, {
+        address: chain.escrow,
+        abi: [{ type: "function", name: "approveWork", stateMutability: "nonpayable", inputs: [{ name: "taskId", type: "uint256" }], outputs: [] }] as const,
+        functionName: "approveWork", args: [taskId],
+      });
       const verified = await verifyOnRpc("base-sepolia", result.txHash);
       if (!verified.ok) throw new Error(`approval ${result.txHash} failed RPC verification`);
       res.json({ action, taskId: taskId.toString(), tx: result.txHash });
@@ -1027,7 +1048,7 @@ app.post("/circle/exec", async (req, res) => {
     await kvSet(`dispute:${taskId}`, disputeJson);
     await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
     await writeFile(disputePath(taskId.toString()), disputeJson, "utf8").catch(() => {});
-    indexer.push("warn", `Audit #${taskId} rejected by the client: signed Circle owner request recorded`);
+    indexer.push("warn", `Audit #${taskId} rejected by the client: signed owner request recorded`);
     res.json({ action, ...dispute, refund: await issueRefund(taskId.toString(), task) });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 240) }); }
 });

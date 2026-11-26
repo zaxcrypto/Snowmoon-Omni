@@ -527,7 +527,7 @@ export function useCircleUserWallet(enabled = true) {
 }
 
 export function circleSetupMessage(owner: Address): string {
-  return `SnowMoon Omni: setup Circle Agent Wallet\nOwner: ${owner.toLowerCase()}\nTimestamp: ${new Date().toISOString()}`;
+  return `SnowMoon Omni: setup SnowMoon Wallet\nOwner: ${owner.toLowerCase()}\nTimestamp: ${new Date().toISOString()}`;
 }
 
 export async function postCircleExec(
