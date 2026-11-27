@@ -48,7 +48,7 @@ export type LoopKind = "failover" | "autoRelease" | "refund" | "escalation";
 const KINDS: LoopKind[] = ["failover", "autoRelease", "refund", "escalation"];
 export type LineLevel = "info" | "ok" | "warn" | "alert" | "reactive";
 export interface TerminalLine { seq: number; ts: number; level: LineLevel; text: string }
-export interface ProofLoop { kind: LoopKind; originTx?: Hex; reactiveTx?: Hex; callbackTx?: Hex }
+export interface ProofLoop { kind: LoopKind; originTx?: Hex; reactiveTx?: Hex; callbackTx?: Hex; originChainId?: number }
 export interface PrimaryExecution { engine: string; model: string; attested: boolean }
 export interface SpecialistFallback { model: string; reason: string }
 export interface EscalationProof {
@@ -70,7 +70,7 @@ interface TaskRecord {
   escalation?: EscalationProof;
   execution?: PrimaryExecution;
   createdTx?: Hex; submittedTx?: Hex; settledTx?: Hex; heartbeats: number; heartbeatTxs?: Hex[]; mcp?: McpTrace[];
-  callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex }>>;
+  callbacks: Partial<Record<LoopKind, Hex>>; dispatched: Partial<Record<LoopKind, { originTx: Hex; reactiveTx: Hex; originChainId?: number }>>;
 }
 
 export interface IndexerConfig {
@@ -147,7 +147,12 @@ export class EscrowIndexer {
       rpcUrls: { default: { http: [cfg.reactiveRpcUrl] } },
     });
     this.lasna = createPublicClient({ chain: lasna, transport: http(cfg.reactiveRpcUrl, { retryCount: 3, timeout: 20_000 }) });
+    this.baseChainId = NETWORK_PROFILE.chainId;
+    this.rnkChainId = NETWORK_PROFILE.reactiveChainId;
   }
+
+  private readonly baseChainId: number;
+  private readonly rnkChainId: number;
 
   private async taskLabel(id: bigint): Promise<string> {
     const key = id.toString();
@@ -216,7 +221,14 @@ export class EscrowIndexer {
     for (const kind of KINDS) {
       const d = r?.dispatched[kind];
       const cb = r?.callbacks[kind];
-      if (d || cb) proof.loops.push({ kind, originTx: d?.originTx, reactiveTx: d?.reactiveTx, callbackTx: cb });
+      if (!d && !cb) continue;
+      let originTx = d?.originTx;
+      let originChainId = d?.originChainId;
+      if (originTx && originChainId === this.rnkChainId && kind === "autoRelease" && r?.submittedTx) {
+        originTx = r.submittedTx;
+        originChainId = this.baseChainId;
+      }
+      proof.loops.push({ kind, originTx, reactiveTx: d?.reactiveTx, callbackTx: cb, originChainId });
     }
     return proof;
   }
@@ -439,7 +451,7 @@ export class EscrowIndexer {
     const kind = KINDS[Number(log.args.kind)];
     if (!kind || log.args.taskId === undefined || log.args.originTxHash === undefined) return;
     const reactiveTx = log.transactionHash as Hex;
-    this.rec(log.args.taskId as bigint).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash as bigint, { size: 32 }), reactiveTx };
+    this.rec(log.args.taskId as bigint).dispatched[kind] = { originTx: numberToHex(log.args.originTxHash as bigint, { size: 32 }), reactiveTx, originChainId: log.args.originChainId !== undefined ? Number(log.args.originChainId) : undefined };
     if (live) {
       const what = { failover: "Missed heartbeat detected", autoRelease: "Review window expired", refund: "Execution deadline passed", escalation: "EscalationRequested observed" }[kind];
       const then = { failover: "failover", autoRelease: "auto-release", refund: "refund", escalation: "escalation approval (FloatPool advance)" }[kind];
