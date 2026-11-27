@@ -38,6 +38,7 @@ export function Rail({
   const menuRef = useRef<HTMLDivElement>(null);
   const [chatMenu, setChatMenu] = useState<{ chat: ChatSummary; x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<ChatSummary | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const pinned = chats.filter((c) => c.pinned);
   const recent = chats.filter((c) => !c.pinned);
@@ -65,7 +66,13 @@ export function Rail({
     setChatMenu({ chat: c, x: r.right - 150, y: Math.min(r.bottom + 4, window.innerHeight - 100) });
   };
   const removeChat = (c: ChatSummary) => {
-    deleteChat(profile.id, c.id);
+    try {
+      deleteChat(profile.id, c.id);
+    } catch {
+      setDeleteError("Could not delete this chat. Browser storage is unavailable.");
+      return;
+    }
+    setDeleteError(null);
     setConfirm(null);
     onChatDeleted(c.id);
   };
@@ -183,6 +190,7 @@ export function Rail({
               This deletes <b className="text-ink">{confirm.title}</b> and all its messages, task cards and cached activity from this device. It can&apos;t be undone.
               Tasks already locked on-chain keep running and stay in the Tasks &amp; Escrow Ledger.
             </p>
+            {deleteError && <p className="mt-2 text-xs text-neg">{deleteError}</p>}
             <div className="chat-confirm-row">
               <button type="button" className="btn btn-sm" autoFocus onClick={() => setConfirm(null)}>Cancel</button>
               <button type="button" className="btn btn-sm btn-danger" onClick={() => removeChat(confirm)}>Delete</button>

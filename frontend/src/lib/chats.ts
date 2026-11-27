@@ -26,12 +26,14 @@ function readAll<T>(network: string): StoredChat<T>[] {
 function writeAll<T>(network: string, chats: StoredChat<T>[]) {
   const sorted = chats.sort((a, b) => b.updatedAt - a.updatedAt);
   let list = [...sorted.filter((c) => c.pinned), ...sorted.filter((c) => !c.pinned).slice(0, MAX_CHATS)];
-  // Drop the oldest chats until the list fits in localStorage.
-  while (list.length) {
+  // Drop the oldest chats until the list fits in localStorage. Must still write when empty:
+  // deleting the final chat must persist an empty list, not leave the old value behind.
+  for (;;) {
     try {
       window.localStorage.setItem(key(network), JSON.stringify(list, replacer));
       break;
     } catch {
+      if (!list.length) break;
       list = list.slice(0, -1);
     }
   }
@@ -40,12 +42,36 @@ function writeAll<T>(network: string, chats: StoredChat<T>[]) {
 
 export const newChatId = () => `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+const tombstoneKey = (network: string) => `snowmoon:chats:deleted:${network}`;
+
+function readTombstones(network: string): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(tombstoneKey(network));
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function addTombstone(network: string, id: string) {
+  try {
+    const list = [id, ...readTombstones(network).filter((t) => t !== id)].slice(0, 100);
+    window.localStorage.setItem(tombstoneKey(network), JSON.stringify(list));
+  } catch { /* storage unavailable */ }
+}
+
+export function isChatDeleted(network: string, id: string): boolean {
+  return readTombstones(network).includes(id);
+}
+
 export function loadChat<T>(network: string, id: string): T[] {
   return readAll<T>(network).find((c) => c.id === id)?.thread ?? [];
 }
 
 export function saveChat<T>(network: string, id: string, title: string, thread: T[]) {
   if (!thread.length) return;
+  if (isChatDeleted(network, id)) return;
   const all = readAll<T>(network);
   const pinned = all.find((c) => c.id === id)?.pinned;
   const rest = all.filter((c) => c.id !== id);
@@ -58,6 +84,7 @@ export function pinChat(network: string, id: string, pinned: boolean) {
 
 /** Removes the chat and everything cached for it on this device: messages, task activity logs and pointers. */
 export function deleteChat(network: string, id: string) {
+  addTombstone(network, id);
   const all = readAll<{ role?: string; taskId?: unknown }>(network);
   const chat = all.find((c) => c.id === id);
   const taskIds = (chat?.thread ?? []).filter((m) => m.role === "task" && m.taskId != null).map((m) => String(m.taskId));
