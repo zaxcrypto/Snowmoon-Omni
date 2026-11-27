@@ -146,6 +146,62 @@ function chainLabel(key?: string): string {
   return key ? key[0]!.toUpperCase() + key.slice(1) : "—";
 }
 
+/** Short chain label for tight spaces (Route column): Base / Unichain / Lasna. */
+function chainShort(key?: string): string {
+  const k = (key ?? "").toLowerCase();
+  if (k.includes("unichain")) return "Unichain";
+  if (k.includes("lasna") || k.includes("reactive")) return "Lasna";
+  if (k.includes("base")) return "Base";
+  return key ?? "—";
+}
+
+/** One-click copy icon button with brief Copied feedback. */
+function CopyBtn({ value, className }: { value: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label="Copy"
+      title={copied ? "Copied" : "Copy"}
+      className={`copybtn ${copied ? "is-copied" : ""} ${className ?? ""}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        navigator.clipboard.writeText(value).catch(() => undefined);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1400);
+      }}
+    >
+      {copied
+        ? <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.7l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        : <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M8 4V2.7A1.2 1.2 0 0 0 6.8 1.5H2.7A1.2 1.2 0 0 0 1.5 2.7v4.1A1.2 1.2 0 0 0 2.7 8H4" fill="none" stroke="currentColor" strokeWidth="1.3" /></svg>}
+    </button>
+  );
+}
+
+/** Plain neat clickable hash link — no chip border or tinted background, just an honest link. */
+function HashLink({ hash, base }: { hash?: string; base: string }) {
+  if (!hash) return <span className="mono text-muted-2">—</span>;
+  return (
+    <a className="hashlink mono" href={`${base}/tx/${hash}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+      {hash.slice(0, 6)}…{hash.slice(-4)}
+      <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true" className="hashlink-arrow"><path d="M2 8 8 2M3.5 1.5h5v5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </a>
+  );
+}
+
+/** Clickable explorer address link paired with a copy button. */
+function AddrLink({ addr, base }: { addr: string; base: string }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <a className="hashlink mono" href={`${base}/address/${addr}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+        {shortAddr(addr)}
+        <svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true" className="hashlink-arrow"><path d="M2 8 8 2M3.5 1.5h5v5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </a>
+      <CopyBtn value={addr} />
+    </span>
+  );
+}
+
 /** Color-coded text pill for a chain — crisp typography instead of improvised brand shapes. */
 function ChainPill({ chain }: { chain: string }) {
   const k = chain.toLowerCase();
@@ -341,7 +397,7 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
                 <span className="text-muted-2">{i + 1}.</span> {st.label} <ChainPill chain={st.chain} />
               </div>
               <div className="mt-0.5 text-xs">
-                {st.hash ? <TxLink hash={st.hash} base={st.base} /> : <span className="mono text-muted-2">—</span>}
+                <HashLink hash={st.hash} base={st.base} />
               </div>
             </div>
           ))}
@@ -406,17 +462,17 @@ function HopProofCard({ proof }: { proof?: Proof }) {
             { label: "Hop 3 · Callback", chain: "base", hash: l.callbackTx, base: profile.basescanUrl },
           ];
           return (
-            <div key={i} className="hoprow">
+            <div key={i} className="hopsub">
               <div className="hoprow-title">{HOP_KIND_LABEL[l.kind] ?? l.kind}</div>
               <div className="hoprow-hops">
                 {hops.map((h, j) => (
-                  <div key={h.label} className="flex items-center gap-2">
-                    {j > 0 && <svg width="14" height="10" viewBox="0 0 14 10" className="flex-none text-muted-2" aria-hidden="true"><path d="M1 5h11m0 0L9 2m3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-                    <div className="min-w-0">
+                  <Fragment key={h.label}>
+                    {j > 0 && <span className="hop-arrow" aria-hidden="true">→</span>}
+                    <div className="hopcard">
                       <div className="flex items-center gap-1.5 text-[11px] text-muted-2">{h.label} <ChainPill chain={h.chain} /></div>
-                      <div className="text-xs">{h.hash ? <TxLink hash={h.hash} base={h.base} /> : <span className="mono text-muted-2">—</span>}</div>
+                      <div className="mt-0.5 text-xs"><HashLink hash={h.hash} base={h.base} /></div>
                     </div>
-                  </div>
+                  </Fragment>
                 ))}
               </div>
             </div>
@@ -461,7 +517,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
     ...(cctp
       ? [
           { k: "Recipient", v: shortAddr(cctp.recipient) },
-          { k: "Route", v: cctp.mode === "CROSS_CHAIN_BRIDGE" ? `${chainLabel(cctp.src)} → ${chainLabel(cctp.dst)}` : chainLabel(cctp.dst) },
+          { k: "Route", v: cctp.mode === "CROSS_CHAIN_BRIDGE" ? `${chainShort(cctp.src)} → ${chainShort(cctp.dst)}` : chainShort(cctp.dst) },
         ]
       : [{ k: "Capability", v: `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` }]),
     { k: "Verification", v: verification },
@@ -498,7 +554,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
       <div className="xcard">
         <div className="flex items-center gap-3">
           <div className="xcard-title !mb-0">Execution Details</div>
-          <button type="button" className="cursor-pointer select-none text-[11.5px] font-medium text-muted hover:text-ink" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? "Hide prompt" : "Show prompt"}</button>
+          <button type="button" className="promptpill" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? "Hide prompt" : "Show prompt"}</button>
         </div>
         {showPrompt && <pre className="mono mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[11.5px] text-ink-2 dark:bg-white/[0.04]">{prompt.slice(0, 2400)}</pre>}
         <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -508,10 +564,17 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
               {m.k === "Worker" ? (
                 <div className="flex items-center gap-1.5 text-xs text-ink-2">
                   <span className={`wrole ${failedOver ? "wrole-backup" : "wrole-primary"}`}>{failedOver ? "Backup" : "Primary"}</span>
-                  <span className="mono">{shortAddr(worker)}</span>
+                  <AddrLink addr={worker} base={profile.basescanUrl} />
+                </div>
+              ) : m.k === "Recipient" && cctp ? (
+                <div className="text-xs text-ink-2"><AddrLink addr={cctp.recipient} base={profile.basescanUrl} /></div>
+              ) : m.k === "Delivery hash" && m.v !== "—" ? (
+                <div className="flex items-center gap-1 text-xs text-ink-2">
+                  <span className="mono text-[11.5px]" title={preview.data?.sha256 ?? expected ?? ""}>{m.v}</span>
+                  <CopyBtn value={preview.data?.sha256 ?? expected ?? m.v} />
                 </div>
               ) : (
-                <div className="mono text-[11.5px] leading-snug text-ink-2 [overflow-wrap:anywhere]" title={m.v}>{m.v}</div>
+                <div className={`mono text-[11.5px] leading-snug text-ink-2 ${m.k === "Route" ? "whitespace-nowrap" : "[overflow-wrap:anywhere]"}`} title={m.v}>{m.v}</div>
               )}
             </div>
           ))}
@@ -596,7 +659,7 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
         <td>
           <div className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
             <span className="max-w-[380px] truncate font-medium text-ink" title={title}>{rowTitle}</span>
-            <span className="mono text-[11px] text-muted-2">{proof?.createdTx ? shortHash(proof.createdTx) : `#${task.id}`}</span>
+            <span className="mono text-[11px] text-muted-2">#{task.id}</span>
           </div>
         </td>
         <td className="mono whitespace-nowrap text-muted">{shortAddr(worker)}</td>

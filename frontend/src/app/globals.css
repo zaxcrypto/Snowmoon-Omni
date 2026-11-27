@@ -1024,3 +1024,18 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 .hoprow-hops { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1 1 auto; min-width: 0; }
 table.ledger .mono a, .xcard .mono a, a.mono { text-decoration: none; }
 .xcard a:hover { text-decoration: underline; }
+
+/* ── Ledger polish v3: honest links, copy buttons, hop cards ── */
+.hashlink { color: #2563eb; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.hashlink:hover { text-decoration: underline; color: #1d4ed8; }
+.hashlink-arrow { display: inline-block; margin-left: 2px; vertical-align: 1px; opacity: 0.75; }
+.copybtn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 5px; border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; padding: 0; flex: none; }
+.copybtn:hover { color: var(--ink, #111); border-color: var(--muted); }
+.copybtn.is-copied { color: #065f46; border-color: #065f46; }
+.promptpill { cursor: pointer; user-select: none; font-size: 10.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2.5px 10px; background: transparent; }
+.promptpill:hover { color: var(--ink, #111); border-color: var(--muted); }
+.hopsub { background: rgba(100, 116, 139, 0.07); border-radius: 14px; padding: 12px 14px; display: flex; align-items: center; gap: 18px; }
+.hoprow-hops { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; justify-content: space-between; }
+.hopcard { background: var(--flow-bg, #fff); border: 1px solid var(--border); border-radius: 10px; padding: 7px 11px; flex: 1 1 0; min-width: 0; }
+.hop-arrow { flex: none; color: var(--muted); font-size: 13px; }
+.hoprow-title { flex: 0 0 150px; font-size: 12px; font-weight: 600; color: var(--ink, inherit); }
