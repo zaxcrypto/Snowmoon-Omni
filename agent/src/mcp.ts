@@ -241,21 +241,40 @@ const CANCEL_LINE = "[MCP Client Stopped] Connection aborted by user — Primary
 export function mountMcp(deps: McpDeps) {
   return async (req: express.Request, res: express.Response) => {
     if (!deps.enabled) { res.status(404).json({ error: "MCP server is testnet-only" }); return; }
-    if (req.method !== "POST") { res.status(405).json({ error: "Streamable HTTP: POST JSON-RPC messages to /mcp" }); return; }
     // Bearer header is canonical. Query-param fallback exists for MCP clients that cannot send
     // custom auth headers (e.g. Gemini connectors, which offer OAuth-only settings). Keys are
     // user-scoped, rate-limited, and capped per-transaction exactly as with the header.
     const queryKey = typeof req.query.key === "string" && /^sm_mcp_[0-9a-f]{48}$/.test(req.query.key) ? `Bearer ${req.query.key}` : "";
     const match = TOKEN_RE.exec(String(req.headers.authorization ?? "") || queryKey);
+    console.log(`[mcp] ${req.method} auth=${req.headers.authorization ? "header" : queryKey ? "query" : "none"} accept=${String(req.headers.accept ?? "").slice(0, 60)} ua=${String(req.headers["user-agent"] ?? "").slice(0, 40)}`);
+    const unauth = (message: string) => {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="snowmoon-mcp"');
+      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message }, id: null });
+    };
     if (!match) {
-      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Missing or malformed Bearer token. Generate an sm_mcp_ key in the SnowMoon Omni app (Connect AI)." }, id: null });
+      unauth("Missing or malformed Bearer token. Generate an sm_mcp_ key in the SnowMoon Omni app (Connect AI).");
       return;
     }
     const key = await lookupKey(match[1]!);
     if (!key) {
-      res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Invalid or revoked MCP key." }, id: null });
+      unauth("Invalid or revoked MCP key.");
       return;
     }
+    if (req.method === "GET") {
+      // Streamable HTTP server-to-client stream: stateless mode carries no server-initiated
+      // messages, so this is a spec-compliant keepalive stream for clients that probe with GET.
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      res.write(": snowmoon-mcp stream open\n\n");
+      const beat = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* closed */ } }, 25_000);
+      req.on("close", () => clearInterval(beat));
+      return;
+    }
+    if (req.method === "DELETE") { res.status(200).json({ ok: true }); return; }
+    if (req.method !== "POST") { res.status(405).json({ error: "Streamable HTTP: POST JSON-RPC messages to /mcp" }); return; }
     if (!(await rateLimit(match[1]!))) {
       res.status(429).json({ jsonrpc: "2.0", error: { code: -32029, message: "Rate limit exceeded (120 req/min)." }, id: null });
       return;
