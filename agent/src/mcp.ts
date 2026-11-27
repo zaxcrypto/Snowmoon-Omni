@@ -242,7 +242,11 @@ export function mountMcp(deps: McpDeps) {
   return async (req: express.Request, res: express.Response) => {
     if (!deps.enabled) { res.status(404).json({ error: "MCP server is testnet-only" }); return; }
     if (req.method !== "POST") { res.status(405).json({ error: "Streamable HTTP: POST JSON-RPC messages to /mcp" }); return; }
-    const match = TOKEN_RE.exec(String(req.headers.authorization ?? ""));
+    // Bearer header is canonical. Query-param fallback exists for MCP clients that cannot send
+    // custom auth headers (e.g. Gemini connectors, which offer OAuth-only settings). Keys are
+    // user-scoped, rate-limited, and capped per-transaction exactly as with the header.
+    const queryKey = typeof req.query.key === "string" && /^sm_mcp_[0-9a-f]{48}$/.test(req.query.key) ? `Bearer ${req.query.key}` : "";
+    const match = TOKEN_RE.exec(String(req.headers.authorization ?? "") || queryKey);
     if (!match) {
       res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Missing or malformed Bearer token. Generate an sm_mcp_ key in the SnowMoon Omni app (Connect AI)." }, id: null });
       return;
