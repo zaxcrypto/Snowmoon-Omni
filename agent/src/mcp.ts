@@ -7,7 +7,7 @@
  * `execute_financial_task` spends funds. A mid-task client disconnect behaves like the web
  * app's Stop button: Primary heartbeats halt and the Reactive watchdog fails over to Backup.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type express from "express";
 import { formatUnits, getAddress, isAddress, parseUnits, zeroAddress, type Address } from "viem";
 import { z } from "zod";
@@ -238,6 +238,24 @@ const CANCEL_LINE = "[MCP Client Stopped] Connection aborted by user — Primary
 
 /* ------------------------------ server build ------------------------------- */
 
+/* Stateful MCP sessions — strict clients (Gemini connectors) require a real
+   mcp-session-id and route subsequent requests through it. In-memory by design:
+   a redeploy simply makes clients re-initialize; keys and confirmations live in the DB. */
+type McpSession = { transport: StreamableHTTPServerTransport; server: McpServer; owner: string; lastSeen: number; resRef: { current: express.Response | null; gone: boolean } };
+const mcpSessions = new Map<string, McpSession>();
+const MCP_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, sess] of mcpSessions) {
+    if (now - sess.lastSeen > MCP_SESSION_TTL_MS) {
+      mcpSessions.delete(id);
+      sess.transport.close().catch(() => {});
+      sess.server.close().catch(() => {});
+    }
+  }
+}, 10 * 60 * 1000).unref();
+
+
 export function mountMcp(deps: McpDeps) {
   return async (req: express.Request, res: express.Response) => {
     if (!deps.enabled) { res.status(404).json({ error: "MCP server is testnet-only" }); return; }
@@ -260,9 +278,31 @@ export function mountMcp(deps: McpDeps) {
       unauth("Invalid or revoked MCP key.");
       return;
     }
+    if (req.method === "HEAD") { res.status(200).end(); return; }
+
+    // Stateful session routing: requests carrying a known mcp-session-id go to that session's
+    // transport (GET stream, POST messages, DELETE termination all handled by the SDK transport).
+    const sidHeader = String(req.headers["mcp-session-id"] ?? "");
+    if (sidHeader) {
+      const sess = mcpSessions.get(sidHeader);
+      if (!sess) {
+        res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Unknown or expired session. Re-initialize." }, id: null });
+        return;
+      }
+      sess.lastSeen = Date.now();
+      sess.resRef.current = res;
+      sess.resRef.gone = false;
+      res.on("close", () => { if (sess.resRef.current === res) sess.resRef.gone = true; });
+      try {
+        await sess.transport.handleRequest(req, res, req.body);
+      } catch (e) {
+        if (!res.headersSent) res.status(400).json({ jsonrpc: "2.0", error: { code: -32600, message: errMsg(e) }, id: null });
+      }
+      return;
+    }
+
     if (req.method === "GET") {
-      // Streamable HTTP server-to-client stream: stateless mode carries no server-initiated
-      // messages, so this is a spec-compliant keepalive stream for clients that probe with GET.
+      // Probe / browser-style GET without a session: spec-compliant keepalive stream.
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -439,7 +479,7 @@ export function mountMcp(deps: McpDeps) {
         if (!wallet) return fail("No SnowMoon Native Wallet found for this key's owner. Create one in the app first.");
         const spec = parseCctpSpec(rec!.spec!);
         if (!spec) return fail("Confirmation plan is corrupt.");
-        return await runLocked(extra, rec!, wallet, req, () => mcpClientGone);
+        return await runLocked(extra, rec!, wallet, req, () => resRef.gone);
       } catch (e) { return fail(`Execution failed: ${errMsg(e).slice(0, 300)}`); }
     });
 
@@ -466,7 +506,7 @@ export function mountMcp(deps: McpDeps) {
         }
         const spent = await dailySpend(owner);
         if (spent + parseUnits(budget, 6) > parseUnits(key.dailyUsdc, 6)) return fail(`Daily cap of ${key.dailyUsdc} USDC would be exceeded.`);
-        return await runLocked(extra, { kind: "audit", target, budget, label: `Audit ${target.slice(0, 80)}`, owner: owner.toLowerCase(), exp: Date.now() }, wallet, req, () => mcpClientGone);
+        return await runLocked(extra, { kind: "audit", target, budget, label: `Audit ${target.slice(0, 80)}`, owner: owner.toLowerCase(), exp: Date.now() }, wallet, req, () => resRef.gone);
       } catch (e) { return fail(`Audit failed: ${errMsg(e).slice(0, 300)}`); }
     });
 
@@ -532,11 +572,19 @@ export function mountMcp(deps: McpDeps) {
       } catch (e) { return fail(`Health check failed: ${errMsg(e).slice(0, 200)}`); }
     });
 
-    let mcpClientGone = false;
-    // res "close" fires on premature client disconnect; a normal finish only happens after the tool returns.
-    res.on("close", () => { mcpClientGone = true; });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    res.on("close", () => { transport.close(); server.close(); });
+    // resRef tracks whichever response is currently active in this session; "close" before the tool
+    // returns means the client disconnected mid-flight (a normal finish after return is harmless).
+    const resRef: { current: express.Response | null; gone: boolean } = { current: res, gone: false };
+    res.on("close", () => { if (resRef.current === res) resRef.gone = true; });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+      onsessioninitialized: (id) => {
+        mcpSessions.set(id, { transport, server, owner, lastSeen: Date.now(), resRef });
+      },
+    });
+    transport.onclose = () => {
+      for (const [id, sess] of mcpSessions) if (sess.transport === transport) mcpSessions.delete(id);
+    };
     try {
       await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
