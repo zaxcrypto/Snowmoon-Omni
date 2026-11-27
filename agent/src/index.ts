@@ -100,6 +100,7 @@ type OnchainStatusSnapshot = {
   strikes: Record<Role, number | null>;
   circuitBreakerTripped: boolean | null;
   advancesPaused: boolean | null;
+  escrowAdmin: Address | null;
 };
 const poolAddress = /^0x[0-9a-fA-F]{40}$/.test(process.env.FLOAT_POOL_ADDRESS ?? "")
   ? process.env.FLOAT_POOL_ADDRESS as Address
@@ -109,6 +110,7 @@ let onchainStatusSnapshot: OnchainStatusSnapshot = {
   strikes: { primary: null, backup: null },
   circuitBreakerTripped: null,
   advancesPaused: null,
+  escrowAdmin: null,
 };
 let statusSnapshotRefreshInFlight = false;
 const fmt = (v: bigint | string | null) => (v == null ? "?" : formatUnits(BigInt(v), 6));
@@ -126,7 +128,7 @@ async function refreshOnchainStatusSnapshot(): Promise<void> {
   if (statusSnapshotRefreshInFlight) return;
   statusSnapshotRefreshInFlight = true;
   try {
-    const [primaryQuarantined, backupQuarantined, circuitBreakerTripped, advancesPaused, primaryStrikes, backupStrikes] =
+    const [primaryQuarantined, backupQuarantined, circuitBreakerTripped, advancesPaused, primaryStrikes, backupStrikes, escrowAdmin] =
       await Promise.all([
         readStatusValue(() => chain.publicClient.readContract({
           address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [chain.addresses.primary],
@@ -146,12 +148,16 @@ async function refreshOnchainStatusSnapshot(): Promise<void> {
           : Promise.resolve(null),
         readStatusValue(() => indexer.readReactiveAgentStrikes(chain.addresses.primary)),
         readStatusValue(() => indexer.readReactiveAgentStrikes(chain.addresses.backup)),
+        readStatusValue(() => chain.publicClient.readContract({
+          address: chain.escrow, abi: escrowAbi, functionName: "admin",
+        })),
       ]);
     onchainStatusSnapshot = {
       quarantined: { primary: primaryQuarantined, backup: backupQuarantined },
       strikes: { primary: primaryStrikes, backup: backupStrikes },
       circuitBreakerTripped,
       advancesPaused,
+      escrowAdmin: escrowAdmin ?? onchainStatusSnapshot.escrowAdmin,
     };
   } finally {
     statusSnapshotRefreshInFlight = false;
@@ -579,6 +585,7 @@ function statusBody() {
       }];
     })),
     escrow: chain.escrow,
+    escrowAdmin: onchainStatusSnapshot.escrowAdmin,
     chainId: chain.chain.id,
     network: chain.network,
     networkId: chain.networkId,

@@ -148,6 +148,7 @@ export interface AgentStatus {
     primary: { address: Address; strikes: number; quarantined: boolean };
     backup: { address: Address; strikes: number; quarantined: boolean };
   };
+  escrowAdmin?: Address | null;
   circuitBreaker?: { tripped: boolean; paused: boolean };
   ai?: { engine: string; models: Record<string, string>; specialistModel?: string; geminiModel?: string };
   forceSpecialist?: boolean;

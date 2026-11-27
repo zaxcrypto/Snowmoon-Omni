@@ -1,8 +1,37 @@
 "use client";
 
+import { useAccount } from "wagmi";
+import { escrowAbi } from "@/lib/abi";
 import { shortAddr } from "@/lib/format";
-import { useAgentControl, useAgentStatus } from "@/lib/hooks";
+import { useAgentControl, useAgentStatus, useTx, type AgentStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
+
+function ReviveOnchainButton({ data }: { data: AgentStatus }) {
+  const { profile } = useNetwork();
+  const { isConnected } = useAccount();
+  const tick = useTx();
+  const control = useAgentControl();
+  return (
+    <>
+      <button
+        className="btn btn-pos w-full"
+        disabled={!isConnected || !profile.escrowAddress || !!tick.pending}
+        onClick={async () => {
+          const agent = data.agentDetails!.primary.address;
+          const hash = await tick.send("revive", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "reviveAgent", args: [agent] });
+          if (hash) control.call("revive-primary");
+        }}
+      >
+        {tick.pending ? "Reviving on-chain…" : "Revive Primary On-Chain (admin signature)"}
+      </button>
+      <p className="mt-2.5 text-xs text-muted-2">
+        Primary is quarantined on-chain after missed heartbeats. One wallet signature from the escrow admin
+        {data.escrowAdmin ? ` (${shortAddr(data.escrowAdmin)})` : ""} revives it; new tasks cannot lock until then.
+      </p>
+      {tick.error && <p className="mt-1.5 text-xs text-neg">{tick.error}</p>}
+    </>
+  );
+}
 
 function AgentRow({ name, alive, address, working }: { name: string; alive: boolean | null; address?: string; working: string[] }) {
   return (
@@ -47,7 +76,9 @@ export function AgentControl() {
         <AgentRow name="Backup agent" alive={reachable ? data.backupAlive : null} address={data?.agents?.backup ?? profile.backupAgent} working={working("backup")} />
       </div>
       <div className="mt-4">
-        {reachable && !data.primaryAlive ? (
+        {data?.agentDetails?.primary?.quarantined ? (
+          <ReviveOnchainButton data={data} />
+        ) : reachable && !data.primaryAlive ? (
           <button className="btn btn-pos w-full" disabled={control.pending} onClick={() => control.call("revive-primary")}>
             {control.pending ? "Reviving…" : "Revive Primary AI"}
           </button>

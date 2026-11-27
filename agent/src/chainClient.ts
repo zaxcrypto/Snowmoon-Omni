@@ -17,6 +17,8 @@ export const escrowAbi = parseAbi([
   "function getTask(uint256 taskId) view returns (Task)",
   "function getActiveAgent(uint256 taskId) view returns (address)",
   "function quarantined(address agent) view returns (bool)",
+  "function admin() view returns (address)",
+  "function reviveAgent(address agent)",
   "function sendHeartbeat(uint256 taskId)",
   "function submitWork(uint256 taskId, string auditReportURI)",
   "function requestEscalation(uint256 taskId, string reason)",

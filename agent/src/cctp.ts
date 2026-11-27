@@ -11,6 +11,7 @@ import { NATIVE_CHAINS, SNOWMOON_REACTIVE_LASNA, nativeConfirm, nativeContractCa
 import { getUserNativeWallet, nativeSigningAccountForAddress, ownerForNativeWallet, walletCryptoConfigured } from "./nativewallet.js";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { kvGet, kvSet } from "./db.js";
+import { escrowAbi } from "./chainClient.js";
 import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
 
 export const CCTP_SPEC_TAG = "[snowmoon:cctp]";
@@ -475,6 +476,31 @@ export async function feeQuote(src: CctpChainId, dst: CctpChainId, amountRaw: bi
 
 const KNOWN_CONTRACTS = (id: CctpChainId) => new Set([CCTP_CHAINS[id].usdc.toLowerCase(), TOKEN_MESSENGER_V2.toLowerCase(), MESSAGE_TRANSMITTER_V2.toLowerCase()]);
 
+/** Live on-chain quarantine/strike status for both worker agents — shared by preflight and MCP health. */
+export async function workerAgentStatus(): Promise<{ primary: { address: Address; quarantined: boolean }; backup: { address: Address; quarantined: boolean }; error?: string }> {
+  try {
+    const { privateKeyToAccount } = await import("viem/accounts");
+    const escrow = process.env.ESCROW_ADDRESS as Address;
+    if (!escrow || !process.env.PRIMARY_AGENT_PRIVATE_KEY || !process.env.BACKUP_AGENT_PRIVATE_KEY) {
+      return { primary: { address: "0x0" as Address, quarantined: false }, backup: { address: "0x0" as Address, quarantined: false }, error: "agent env not configured" };
+    }
+    const norm = (k: string) => (k.startsWith("0x") ? k : `0x${k}`) as `0x${string}`;
+    const primary = privateKeyToAccount(norm(process.env.PRIMARY_AGENT_PRIVATE_KEY)).address;
+    const backup = privateKeyToAccount(norm(process.env.BACKUP_AGENT_PRIVATE_KEY)).address;
+    // base sepolia is a CCTP chain — use its public client
+    const { createPublicClient, http } = await import("viem");
+    const { baseSepolia } = await import("viem/chains");
+    const client = createPublicClient({ chain: baseSepolia, transport: http("https://sepolia.base.org") });
+    const [pq, bq] = await Promise.all([
+      client.readContract({ address: escrow, abi: escrowAbi, functionName: "quarantined", args: [primary] }),
+      client.readContract({ address: escrow, abi: escrowAbi, functionName: "quarantined", args: [backup] }),
+    ]);
+    return { primary: { address: primary, quarantined: pq }, backup: { address: backup, quarantined: bq } };
+  } catch (e) {
+    return { primary: { address: "0x0" as Address, quarantined: false }, backup: { address: "0x0" as Address, quarantined: false }, error: String(e instanceof Error ? e.message : e).slice(0, 120) };
+  }
+}
+
 export async function runPreflight(input: CctpFields, ambiguous: string[] = [], identity: { owner?: Address; client?: Address } = {}, opts: { escrowLocked?: boolean } = {}): Promise<Preflight> {
   const checks: PreflightCheck[] = [];
   const add = (id: string, label: string, status: CheckStatus, detail: string) => checks.push({ id, label, status, detail });
@@ -514,6 +540,16 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   ].filter(Boolean);
   add("fields", "Transfer fields and supported route", fieldProblems.length ? "fail" : "pass",
     fieldProblems.length ? fieldProblems.join(" ") : mode === "DIRECT_TRANSFER" ? "Direct transfer fields are complete." : "Bridge fields name two supported chains.");
+
+  const agents = await workerAgentStatus();
+  const quarantinedRoles = [agents.primary.quarantined ? "Primary" : "", agents.backup.quarantined ? "Backup" : ""].filter(Boolean);
+  add("agents", "Worker agents active (not quarantined)",
+    agents.error ? "warn" : quarantinedRoles.length ? "fail" : "pass",
+    agents.error
+      ? `Could not read on-chain agent status (${agents.error}); execution will re-verify before locking.`
+      : quarantinedRoles.length
+        ? `${quarantinedRoles.join(" and ")} agent is quarantined on-chain after missed heartbeats. The escrow admin can revive it from the SnowMoon web app (Workforce -> Revive, one wallet signature). New tasks cannot lock until revived — nothing will be sent.`
+        : "Primary and Backup agents are active on-chain.");
 
   const srcChain = src && src !== "unsupported" ? src : null;
   const dstChain = dst && dst !== "unsupported" ? dst : null;

@@ -578,7 +578,14 @@ export function mountMcp(deps: McpDeps) {
       try {
         const h = await rcHealth(deps.rcNet);
         const md = describeHealth(h);
-        return text(`### Reactive Watchdog (${deps.rcNet === "lasna" ? "Lasna 5318007" : "Reactive 1597"})\n\n${md}`);
+        const { workerAgentStatus } = await import("./cctp.js");
+        const agents = await workerAgentStatus();
+        const agentLines = agents.error
+          ? `\n\n### Worker Agents\n\nOn-chain status unreadable right now (${agents.error}).`
+          : `\n\n### Worker Agents\n\n` +
+            `- **Primary** \`${agents.primary.address}\` — ${agents.primary.quarantined ? "**QUARANTINED** on-chain after missed heartbeats. New tasks cannot lock. Revive from the SnowMoon web app (Workforce -> Revive) with the escrow admin wallet." : "active (not quarantined)"}\n` +
+            `- **Backup** \`${agents.backup.address}\` — ${agents.backup.quarantined ? "**QUARANTINED** on-chain." : "active (not quarantined)"}`;
+        return text(`### Reactive Watchdog (${deps.rcNet === "lasna" ? "Lasna 5318007" : "Reactive 1597"})\n\n${md}${agentLines}`);
       } catch (e) { return fail(`Health check failed: ${errMsg(e).slice(0, 200)}`); }
     });
 

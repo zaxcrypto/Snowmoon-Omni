@@ -102,7 +102,20 @@ function WorkforceOps({ task }: { task?: Task }) {
         </span>
       </Kv>
       <div className="ops-actions">
-        {reachable && !data.primaryAlive ? (
+        {data?.agentDetails?.primary?.quarantined ? (
+          <button
+            className="ops-btn"
+            disabled={!isConnected || !profile.escrowAddress || !!tick.pending}
+            title="Sends reviveAgent(primary) from your connected wallet — only the escrow admin wallet succeeds"
+            onClick={async () => {
+              const agent = data.agentDetails!.primary.address;
+              const hash = await tick.send("revive", { address: profile.escrowAddress!, abi: escrowAbi, functionName: "reviveAgent", args: [agent] });
+              if (hash) control.call("revive-primary");
+            }}
+          >
+            {tick.pending ? "Reviving on-chain…" : "Revive On-Chain (admin)"}
+          </button>
+        ) : reachable && !data.primaryAlive ? (
           <button className="ops-btn" disabled={control.pending} onClick={() => control.call("revive-primary")}>
             {control.pending ? "Reviving…" : "Revive Primary AI"}
           </button>
