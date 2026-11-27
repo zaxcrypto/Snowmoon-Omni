@@ -321,7 +321,17 @@ export function mountMcp(deps: McpDeps) {
     }
     const owner = getAddress(key.owner);
 
-    const server = new McpServer({ name: "snowmoon-omni", version: "1.0.0" });
+    const iconBase = `https://${String(req.headers.host ?? "")}`;
+    const server = new McpServer({
+      name: "snowmoon-omni",
+      version: "1.0.0",
+      title: "SnowMoon Omni",
+      websiteUrl: "https://snowmoon-omni-fazer2.vercel.app",
+      icons: [
+        { src: `${iconBase}/icon.png`, mimeType: "image/png", sizes: ["256x256"] },
+        { src: `${iconBase}/favicon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
+      ],
+    } as never);
 
     type Extra = { sendNotification: (n: ServerNotification) => Promise<void>; _meta?: { progressToken?: unknown }; signal: AbortSignal };
     const sendProgress = async (extra: Extra, step: number, total: number, message: string) => {

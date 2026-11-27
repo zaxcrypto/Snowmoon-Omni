@@ -626,6 +626,12 @@ function preflightAllowed(ip: string): boolean {
   return true;
 }
 
+app.get(["/favicon.ico", "/favicon.png", "/icon.png", "/apple-touch-icon.png", "/logo.png"], (_req, res) => {
+  res.sendFile("icon.png", { root: new URL("../public", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1") });
+});
+app.get("/favicon.svg", (_req, res) => {
+  res.type("image/svg+xml").sendFile("favicon.svg", { root: new URL("../public", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1") });
+});
 app.get("/", (_req, res) => { res.json({ service: "snowmoon-omni-agent", ...statusBody() }); });
 app.get("/status", (_req, res) => { res.json(statusBody()); });
 app.get("/.well-known/agent-registration.json", (_req, res) => {
