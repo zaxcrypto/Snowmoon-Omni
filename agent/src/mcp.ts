@@ -28,7 +28,7 @@ const TOKEN_RE = /^Bearer (sm_mcp_[0-9a-f]{48})$/;
 const CONFIRM_TTL_MS = 120_000;
 const RATE_LIMIT_PER_MIN = 120;
 const MCP_WATCHDOG_USDC = "0.01";
-const MCP_TIMERS = { heartbeat: 60, execution: 1800, review: 120 };
+const MCP_TIMERS = { heartbeat: 60, execution: 1800, review: 45 };
 
 export interface McpJob { taskId: bigint; role: string; phase: string }
 
@@ -43,6 +43,7 @@ export interface McpDeps {
   jobs: Map<string, McpJob>;
   killPrimary: () => void;
   stoppedByUser: Set<string>;
+  proofFor?: (id: bigint) => { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] };
   sessionOwner: (req: express.Request) => Promise<Address | null>;
   userWalletResponse: (owner: Address) => Promise<unknown>;
   circleLockTask: (
@@ -229,9 +230,45 @@ function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheck
   if (cp.burn?.tx) rows.push(`- Burn: ${txLink(cp.spec!.src, cp.burn.tx)}`);
   if (cp.mint?.tx) rows.push(`- Mint: ${txLink(cp.spec!.dst, cp.mint.tx)}`);
   if (cp.delivery?.tx) rows.push(`- Delivery: ${txLink(cp.spec!.dst, cp.delivery.tx)}`);
-  if (cp.settle?.tx) rows.push(`- Watchdog fee settled: ${txLink("base-sepolia", cp.settle.tx)}`);
+  if (cp.settle?.tx) rows.push(`- Watchdog fee settled (${cp.settle.by === "Reactive Callback" ? "**Settled via Reactive Callback** — trustless, no backend action" : cp.settle.by === "Backend Fallback" ? "backend fallback approveWork" : "auto-settled"}): ${txLink("base-sepolia", cp.settle.tx)}`);
   if (cp.failover?.callbackTx) rows.push(`- **Reactive Failover Verified** — callback: ${txLink("base-sepolia", cp.failover.callbackTx)}${cp.failover.reactiveTx ? ` · reaction: ${cp.failover.reactiveTx}` : ""}`);
   return rows.join("\n");
+}
+
+function hopLink(chain: string, tx?: string): string {
+  if (!tx) return "—";
+  const base = chain === "lasna" ? `https://lasna.reactscan.net/tx/${tx}`
+    : chain === "unichain-sepolia" ? `https://unichain-sepolia.blockscout.com/tx/${tx}`
+    : `https://sepolia.basescan.org/tx/${tx}`;
+  return `[\`${tx.slice(0, 10)}…${tx.slice(-6)}\`](${base})`;
+}
+
+/** Structured 3-Hop Reactive Proof: origin event -> Lasna react() execution -> destination callback.
+    Built from the indexer proof loops plus checkpoint failover data for in-flight tasks. */
+export function reactiveProofMarkdown(
+  taskId: string,
+  cp: Awaited<ReturnType<typeof loadCheckpoint>>,
+  proof: { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] } | undefined,
+): string {
+  const loops: { label: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] = [];
+  for (const l of proof?.loops ?? []) {
+    loops.push({
+      label: l.kind === "autoRelease" ? "Trustless Auto-Settlement" : l.kind === "failover" ? "Reactive Failover Handoff" : l.kind,
+      originTx: l.originTx, reactiveTx: l.reactiveTx, callbackTx: l.callbackTx,
+    });
+  }
+  if (!loops.length && cp?.failover?.callbackTx) {
+    loops.push({ label: "Reactive Failover Handoff", reactiveTx: cp.failover.reactiveTx, callbackTx: cp.failover.callbackTx });
+  }
+  if (!loops.length) return "";
+  const out = ["", "### 3-Hop Reactive Proof"];
+  for (const l of loops) {
+    out.push(`**${l.label}**`);
+    out.push(`1. Hop 1 — Origin event (Base Sepolia): ${hopLink("base-sepolia", l.originTx)}`);
+    out.push(`2. Hop 2 — Lasna \`react()\` execution (5318007): ${l.reactiveTx ? `[\`${l.reactiveTx.slice(0, 10)}…${l.reactiveTx.slice(-6)}\`](https://lasna.reactscan.net/tx/${l.reactiveTx})` : "—"}`);
+    out.push(`3. Hop 3 — Callback execution (Base Sepolia): ${hopLink("base-sepolia", l.callbackTx)}`);
+  }
+  return out.join("\n");
 }
 
 const CANCEL_LINE = "[MCP Client Stopped] Connection aborted by user — Primary Agent heartbeats suspended; Reactive Watchdog taking over";
@@ -458,16 +495,22 @@ export function mountMcp(deps: McpDeps) {
         const step = cp ? STAGES[cp.stage] ?? 2 : 2;
         if (cp && cp.stage !== last) {
           last = cp.stage;
-          await sendProgress(extra, step, 6, `${cp.stage}${cp.stage === "DELIVERY_VERIFIED" ? " — USDC delivered and watchdog fee auto-settling" : ""}`);
+          await sendProgress(extra, step, 6, `${cp.stage}${cp.stage === "DELIVERY_VERIFIED" ? " — delivered; trustless Reactive settlement window open (Lasna CRON sweep → onReviewTimeout)" : ""}`);
+        }
+        if (cp?.stage === "DELIVERY_VERIFIED" && !cp.settle?.verified && last !== "SETTLING") {
+          last = "SETTLING";
+          await sendProgress(extra, 6, 6, "SETTLING — awaiting the Reactive onReviewTimeout callback; backend approveWork is fallback only");
         }
         const job = [...deps.jobs.values()].find((j) => j.taskId.toString() === taskId);
-        const done = cp?.stage === "DELIVERY_VERIFIED" || (job && ["submitted"].includes(job.phase)) || (job && job.phase === "halted");
+        const settled = isTransfer && cp?.settle?.verified;
+        const done = settled || (!isTransfer && (cp?.stage === "DELIVERY_VERIFIED" || (job && ["submitted"].includes(job.phase)))) || (job && job.phase === "halted");
         if (done || (!isTransfer && job && ["submitted", "submitted"].includes(job.phase))) {
           const task = await deps.chain.getTask(BigInt(taskId)).catch(() => null);
-          return text(`### Task #${taskId} — ${isTransfer ? "Execution Receipt" : "Audit Complete"}\n\n${receiptMarkdown(taskId, cp, task?.status ?? null)}`);
+          const proof = reactiveProofMarkdown(taskId, cp, deps.proofFor?.(BigInt(taskId)));
+          return text(`### Task #${taskId} — ${isTransfer ? "Execution Receipt" : "Audit Complete"}\n\n${receiptMarkdown(taskId, cp, task?.status ?? null)}${proof}`);
         }
         if (job && ["halted", "lost", "failed"].includes(job.phase)) {
-          return text(`### Task #${taskId} — halted\n\n${receiptMarkdown(taskId, cp, null)}\n\nThe Backup Agent may pick this up via Reactive failover — check \`get_task_status\` shortly.`);
+          return text(`### Task #${taskId} — halted\n\n${receiptMarkdown(taskId, cp, null)}${reactiveProofMarkdown(taskId, cp, deps.proofFor?.(BigInt(taskId)))}\n\nThe Backup Agent may pick this up via Reactive failover — check \`get_task_status\` shortly.`);
         }
         await new Promise((r) => setTimeout(r, 2500));
       }
@@ -529,7 +572,7 @@ export function mountMcp(deps: McpDeps) {
         if (!/^\d+$/.test(args.taskId)) return fail("taskId must be a positive integer.");
         const cp = await loadCheckpoint(args.taskId).catch(() => null);
         const task = await deps.chain.getTask(BigInt(args.taskId)).catch(() => null);
-        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null));
+        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null) + reactiveProofMarkdown(args.taskId, cp, deps.proofFor?.(BigInt(args.taskId))));
       } catch (e) { return fail(`Status lookup failed: ${errMsg(e).slice(0, 200)}`); }
     });
 

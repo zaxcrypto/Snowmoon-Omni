@@ -792,6 +792,7 @@ export async function loadCheckpoint(id: string): Promise<Checkpoint | null> {
   return normalizeCheckpoint(memory.get(id) ?? null);
 }
 async function save(cp: Checkpoint) { memory.set(cp.taskId, cp); await kvSet(cpKey(cp.taskId), JSON.stringify(cp)); }
+export async function saveCheckpoint(cp: Checkpoint) { await save(cp); }
 export async function noteFailover(id: string, f: { reactiveTx?: string; callbackTx?: string }) {
   const cp = await loadCheckpoint(id);
   if (!cp || cp.failover?.callbackTx) return;
