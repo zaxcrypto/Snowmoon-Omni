@@ -511,7 +511,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
                   <span className="mono">{shortAddr(worker)}</span>
                 </div>
               ) : (
-                <div className="mono whitespace-nowrap text-xs text-ink-2" title={m.v}>{m.v}</div>
+                <div className="mono text-[11.5px] leading-snug text-ink-2 [overflow-wrap:anywhere]" title={m.v}>{m.v}</div>
               )}
             </div>
           ))}

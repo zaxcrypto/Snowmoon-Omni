@@ -4,6 +4,7 @@ import path from "node:path";
 import { createPublicClient, decodeErrorResult, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
 import { explainError, traceOriginEvent, traceReactiveTx, type McpTrace, type RnkNetwork } from "./reactiveMcp.js";
 import { NETWORK_PROFILE } from "./network.js";
+import { kvGet, kvSet } from "./db.js";
 import { escrowAbi } from "./chainClient.js";
 import { parseCctpSpec } from "./cctp.js";
 
@@ -152,6 +153,7 @@ export class EscrowIndexer {
   }
 
   private readonly baseChainId: number;
+  private restoredReactiveCursor?: bigint;
   private readonly rnkChainId: number;
 
   private async taskLabel(id: bigint): Promise<string> {
@@ -206,12 +208,52 @@ export class EscrowIndexer {
     const k = id.toString();
     let r = this.tasks.get(k);
     if (!r) this.tasks.set(k, (r = { heartbeats: 0, heartbeatTxs: [], callbacks: {}, dispatched: {} }));
+    this.persistDirty = true;
     return r;
   }
 
   private role(agent: string) {
     const a = agent.toLowerCase();
     return a === this.cfg.agents.primary.toLowerCase() ? "Primary Agent" : a === this.cfg.agents.backup.toLowerCase() ? "Backup Agent" : "Agent";
+  }
+
+  private persistDirty = false;
+
+  private static bigintReplacer(_key: string, value: unknown) {
+    return typeof value === "bigint" ? `${value.toString()}n` : value;
+  }
+
+  /** Indexer state is persisted in Postgres so a redeploy never wipes the proof ledger:
+   *  without it every restart meant re-scanning millions of blocks in 200-block chunks
+   *  (hours of missing proofs). Restore-first, then backfill only the gap. */
+  private async restorePersisted(log: (m: string) => void): Promise<{ baseCursor?: bigint; reactiveCursor?: bigint }> {
+    try {
+      const raw = await kvGet("idx:v1:state");
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as { tasks?: Record<string, TaskRecord>; cursor?: string; reactiveCursor?: string };
+      let restored = 0;
+      for (const [id, rec] of Object.entries(parsed.tasks ?? {})) {
+        if (!this.tasks.has(id)) { this.tasks.set(id, rec as TaskRecord); restored++; }
+      }
+      const out: { baseCursor?: bigint; reactiveCursor?: bigint } = {};
+      if (parsed.cursor) out.baseCursor = BigInt(parsed.cursor.replace(/n$/, ""));
+      if (parsed.reactiveCursor) out.reactiveCursor = BigInt(parsed.reactiveCursor.replace(/n$/, ""));
+      if (restored) log(`indexer state restored from database: ${restored} task record(s), backfill only covers the gap`);
+      return out;
+    } catch (e) {
+      log(`indexer restore skipped: ${e instanceof Error ? e.message : e}`);
+      return {};
+    }
+  }
+
+  private async persistNow() {
+    if (!this.persistDirty) return;
+    this.persistDirty = false;
+    try {
+      const tasks: Record<string, TaskRecord> = {};
+      for (const [id, rec] of this.tasks) tasks[id] = rec;
+      await kvSet("idx:v1:state", JSON.stringify({ tasks, cursor: this.cursor.toString(), reactiveCursor: this.reactiveCursor.toString() }, EscrowIndexer.bigintReplacer));
+    } catch { /* persistence is best-effort; the chain is the real source of truth */ }
   }
 
   proof(id: bigint): Proof {
@@ -472,7 +514,7 @@ export class EscrowIndexer {
         cursor = to;
       }
       if (this.cfg.reactive) {
-        const rStart = this.cfg.reactiveDeployBlock || 0n;
+        const rStart = this.restoredReactiveCursor && this.restoredReactiveCursor > (this.cfg.reactiveDeployBlock || 0n) ? this.restoredReactiveCursor : (this.cfg.reactiveDeployBlock || 0n);
         const rEnd = this.reactiveCursor;
         let rc = rStart > 0n ? rStart - 1n : rEnd > 9000n ? rEnd - 9000n : 0n;
         while (rc < rEnd) {
@@ -513,7 +555,11 @@ export class EscrowIndexer {
    *  full rescan from the deploy block (which took 15+ minutes on public RPCs). */
   async run(pollMs: number, log: (m: string) => void) {
     const head = await this.retryRpc("eth_blockNumber", "base latest", () => this.base.getBlockNumber(), log);
-    const start = this.cfg.deployBlock || (head > 5000n ? head - 5000n : 0n);
+    const persisted = await this.restorePersisted(log);
+    if (persisted.reactiveCursor) this.restoredReactiveCursor = persisted.reactiveCursor;
+    const floor = this.cfg.deployBlock || (head > 5000n ? head - 5000n : 0n);
+    const start = persisted.baseCursor && persisted.baseCursor > floor ? persisted.baseCursor : floor;
+    setInterval(() => { void this.persistNow(); }, 15_000).unref();
     if (this.cfg.reactive) {
       const rHead = await this.retryRpc("eth_blockNumber", "reactive latest", () => this.lasna.getBlockNumber(), log);
       this.reactiveCursor = rHead;
