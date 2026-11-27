@@ -460,6 +460,44 @@ export function mountMcp(deps: McpDeps) {
       } catch (e) { return fail(`Status lookup failed: ${errMsg(e).slice(0, 200)}`); }
     });
 
+    server.registerTool("stop_financial_task", {
+      title: "Stop an active financial task",
+      description:
+        "Halts the Primary Agent mid-execution on an active task, exactly like clicking Stop in the SnowMoon web app. " +
+        "The Reactive watchdog on Lasna 5318007 detects the missed heartbeat on-chain and autonomously hands the task to the Backup Agent, " +
+        "which finishes delivery from the last verified checkpoint without duplicating any step. Track the failover with get_task_status.",
+      inputSchema: { taskId: z.string().describe("Numeric escrow task ID of the running task, e.g. \"112\".") },
+    }, async (args) => {
+      try {
+        if (!/^\d+$/.test(args.taskId)) return fail("taskId must be a positive integer.");
+        const taskId = args.taskId;
+        const job = [...deps.jobs.values()].find((j) => j.taskId.toString() === taskId);
+        if (!job || job.role !== "primary" || !["auditing", "awaiting_source", "submitting"].includes(job.phase)) {
+          return fail(job
+            ? (job.role === "backup" ? "The Backup Agent already holds this task and is finishing it from the checkpoint — nothing to stop." : `Task is ${job.phase}; nothing to stop.`)
+            : "The Primary Agent is not running this task (already finished or never started here).");
+        }
+        const cp = await loadCheckpoint(taskId).catch(() => null);
+        if (cp?.delivery?.verified || job.phase === "submitting") return fail("Too late to stop: delivery is verified and settlement is in progress.");
+        if (cp?.wallet) {
+          const ownerWallet = await getUserNativeWallet(owner);
+          if (ownerWallet && cp.wallet.toLowerCase() !== ownerWallet.address.toLowerCase()) return fail("This task belongs to a different wallet owner.");
+        }
+        deps.stoppedByUser.add(taskId);
+        deps.push("alert", `#${taskId} [MCP Stop] Execution halted by remote MCP client — Primary Agent heartbeats suspended`);
+        deps.killPrimary();
+        deps.push("reactive", `#${taskId} Reactive watchdog on ${deps.networkLabel} is counting the heartbeat timeout; a miss records a strike and fails over to the Backup Agent`);
+        return text(
+          `### Stop acknowledged — task #${taskId}
+
+` +
+          `The Primary Agent's heartbeats are suspended. The Reactive watchdog on ${deps.networkLabel} is now counting the on-chain heartbeat timeout; ` +
+          `when it lapses, the network records a strike and the Backup Agent autonomously resumes from the last verified checkpoint ` +
+          `(no step is duplicated — burn/mint state is re-verified on-chain before acting). Poll \`get_task_status\` with taskId **${taskId}** for the failover callback and final receipt.`
+        );
+      } catch (e) { return fail(`Stop failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
     server.registerTool("get_reactive_health", {
       title: "Get Reactive watchdog health",
       description: "Live health of the SnowMoonReactive watchdog on Reactive Lasna (5318007): subscriptions, reserve balance, agent strike counts and the last verified callback.",
