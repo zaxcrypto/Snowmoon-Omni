@@ -146,33 +146,12 @@ function chainLabel(key?: string): string {
   return key ? key[0]!.toUpperCase() + key.slice(1) : "—";
 }
 
-/** Crisp inline chain brand marks — used instead of text badges per design review. */
-function ChainMark({ chain, size = 15 }: { chain: string; size?: number }) {
+/** Color-coded text pill for a chain — crisp typography instead of improvised brand shapes. */
+function ChainPill({ chain }: { chain: string }) {
   const k = chain.toLowerCase();
-  if (k.includes("unichain")) {
-    return (
-      <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Unichain" role="img" className="flex-none">
-        <circle cx="8" cy="8" r="8" fill="#F50FB4" />
-        <path d="M5 4.2v4.3c0 1.9 1.2 3 3 3s3-1.1 3-3V4.2h-1.7v4.2c0 .9-.5 1.4-1.3 1.4s-1.3-.5-1.3-1.4V4.2H5Z" fill="#fff" />
-      </svg>
-    );
-  }
-  if (k.includes("lasna") || k.includes("reactive")) {
-    return (
-      <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Reactive Lasna" role="img" className="flex-none">
-        <circle cx="8" cy="8" r="8" fill="#0e7490" />
-        <path d="M8 3.4 11.9 8 8 12.6 4.1 8 8 3.4Z" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinejoin="round" />
-        <circle cx="8" cy="8" r="1.1" fill="#fff" />
-      </svg>
-    );
-  }
-  // Base: blue disc with the white square-spiral notch.
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Base" role="img" className="flex-none">
-      <circle cx="8" cy="8" r="8" fill="#0052FF" />
-      <path d="M8 12.9c2.6 0 4.7-2 4.9-4.6H9.6c-.2.9-.9 1.5-1.7 1.5-1 0-1.8-.8-1.8-1.8s.8-1.8 1.8-1.8c.9 0 1.6.6 1.8 1.4h3.2C12.7 5 10.6 3.1 8 3.1 5 3.1 3.1 5.3 3.1 8s1.9 4.9 4.9 4.9Z" fill="#fff" fill-rule="evenodd" />
-    </svg>
-  );
+  const label = k.includes("unichain") ? "Unichain" : k.includes("lasna") || k.includes("reactive") ? "Lasna" : "Base";
+  const cls = k.includes("unichain") ? "cpill-unichain" : k.includes("lasna") || k.includes("reactive") ? "cpill-lasna" : "cpill-base";
+  return <span className={`cpill ${cls}`}>{label}</span>;
 }
 
 const isSettled = (t: Task) => t.status === 4 || t.status === 5;
@@ -359,7 +338,7 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
               <div className="stepper-node">{steps.every((x) => x.hash) || st.hash ? <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.7l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg> : <span className="stepper-dot" />}</div>
               {i < steps.length - 1 && <div className="stepper-line" aria-hidden="true" />}
               <div className="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-ink">
-                <span className="text-muted-2">{i + 1}.</span> {st.label} <ChainMark chain={st.chain} size={14} />
+                <span className="text-muted-2">{i + 1}.</span> {st.label} <ChainPill chain={st.chain} />
               </div>
               <div className="mt-0.5 text-xs">
                 {st.hash ? <TxLink hash={st.hash} base={st.base} /> : <span className="mono text-muted-2">—</span>}
@@ -415,35 +394,30 @@ function HopProofCard({ proof }: { proof?: Proof }) {
   const { profile } = useNetwork();
   const loops = (proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx);
   if (!loops.length) return null;
-  const scan = (base: string) => base.includes("reactscan") ? "Reactscan" : base.includes("blockscout") ? "Blockscout" : "Basescan";
   return (
     <div className="xcard">
       <div className="xcard-title">3-Hop Reactive Proof</div>
       <div className="space-y-3.5">
         {loops.map((l, i) => {
+          const cronOrigin = l.originChainId !== undefined && l.originChainId !== profile.baseChain.id;
           const hops = [
-            { label: "Hop 1 · Origin", chain: "base", hash: l.originTx, base: profile.basescanUrl },
+            { label: cronOrigin ? "Hop 1 · CRON tick" : "Hop 1 · Origin", chain: cronOrigin ? "lasna" : "base", hash: l.originTx, base: cronOrigin ? profile.reactscanUrl : profile.basescanUrl },
             { label: "Hop 2 · react()", chain: "lasna", hash: l.reactiveTx, base: profile.reactscanUrl },
             { label: "Hop 3 · Callback", chain: "base", hash: l.callbackTx, base: profile.basescanUrl },
           ];
           return (
             <div key={i} className="hoprow">
-              <div className="text-[12px] font-semibold text-ink">{HOP_KIND_LABEL[l.kind] ?? l.kind}</div>
+              <div className="hoprow-title">{HOP_KIND_LABEL[l.kind] ?? l.kind}</div>
               <div className="hoprow-hops">
                 {hops.map((h, j) => (
                   <div key={h.label} className="flex items-center gap-2">
                     {j > 0 && <svg width="14" height="10" viewBox="0 0 14 10" className="flex-none text-muted-2" aria-hidden="true"><path d="M1 5h11m0 0L9 2m3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>}
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-2">{h.label} <ChainMark chain={h.chain} size={13} /></div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted-2">{h.label} <ChainPill chain={h.chain} /></div>
                       <div className="text-xs">{h.hash ? <TxLink hash={h.hash} base={h.base} /> : <span className="mono text-muted-2">—</span>}</div>
                     </div>
                   </div>
                 ))}
-                <div className="ml-auto flex flex-none items-center gap-1.5">
-                  {hops.filter((h) => h.hash).map((h) => (
-                    <a key={h.label} className="scanbadge" href={`${h.base}/tx/${h.hash}`} target="_blank" rel="noreferrer">{scan(h.base)}</a>
-                  ))}
-                </div>
               </div>
             </div>
           );
@@ -522,12 +496,12 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   return (
     <div className="space-y-3.5 py-1">
       <div className="xcard">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
           <div className="xcard-title !mb-0">Execution Details</div>
           <button type="button" className="cursor-pointer select-none text-[11.5px] font-medium text-muted hover:text-ink" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? "Hide prompt" : "Show prompt"}</button>
         </div>
         {showPrompt && <pre className="mono mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[11.5px] text-ink-2 dark:bg-white/[0.04]">{prompt.slice(0, 2400)}</pre>}
-        <div className="mt-3.5 grid grid-cols-2 gap-x-6 gap-y-3.5 sm:grid-cols-3">
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
           {meta.map((m) => (
             <div key={m.k} className="min-w-0">
               <div className="sheet-label !mb-1">{m.k}</div>
@@ -537,7 +511,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
                   <span className="mono">{shortAddr(worker)}</span>
                 </div>
               ) : (
-                <div className="mono whitespace-nowrap text-xs text-ink-2" title={m.v}>{m.v}</div>
+                <div className="mono text-[11.5px] leading-snug text-ink-2 [overflow-wrap:anywhere]" title={m.v}>{m.v}</div>
               )}
             </div>
           ))}

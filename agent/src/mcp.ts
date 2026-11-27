@@ -19,6 +19,7 @@ import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, type CctpChainId } from "./c
 import { NATIVE_CHAINS, nativeGasBalance } from "./nativeexec.js";
 import { getUserNativeWallet, type NativeWallet } from "./nativewallet.js";
 import { encodeCctpSpec, chainLabel, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type ChainId, type Preflight } from "./cctp.js";
+import { verifyProofHashes } from "./txverify.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
 
@@ -245,27 +246,37 @@ function hopLink(chain: string, tx?: string): string {
 
 /** Structured 3-Hop Reactive Proof: origin event -> Lasna react() execution -> destination callback.
     Built from the indexer proof loops plus checkpoint failover data for in-flight tasks. */
-export function reactiveProofMarkdown(
+export async function reactiveProofMarkdown(
   taskId: string,
   cp: Awaited<ReturnType<typeof loadCheckpoint>>,
-  proof: { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] } | undefined,
-): string {
-  const loops: { label: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] = [];
-  for (const l of proof?.loops ?? []) {
+  proof: { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string; originChainId?: number }[] } | undefined,
+): Promise<string> {
+  const loops: { label: string; originTx?: string; reactiveTx?: string; callbackTx?: string; originChainId?: number }[] = [];
+  // Strict RPC verification gate: hashes that do not confirm on their matching chain are
+  // stripped before they can render as dead or wrong-chain links in a receipt.
+  const verified = proof ? await verifyProofHashes(proof as never).catch(() => proof) : undefined;
+  for (const l of verified?.loops ?? []) {
     loops.push({
       label: l.kind === "autoRelease" ? "Trustless Auto-Settlement" : l.kind === "failover" ? "Reactive Failover Handoff" : l.kind,
-      originTx: l.originTx, reactiveTx: l.reactiveTx, callbackTx: l.callbackTx,
+      originTx: l.originTx, reactiveTx: l.reactiveTx, callbackTx: l.callbackTx, originChainId: l.originChainId,
     });
   }
   if (!loops.length && cp?.failover?.callbackTx) {
     loops.push({ label: "Reactive Failover Handoff", reactiveTx: cp.failover.reactiveTx, callbackTx: cp.failover.callbackTx });
   }
   if (!loops.length) return "";
+  const lasnaLink = (tx?: string) => tx ? `[\`${tx.slice(0, 10)}…${tx.slice(-6)}\`](https://lasna.reactscan.net/tx/${tx})` : "—";
   const out = ["", "### 3-Hop Reactive Proof"];
   for (const l of loops) {
+    // CRON-detected loops originate from a Lasna cron tick — label and link it as Lasna,
+    // never as a Base Sepolia transaction.
+    const cronOrigin = l.originChainId === 5318007 || l.originChainId === 1597;
+    const hop1 = cronOrigin
+      ? `1. Hop 1 — CRON tick detection (Lasna): ${lasnaLink(l.originTx)}`
+      : `1. Hop 1 — Origin event (Base Sepolia): ${hopLink("base-sepolia", l.originTx)}`;
     out.push(`**${l.label}**`);
-    out.push(`1. Hop 1 — Origin event (Base Sepolia): ${hopLink("base-sepolia", l.originTx)}`);
-    out.push(`2. Hop 2 — Lasna \`react()\` execution (5318007): ${l.reactiveTx ? `[\`${l.reactiveTx.slice(0, 10)}…${l.reactiveTx.slice(-6)}\`](https://lasna.reactscan.net/tx/${l.reactiveTx})` : "—"}`);
+    out.push(hop1);
+    out.push(`2. Hop 2 — Lasna \`react()\` execution (5318007): ${lasnaLink(l.reactiveTx)}`);
     out.push(`3. Hop 3 — Callback execution (Base Sepolia): ${hopLink("base-sepolia", l.callbackTx)}`);
   }
   return out.join("\n");
@@ -506,7 +517,7 @@ export function mountMcp(deps: McpDeps) {
         const done = settled || (!isTransfer && (cp?.stage === "DELIVERY_VERIFIED" || (job && ["submitted"].includes(job.phase)))) || (job && job.phase === "halted");
         if (done || (!isTransfer && job && ["submitted", "submitted"].includes(job.phase))) {
           const task = await deps.chain.getTask(BigInt(taskId)).catch(() => null);
-          const proof = reactiveProofMarkdown(taskId, cp, deps.proofFor?.(BigInt(taskId)));
+          const proof = await reactiveProofMarkdown(taskId, cp, deps.proofFor?.(BigInt(taskId)));
           return text(`### Task #${taskId} — ${isTransfer ? "Execution Receipt" : "Audit Complete"}\n\n${receiptMarkdown(taskId, cp, task?.status ?? null)}${proof}`);
         }
         if (job && ["halted", "lost", "failed"].includes(job.phase)) {
@@ -572,7 +583,7 @@ export function mountMcp(deps: McpDeps) {
         if (!/^\d+$/.test(args.taskId)) return fail("taskId must be a positive integer.");
         const cp = await loadCheckpoint(args.taskId).catch(() => null);
         const task = await deps.chain.getTask(BigInt(args.taskId)).catch(() => null);
-        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null) + reactiveProofMarkdown(args.taskId, cp, deps.proofFor?.(BigInt(args.taskId))));
+        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null) + await reactiveProofMarkdown(args.taskId, cp, deps.proofFor?.(BigInt(args.taskId))));
       } catch (e) { return fail(`Status lookup failed: ${errMsg(e).slice(0, 200)}`); }
     });
 

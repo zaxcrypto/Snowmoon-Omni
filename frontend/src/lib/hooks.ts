@@ -265,6 +265,7 @@ export interface ProofLoop {
   originTx?: Hex;
   reactiveTx?: Hex;
   callbackTx?: Hex;
+  originChainId?: number;
 }
 export interface Proof {
   escalation?: EscalationProof;

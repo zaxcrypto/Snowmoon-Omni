@@ -1009,3 +1009,18 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 .wrole { display: inline-flex; align-items: center; border-radius: 999px; padding: 1.5px 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
 .wrole-backup { background: rgba(153, 27, 27, 0.12); color: #991b1b; }
 .wrole-primary { background: rgba(6, 95, 70, 0.12); color: #065f46; }
+
+/* ── Ledger redesign v2: text chain pills, balanced proof rows ── */
+.cpill { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 10px; font-weight: 700; letter-spacing: 0.03em; line-height: 1.5; }
+.cpill-base { background: #eff6ff; color: #1d4ed8; }
+.cpill-lasna { background: #fdf2f8; color: #9d174d; }
+.cpill-unichain { background: #fce7f3; color: #be185d; }
+.stepper { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.stepper-step { position: relative; flex: 1 1 0; min-width: 0; }
+.stepper-line { position: absolute; top: 10px; left: 24px; right: -6px; height: 1.5px; background: var(--border); }
+.hoprow { display: flex; align-items: center; gap: 18px; padding: 4px 0; }
+.hoprow + .hoprow { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 6px; }
+.hoprow-title { flex: 0 0 168px; font-size: 12px; font-weight: 600; color: var(--ink, inherit); }
+.hoprow-hops { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1 1 auto; min-width: 0; }
+table.ledger .mono a, .xcard .mono a, a.mono { text-decoration: none; }
+.xcard a:hover { text-decoration: underline; }

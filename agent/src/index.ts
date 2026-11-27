@@ -18,6 +18,7 @@ import {
 } from "./chainClient.js";
 import type { SourceFile } from "./capabilities.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
+import { verifyProofHashes } from "./txverify.js";
 import { NearAiRouter, SourceUnreachableError, intakeGate, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
 import { mergeSpecialistReport, Treasury, type SpecialistResult } from "./treasury.js";
 import {
@@ -1318,10 +1319,16 @@ app.get("/api/reactive-mcp/health", async (req, res) => {
 });
 app.get("/capabilities", (_req, res) => { res.json(router.describe().capabilities); });
 app.get("/logs", (req, res) => { res.json(indexer.linesAfter(Number(req.query.after) || 0)); });
-app.get("/proof", (_req, res) => { res.json({ ready: indexer.ready, proofs: indexer.allProofs() }); });
-app.get("/proof/:taskId", (req, res) => {
+app.get("/proof", async (_req, res) => {
+  const proofs = indexer.allProofs();
+  const entries = await Promise.all(Object.entries(proofs).map(async ([id, p]) => [id, await verifyProofHashes(p as never).catch(() => p)] as const));
+  res.json({ ready: indexer.ready, proofs: Object.fromEntries(entries) });
+});
+app.get("/proof/:taskId", async (req, res) => {
   if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
-  res.json({ ready: indexer.ready, ...indexer.proof(BigInt(req.params.taskId)) });
+  const proof = indexer.proof(BigInt(req.params.taskId));
+  const verified = await verifyProofHashes(proof as never).catch(() => proof);
+  res.json({ ready: indexer.ready, ...(verified as object) });
 });
 const SETTLED_STATUSES = new Set([4, 5]);
 const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);
