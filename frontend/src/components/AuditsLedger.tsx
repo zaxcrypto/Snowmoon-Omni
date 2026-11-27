@@ -137,6 +137,44 @@ function setOwner(address next) external onlyOwner {
     owner = next;
 }`;
 
+/** Display label for a chain key like `base-sepolia` / `unichain-sepolia`. */
+function chainLabel(key?: string): string {
+  const k = (key ?? "").toLowerCase();
+  if (k.includes("unichain")) return k.includes("sepolia") ? "Unichain Sepolia" : "Unichain";
+  if (k.includes("base")) return k.includes("sepolia") ? "Base Sepolia" : "Base";
+  if (k.includes("lasna") || k.includes("reactive")) return "Lasna";
+  return key ? key[0]!.toUpperCase() + key.slice(1) : "—";
+}
+
+/** Crisp inline chain brand marks — used instead of text badges per design review. */
+function ChainMark({ chain, size = 15 }: { chain: string; size?: number }) {
+  const k = chain.toLowerCase();
+  if (k.includes("unichain")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Unichain" role="img" className="flex-none">
+        <circle cx="8" cy="8" r="8" fill="#F50FB4" />
+        <path d="M5 4.2v4.3c0 1.9 1.2 3 3 3s3-1.1 3-3V4.2h-1.7v4.2c0 .9-.5 1.4-1.3 1.4s-1.3-.5-1.3-1.4V4.2H5Z" fill="#fff" />
+      </svg>
+    );
+  }
+  if (k.includes("lasna") || k.includes("reactive")) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Reactive Lasna" role="img" className="flex-none">
+        <circle cx="8" cy="8" r="8" fill="#0e7490" />
+        <path d="M8 3.4 11.9 8 8 12.6 4.1 8 8 3.4Z" fill="none" stroke="#fff" strokeWidth="1.3" strokeLinejoin="round" />
+        <circle cx="8" cy="8" r="1.1" fill="#fff" />
+      </svg>
+    );
+  }
+  // Base: blue disc with the white square-spiral notch.
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" aria-label="Base" role="img" className="flex-none">
+      <circle cx="8" cy="8" r="8" fill="#0052FF" />
+      <path d="M8 12.9c2.6 0 4.7-2 4.9-4.6H9.6c-.2.9-.9 1.5-1.7 1.5-1 0-1.8-.8-1.8-1.8s.8-1.8 1.8-1.8c.9 0 1.6.6 1.8 1.4h3.2C12.7 5 10.6 3.1 8 3.1 5 3.1 3.1 5.3 3.1 8s1.9 4.9 4.9 4.9Z" fill="#fff" fill-rule="evenodd" />
+    </svg>
+  );
+}
+
 const isSettled = (t: Task) => t.status === 4 || t.status === 5;
 const reportHash = (uri: string) => /sha256=([0-9a-f]{64})/.exec(uri.split("#")[1] ?? "")?.[1];
 
@@ -302,34 +340,32 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
     const B = profile.basescanUrl;
     const DST = cp?.explorers?.dst ?? B;
     const bridge = cctp.mode === "CROSS_CHAIN_BRIDGE";
-    type Act = { label: string; hash?: string; base: string; extra?: string };
-    const acts: Act[] = [
-      { label: "1 · Watchdog Lock", hash: proof?.createdTx, base: B },
+    type Step = { label: string; hash?: string; base: string; chain: string };
+    const steps: Step[] = [
+      { label: "Lock", hash: proof?.createdTx, base: B, chain: "base" },
       bridge
-        ? { label: "2 · Burn", hash: cp?.burn?.tx, base: B }
-        : { label: "2 · Send", hash: cp?.delivery?.tx, base: B },
+        ? { label: "Burn", hash: cp?.burn?.tx, base: B, chain: "base" }
+        : { label: "Send", hash: cp?.delivery?.tx, base: B, chain: "base" },
     ];
-    let n = 3;
-    if (failover) { acts.push({ label: `${n} · Reactive Failover`, hash: failover.reactiveTx, base: profile.reactscanUrl, extra: failover.callbackTx }); n++; }
-    if (bridge) { acts.push({ label: `${n} · Mint & Delivery`, hash: cp?.delivery?.tx ?? cp?.mint?.tx, base: DST }); n++; }
-    acts.push({ label: `${n} · Settlement`, hash: cp?.settle?.tx ?? proof?.settledTx, base: B });
+    if (failover) steps.push({ label: "Failover", hash: failover.reactiveTx, base: profile.reactscanUrl, chain: "lasna" });
+    if (bridge) steps.push({ label: "Mint & Delivery", hash: cp?.delivery?.tx ?? cp?.mint?.tx, base: DST, chain: cctp.dst });
+    steps.push({ label: "Settlement", hash: cp?.settle?.tx ?? proof?.settledTx, base: B, chain: "base" });
     return (
-      <div>
-        <div className="sheet-label">{bridge ? "Bridge" : "Transfer"} proof ledger</div>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
-          {acts.map((a) => (
-            <div key={a.label} className="min-w-0">
-              <div className="text-[11px] text-muted-2">{a.label}</div>
-              <div className="flex flex-col text-xs">
-                {a.hash ? <TxLink hash={a.hash} base={a.base} /> : <span className="mono text-muted-2">—</span>}
-                {a.extra && <span className="text-muted-2">callback <TxLink hash={a.extra} base={B} /></span>}
+      <div className="xcard">
+        <div className="xcard-title">{bridge ? "Bridge" : "Transfer"} Timeline</div>
+        <div className="stepper">
+          {steps.map((st, i) => (
+            <div key={st.label} className="stepper-step">
+              <div className="stepper-node">{steps.every((x) => x.hash) || st.hash ? <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.7l4.5-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg> : <span className="stepper-dot" />}</div>
+              {i < steps.length - 1 && <div className="stepper-line" aria-hidden="true" />}
+              <div className="mt-2 flex items-center gap-1.5 text-[12px] font-medium text-ink">
+                <span className="text-muted-2">{i + 1}.</span> {st.label} <ChainMark chain={st.chain} size={14} />
+              </div>
+              <div className="mt-0.5 text-xs">
+                {st.hash ? <TxLink hash={st.hash} base={st.base} /> : <span className="mono text-muted-2">—</span>}
               </div>
             </div>
           ))}
-        </div>
-        <div className="mt-2 text-xs text-muted">
-          {bridge ? "CCTP V2 cross-chain bridge" : "Same-chain USDC transfer"} · 0.01 USDC watchdog fee auto-settled after verified delivery
-          {failover && <> · Reactive failover <TxLink hash={failover.callbackTx} base={B} /></>}
         </div>
       </div>
     );
@@ -342,8 +378,8 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
     { label: "5 · Settlement", hash: proof?.settledTx, base: profile.basescanUrl },
   ];
   return (
-    <div>
-      <div className="sheet-label">5-act proof ledger</div>
+    <div className="xcard">
+      <div className="xcard-title">5-act proof ledger</div>
       <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
         {acts.map((a) => (
           <div key={a.label} className="min-w-0">
@@ -367,6 +403,56 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
   );
 }
 
+const HOP_KIND_LABEL: Record<string, string> = {
+  failover: "Reactive Failover Handoff",
+  autoRelease: "Trustless Auto-Settlement",
+  escalation: "Reactive Escalation",
+  refund: "Reactive Refund",
+};
+
+/** Card 3 of the expanded drawer: one horizontal 3-hop row per reactive loop. */
+function HopProofCard({ proof }: { proof?: Proof }) {
+  const { profile } = useNetwork();
+  const loops = (proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx);
+  if (!loops.length) return null;
+  const scan = (base: string) => base.includes("reactscan") ? "Reactscan" : base.includes("blockscout") ? "Blockscout" : "Basescan";
+  return (
+    <div className="xcard">
+      <div className="xcard-title">3-Hop Reactive Proof</div>
+      <div className="space-y-3.5">
+        {loops.map((l, i) => {
+          const hops = [
+            { label: "Hop 1 · Origin", chain: "base", hash: l.originTx, base: profile.basescanUrl },
+            { label: "Hop 2 · react()", chain: "lasna", hash: l.reactiveTx, base: profile.reactscanUrl },
+            { label: "Hop 3 · Callback", chain: "base", hash: l.callbackTx, base: profile.basescanUrl },
+          ];
+          return (
+            <div key={i} className="hoprow">
+              <div className="text-[12px] font-semibold text-ink">{HOP_KIND_LABEL[l.kind] ?? l.kind}</div>
+              <div className="hoprow-hops">
+                {hops.map((h, j) => (
+                  <div key={h.label} className="flex items-center gap-2">
+                    {j > 0 && <svg width="14" height="10" viewBox="0 0 14 10" className="flex-none text-muted-2" aria-hidden="true"><path d="M1 5h11m0 0L9 2m3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] text-muted-2">{h.label} <ChainMark chain={h.chain} size={13} /></div>
+                      <div className="text-xs">{h.hash ? <TxLink hash={h.hash} base={h.base} /> : <span className="mono text-muted-2">—</span>}</div>
+                    </div>
+                  </div>
+                ))}
+                <div className="ml-auto flex flex-none items-center gap-1.5">
+                  {hops.filter((h) => h.hash).map((h) => (
+                    <a key={h.label} className="scanbadge" href={`${h.base}/tx/${h.hash}`} target="_blank" rel="noreferrer">{scan(h.base)}</a>
+                  ))}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Proof; onSheet: (m: SheetMode) => void; onOpenLive?: (id: bigint) => void }) {
   const { profile } = useNetwork();
   const { address } = useAccount();
@@ -378,6 +464,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [refundResult, setRefundResult] = useState<RefundStatus | null>(null);
+  const [showPrompt, setShowPrompt] = useState(false);
   const spec = describeSpec(task.targetCodeOrSpec);
   const cctp = parseTransferSpec(task.targetCodeOrSpec);
   const prompt = cctp
@@ -394,12 +481,15 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
       : preview.data
         ? `${expected && expected === preview.data.sha256 ? "SHA-256 VERIFIED" : "HASH MISMATCH"}${exec ? (exec.attested ? " · NEAR AI ATTESTED" : " · NOT ATTESTED") : ""}`
         : "CHECKING…";
-  const meta = [
+  const meta: { k: string; v: string }[] = [
     { k: "Task ID", v: `#${task.id}` },
     { k: "Worker", v: `${failedOver ? "Backup" : "Primary"} ${shortAddr(worker)}` },
-    { k: "Capability", v: cctp
-        ? cctp.mode === "CROSS_CHAIN_BRIDGE" ? "Cross-Chain Bridge · CCTP V2" : "Direct Transfer"
-        : `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` },
+    ...(cctp
+      ? [
+          { k: "Recipient", v: shortAddr(cctp.recipient) },
+          { k: "Route", v: cctp.mode === "CROSS_CHAIN_BRIDGE" ? `${chainLabel(cctp.src)} → ${chainLabel(cctp.dst)}` : chainLabel(cctp.dst) },
+        ]
+      : [{ k: "Capability", v: `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` }]),
     { k: "Verification", v: verification },
     { k: "Delivery hash", v: preview.data ? `${preview.data.sha256.slice(0, 8)}…${preview.data.sha256.slice(-6)}` : expected ? `${expected.slice(0, 8)}…${expected.slice(-6)}` : "—" },
   ];
@@ -430,24 +520,31 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
   };
   const download = () => downloadReport(task).catch((e: Error) => setErr(e.message));
   return (
-    <div className="space-y-4 py-1">
-      <div>
-        <div className="sheet-label">Task prompt</div>
-        <pre className="flow mono max-h-40 overflow-auto whitespace-pre-wrap break-words px-4 py-3 text-[12px] text-ink-2">{prompt.slice(0, 2400)}</pre>
-      </div>
-      <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-6">
-        {meta.map((m) => (
-          <div key={m.k} className="min-w-0">
-            <div className="sheet-label !mb-0.5">{m.k}</div>
-            <div className="mono truncate text-xs text-ink-2" title={m.v}>{m.v}</div>
-          </div>
-        ))}
-        <div className="min-w-0">
-          <div className="sheet-label !mb-0.5">Escrow tx</div>
-          <div className="text-xs"><TxLink hash={proof?.createdTx} base={profile.basescanUrl} /></div>
+    <div className="space-y-3.5 py-1">
+      <div className="xcard">
+        <div className="flex items-center justify-between gap-3">
+          <div className="xcard-title !mb-0">Execution Details</div>
+          <button type="button" className="cursor-pointer select-none text-[11.5px] font-medium text-muted hover:text-ink" onClick={() => setShowPrompt((v) => !v)}>{showPrompt ? "Hide prompt" : "Show prompt"}</button>
+        </div>
+        {showPrompt && <pre className="mono mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-black/[0.03] px-3.5 py-2.5 text-[11.5px] text-ink-2 dark:bg-white/[0.04]">{prompt.slice(0, 2400)}</pre>}
+        <div className="mt-3.5 grid grid-cols-2 gap-x-6 gap-y-3.5 sm:grid-cols-3">
+          {meta.map((m) => (
+            <div key={m.k} className="min-w-0">
+              <div className="sheet-label !mb-1">{m.k}</div>
+              {m.k === "Worker" ? (
+                <div className="flex items-center gap-1.5 text-xs text-ink-2">
+                  <span className={`wrole ${failedOver ? "wrole-backup" : "wrole-primary"}`}>{failedOver ? "Backup" : "Primary"}</span>
+                  <span className="mono">{shortAddr(worker)}</span>
+                </div>
+              ) : (
+                <div className="mono whitespace-nowrap text-xs text-ink-2" title={m.v}>{m.v}</div>
+              )}
+            </div>
+          ))}
         </div>
       </div>
       <FiveActs task={task} proof={proof} />
+      <HopProofCard proof={proof} />
       {preview.data?.dispute && (
         <p className="text-xs text-neg">Rejected by the client {new Date(preview.data.dispute.at).toLocaleString()}: {preview.data.dispute.reason || "no reason given"} (signed dispute recorded by the agent)</p>
       )}
@@ -483,7 +580,6 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
             <button className="btn btn-sm" disabled={!task.auditReportURI} onClick={() => onSheet("full")}>View Full Audit</button>
           </>
         )}
-        <button className="btn btn-sm" onClick={() => onSheet("trace")}>Live Trace</button>
         {onOpenLive && task.status <= 2 && <button className="btn btn-sm" onClick={() => onOpenLive(task.id)}>Open terminal</button>}
       </div>
       {(tx.error || err) && <p className="text-xs text-neg">{tx.error || err}</p>}
@@ -499,6 +595,12 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
   const failedOver = task.status === 2 || !!proof?.loops.some((l) => l.kind === "failover" && l.callbackTx);
   const worker = failedOver ? task.backupAgent : task.primaryAgent;
   const title = describeSpec(task.targetCodeOrSpec).title;
+  const cctpRow = parseTransferSpec(task.targetCodeOrSpec);
+  const rowTitle = cctpRow
+    ? cctpRow.mode === "CROSS_CHAIN_BRIDGE"
+      ? `Bridge ${cctpRow.amount} ${cctpRow.asset ?? "USDC"} · ${chainLabel(cctpRow.src)} → ${chainLabel(cctpRow.dst)}`
+      : `Send ${cctpRow.amount} ${cctpRow.asset ?? "USDC"} · ${chainLabel(cctpRow.dst)}`
+    : title;
   const state = ledgerState(task, !!preview.data?.dispute);
   let action: React.ReactNode = null;
   if (task.status === 3 && !preview.data?.dispute) {
@@ -519,13 +621,27 @@ function Row({ task, expanded, onToggle, onSheet, onOpenLive }: { task: Task; ex
       <tr className={`ledger-row ${expanded ? "is-open" : ""}`} onClick={onToggle}>
         <td>
           <div className="flex min-w-0 items-center gap-2.5 whitespace-nowrap">
-            <span className="max-w-[380px] truncate font-medium text-ink" title={title}>{title}</span>
+            <span className="max-w-[380px] truncate font-medium text-ink" title={title}>{rowTitle}</span>
             <span className="mono text-[11px] text-muted-2">{proof?.createdTx ? shortHash(proof.createdTx) : `#${task.id}`}</span>
           </div>
         </td>
         <td className="mono whitespace-nowrap text-muted">{shortAddr(worker)}</td>
-        <td className="num whitespace-nowrap text-ink">{formatUsdc(task.budget)} USDC</td>
-        <td className="whitespace-nowrap"><StateText s={state} /></td>
+        <td className="num whitespace-nowrap text-ink">
+          {cctpRow ? (
+            <div className="leading-tight">
+              <div>{cctpRow.amount} {cctpRow.asset ?? "USDC"}</div>
+              <div className="text-[10.5px] font-normal text-muted-2">{formatUsdc(task.budget)} fee</div>
+            </div>
+          ) : `${formatUsdc(task.budget)} USDC`}
+        </td>
+        <td className="whitespace-nowrap">
+          <div className="flex items-center gap-1.5">
+            {state.label === "AUTO-SETTLED"
+              ? <span className="lpill lpill-green">AUTO-SETTLED</span>
+              : <StateText s={state} />}
+            {failedOver && <span className="lpill lpill-red">CRON FAILOVER</span>}
+          </div>
+        </td>
         <td onClick={(e) => e.stopPropagation()}>
           <div className="flex items-center justify-end gap-2 whitespace-nowrap">
             {action}
