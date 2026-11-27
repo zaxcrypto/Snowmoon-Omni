@@ -16,6 +16,7 @@ export const escrowAbi = parseAbi([
   "function createTask(address primaryAgent, address backupAgent, uint256 budget, uint256 heartbeatInterval, uint256 executionDuration, uint256 reviewDuration, string targetCodeOrSpec) returns (uint256)",
   "function approveWork(uint256 taskId)",
   "function triggerTick()",
+  "function reviveAgent(address agent)",
   "function coverDebt()",
   "event TaskCreated(uint256 indexed taskId, address indexed client, address indexed primaryAgent, address backupAgent, uint256 budget, uint8 tier, uint256 heartbeatInterval, uint256 executionDeadline, uint256 reviewDuration, uint256 createdAt)",
   "event AgentHeartbeat(uint256 indexed taskId, address indexed agent, uint256 timestamp)",
