@@ -439,6 +439,24 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask
         <button className="btn btn-sm" onClick={() => onOpenTerminal(task.id)}><Icon name="terminal" size={14} /> Live terminal</button>
       </div>
 
+      {(proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx).length > 0 && (
+        <details className="jr-proof3 mt-2">
+          <summary className="cursor-pointer text-[12px] font-medium text-muted">3-Hop Reactive Proof {(proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx).map((l) => l.kind === "autoRelease" ? "· Settlement" : l.kind === "failover" ? "· Failover" : "").join(" ")}</summary>
+          <div className="mt-2 space-y-2.5">
+            {(proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx).map((l, i) => (
+              <div key={i} className="rounded-xl border border-line bg-white/40 px-3 py-2.5 dark:bg-black/10">
+                <div className="text-[12px] font-semibold text-ink">{l.kind === "autoRelease" ? "Trustless Auto-Settlement" : l.kind === "failover" ? "Reactive Failover Handoff" : l.kind === "escalation" ? "Reactive Escalation" : l.kind}</div>
+                <div className="mt-1.5 space-y-1 text-[11.5px]">
+                  <div className="flex items-center gap-1.5 flex-wrap"><span className="text-muted-2 flex-none w-24">1 · Origin event</span>{l.originTx ? <TxLink hash={l.originTx as never} base={B} /> : <span className="text-muted-2">—</span>}<span className="jr-cap">Basescan</span></div>
+                  <div className="flex items-center gap-1.5 flex-wrap"><span className="text-muted-2 flex-none w-24">2 · Lasna react()</span>{l.reactiveTx ? <TxLink hash={l.reactiveTx as never} base={R} /> : <span className="text-muted-2">—</span>}<span className="jr-cap">Reactscan</span></div>
+                  <div className="flex items-center gap-1.5 flex-wrap"><span className="text-muted-2 flex-none w-24">3 · Callback tx</span>{l.callbackTx ? <TxLink hash={l.callbackTx as never} base={B} /> : <span className="text-muted-2">—</span>}<span className="jr-cap">Basescan</span></div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
       <button className="jr-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <svg className={`jr-chev ${open ? "is-open" : ""}`} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span className={live && s <= 2 ? "jr-shimmer !flex-none" : ""}>{timer}</span>

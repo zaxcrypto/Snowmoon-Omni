@@ -35,7 +35,7 @@ import {
   rpcClient, verifyOnRpc, withBackoff,} from "./circle.js";
 import {
   AgentHalted, PreflightBlocked, encodeCctpSpec, loadCheckpoint, looksCrossChain, noteFailover, parseCctpIntent,
-  parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, setCheckpointNamespace, type CctpFields, type CctpSpec,
+  parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, saveCheckpoint, setCheckpointNamespace, type CctpFields, type CctpSpec,
   geminiFinancialIntent, type WalletContext,
 } from "./cctp.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
@@ -419,6 +419,10 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
   }
 }
 
+/** Seconds after the review deadline lapse that the Reactive CRON sweep gets to settle on-chain
+    before the backend approveWork fallback fires. */
+const REACTIVE_SETTLE_GRACE_SEC = 150;
+
 async function autoSettleTransfer(task: OnchainTask, role: Role) {
   if (!CCTP_ENABLED || task.budget !== 10_000n) return;
   const spec = parseCctpSpec(task.targetCodeOrSpec);
@@ -427,34 +431,91 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
   if (settlingTaskIds.has(taskId)) return;
   settlingTaskIds.add(taskId);
   try {
-    let cp = await loadCheckpoint(taskId);
-    if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
-    const signer = await nativeSigningAccountForAddress(task.client);
-    if (!signer || signer.address.toLowerCase() !== cp.wallet.toLowerCase()) return;
-    await withBackoff(async () => {
-      cp = await loadCheckpoint(taskId);
-      if (!cp || cp.stage !== "DELIVERY_VERIFIED" || cp.settle?.verified) return;
-      let txHash: Hex;
-      if (cp.settle?.tx) {
-        txHash = cp.settle.tx;
-      } else {
-        const approveWorkAbi = [
-          { type: "function", name: "approveWork", stateMutability: "nonpayable", inputs: [{ name: "taskId", type: "uint256" }], outputs: [] },
-        ] as const;
-        const result = await nativeContractCall("base-sepolia", signer, {
-          address: chain.escrow, abi: approveWorkAbi, functionName: "approveWork", args: [task.id],
-        });
-        txHash = result.txHash;
+    const cp0 = await loadCheckpoint(taskId);
+    if (!cp0 || cp0.stage !== "DELIVERY_VERIFIED" || cp0.settle?.verified) return;
+
+    // Reactive-first settlement: once the review window lapses, SnowMoonReactive's CRON-driven sweep
+    // fires the onReviewTimeout callback, which releases the watchdog fee fully on-chain (TaskStatus
+    // AUTO_RELEASED). The backend approveWork is a fallback only — it fires when the reactive path
+    // has had its fair window and the task is still SUBMITTED, and is labeled as such.
+    const reviewDeadline = Number(task.reviewDeadline ?? 0n);
+    const fallbackAtMs = (reviewDeadline + REACTIVE_SETTLE_GRACE_SEC) * 1000;
+    indexer.push("reactive", `#${taskId} delivery verified — trustless settlement window open: Lasna CRON sweep fires onReviewTimeout after the review lapse; backend approves only as fallback`);
+    const overallDeadline = Date.now() + 15 * 60_000;
+
+    for (;;) {
+      const fresh = await chain.getTask(task.id).catch(() => null);
+      const status = fresh ? Number(fresh.status) : Number(task.status);
+      if (status === TaskStatus.AUTO_RELEASED) {
+        // Settled by the Reactive callback itself — grab the callback execution tx from the indexer.
+        let cbTx = indexer.proof(task.id).loops.find((l) => l.kind === "autoRelease")?.callbackTx;
+        if (!cbTx) {
+          // Indexer may lag a few seconds behind the chain read; give it one short chance.
+          await new Promise((r) => setTimeout(r, 6_000));
+          cbTx = indexer.proof(task.id).loops.find((l) => l.kind === "autoRelease")?.callbackTx;
+        }
+        const cp = await loadCheckpoint(taskId);
+        if (cp && !cp.settle?.verified) {
+          cp.settle = { ...(cbTx ? { tx: cbTx, block: "" } : {}), verified: true, by: "Reactive Callback", at: new Date().toISOString() } as never;
+          await saveCheckpoint(cp);
+        }
+        if (cbTx) indexer.noteSettlement(task.id, cbTx);
+        indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC settled via Reactive Callback (trustless, no backend action) — execution complete`);
+        return;
       }
-      const verified = await verifyOnRpc("base-sepolia", txHash);
-      if (!verified.ok) throw new Error(`watchdog fee settlement ${txHash} failed RPC verification`);
-      await recordAutoSettlement(taskId, txHash, verified.block);
-      indexer.noteSettlement(task.id, txHash);
-      indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC auto-settled on-chain — execution complete`);
-    }, 5, (attempt, error) => indexer.push("warn", `#${taskId} watchdog auto-settlement retry ${attempt} (${role}): ${errMsg(error)}`));
+      if (status === TaskStatus.APPROVED) {
+        // Settled through approveWork — either our own fallback below already recorded it, or the client did.
+        const cp = await loadCheckpoint(taskId);
+        if (cp && !cp.settle?.verified && cp.settle?.tx) {
+          cp.settle = { ...cp.settle, verified: true, at: new Date().toISOString() };
+          await saveCheckpoint(cp);
+        }
+        return;
+      }
+      if (status === TaskStatus.REFUNDED) return;
+
+      const now = Date.now();
+      if (now >= fallbackAtMs && status === TaskStatus.SUBMITTED) {
+        // Reactive window exhausted — backend fallback approveWork, clearly labeled.
+        const signer = await nativeSigningAccountForAddress(task.client);
+        if (!signer) return;
+        try {
+          indexer.push("warn", `#${taskId} Reactive auto-settlement did not land within the grace window — backend fallback approving as the client (label: backend fallback)`);
+          const approveWorkAbi = [
+            { type: "function", name: "approveWork", stateMutability: "nonpayable", inputs: [{ name: "taskId", type: "uint256" }], outputs: [] },
+          ] as const;
+          const result = await nativeContractCall("base-sepolia", signer, {
+            address: chain.escrow, abi: approveWorkAbi, functionName: "approveWork", args: [task.id],
+          });
+          const verified = await verifyOnRpc("base-sepolia", result.txHash);
+          if (!verified.ok) throw new Error(`watchdog fee settlement ${result.txHash} failed RPC verification`);
+          const cp = await loadCheckpoint(taskId);
+          if (cp) {
+            cp.settle = { tx: result.txHash, block: verified.block, verified: true, by: "Backend Fallback", at: new Date().toISOString() } as never;
+            await saveCheckpoint(cp);
+          }
+          indexer.noteSettlement(task.id, result.txHash);
+          indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC settled via backend fallback approveWork — execution complete`);
+          return;
+        } catch (e) {
+          const message = errMsg(e);
+          // A race with the Reactive callback surfaces as InvalidStatus — re-check on the next pass.
+          if (!/InvalidStatus|revert/i.test(message)) {
+            indexer.push("alert", `#${taskId} watchdog fee auto-settlement fallback failed: ${message}`);
+            indexer.mcpTrace(task.id, "watchdog fee auto-settlement", () => explainError({ message }));
+            return;
+          }
+        }
+      }
+      if (Date.now() > overallDeadline) {
+        indexer.push("alert", `#${taskId} watchdog fee settlement still pending after 15 minutes — task remains SUBMITTED; the reactive sweep or a manual approveWork can still settle it`);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 12_000));
+    }
   } catch (error) {
     const message = errMsg(error);
-    indexer.push("alert", `#${taskId} watchdog fee auto-settlement failed after retries: ${message}`);
+    indexer.push("alert", `#${taskId} watchdog fee auto-settlement failed: ${message}`);
     indexer.mcpTrace(task.id, "watchdog fee auto-settlement", () => explainError({ message }));
   } finally {
     settlingTaskIds.delete(taskId);
@@ -1127,6 +1188,7 @@ const mcpDeps = {
   push: (level: "info" | "ok" | "warn" | "alert" | "reactive", text: string) => indexer.push(level, text),
   jobs, killPrimary, stoppedByUser,
   sessionOwner, userWalletResponse, circleLockTask,
+  proofFor: (id: bigint) => indexer.proof(id),
 };
 registerMcpKeyRoutes(app, mcpDeps);
 app.all("/mcp", mountMcp(mcpDeps));
