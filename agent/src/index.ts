@@ -438,14 +438,14 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
     // fires the onReviewTimeout callback, which releases the watchdog fee fully on-chain (TaskStatus
     // AUTO_RELEASED). The backend approveWork is a fallback only — it fires when the reactive path
     // has had its fair window and the task is still SUBMITTED, and is labeled as such.
-    const reviewDeadline = Number(task.reviewDeadline ?? 0n);
-    const fallbackAtMs = (reviewDeadline + REACTIVE_SETTLE_GRACE_SEC) * 1000;
     indexer.push("reactive", `#${taskId} delivery verified — trustless settlement window open: Lasna CRON sweep fires onReviewTimeout after the review lapse; backend approves only as fallback`);
     const overallDeadline = Date.now() + 15 * 60_000;
 
     for (;;) {
       const fresh = await chain.getTask(task.id).catch(() => null);
       const status = fresh ? Number(fresh.status) : Number(task.status);
+      const rd = Number(fresh?.reviewDeadline ?? 0n);
+      const fallbackAtMs = rd > 0 ? (rd + REACTIVE_SETTLE_GRACE_SEC) * 1000 : Number.POSITIVE_INFINITY;
       if (status === TaskStatus.AUTO_RELEASED) {
         // Settled by the Reactive callback itself — grab the callback execution tx from the indexer.
         let cbTx = indexer.proof(task.id).loops.find((l) => l.kind === "autoRelease")?.callbackTx;
