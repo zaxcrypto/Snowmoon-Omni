@@ -548,7 +548,12 @@ export async function postCircleExec(
 }
 
 export interface CctpTxStep { circleId?: string; tx?: string; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
+export interface AiRecovery {
+  action: string; doubleBurnPrevented: boolean; reasoning: string; model: string;
+  latencyMs: number; triggeredByTx?: string; decisionHash: string; decidedBy: string; guardrailOverride?: boolean; at: string;
+}
 export interface CctpCheckpoint {
+  aiRecovery?: AiRecovery;
   taskId: string; stage: "PREFLIGHT_OK" | "ESCROW_LOCKED" | "BURN_VERIFIED" | "ATTESTATION_READY" | "MINT_VERIFIED" | "DELIVERY_VERIFIED";
   spec: { mode: "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE"; src: string; dst: string; amount: string; recipient: Address }; wallet: Address;
   quote: { feeBps: number; maxFee: string; burnAmount: string; finality: number };

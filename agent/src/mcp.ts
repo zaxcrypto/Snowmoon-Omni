@@ -19,6 +19,7 @@ import { CCTP_CHAINS, CCTP_CHAIN_IDS, chainBalance, type CctpChainId } from "./c
 import { NATIVE_CHAINS, nativeGasBalance } from "./nativeexec.js";
 import { getUserNativeWallet, type NativeWallet } from "./nativewallet.js";
 import { encodeCctpSpec, chainLabel, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type ChainId, type Preflight } from "./cctp.js";
+import { loadRecovery } from "./airecovery.js";
 import { verifyProofHashes } from "./txverify.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
@@ -279,7 +280,16 @@ export async function reactiveProofMarkdown(
     out.push(`2. Hop 2 — Lasna \`react()\` execution (5318007): ${lasnaLink(l.reactiveTx)}`);
     out.push(`3. Hop 3 — Callback execution (Base Sepolia): ${hopLink("base-sepolia", l.callbackTx)}`);
   }
-  return out.join("\n");
+  const ai = await loadRecovery(taskId).catch(() => null);
+  if (ai) {
+    out.push("", "### AI Recovery Model (on-chain event -> live model)");
+    out.push(`- Trigger: Reactive Failover Callback${ai.triggeredByTx ? ` [\`${ai.triggeredByTx.slice(0, 10)}…${ai.triggeredByTx.slice(-6)}\`](https://sepolia.basescan.org/tx/${ai.triggeredByTx})` : ""} -> live AI recovery decision`);
+    out.push(`- Model: ${ai.model} · latency ${ai.latencyMs}ms · ${ai.decidedBy}${ai.guardrailOverride ? " (guardrail-clamped)" : ""}`);
+    out.push(`- Decision: **${ai.action}** · doubleBurnPrevented=${ai.doubleBurnPrevented}`);
+    out.push(`- Reasoning: "${ai.reasoning}"`);
+    out.push(`- decisionHash (sha256 prompt+response): \`${ai.decisionHash}\``);
+  }
+    return out.join("\n");
 }
 
 const CANCEL_LINE = "[MCP Client Stopped] Connection aborted by user — Primary Agent heartbeats suspended; Reactive Watchdog taking over";
