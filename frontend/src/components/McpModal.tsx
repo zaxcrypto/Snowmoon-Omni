@@ -21,11 +21,11 @@ const CLIENT_TABS: { id: string; label: string; Logo: (p: { size?: number }) => 
     id: "gemini", label: "Gemini",
     Logo: ({ size = 15 }) => <GeminiIcon size={size} />,
     snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
       return `# Gemini (web) — gemini.google.com — verified working
 # 1. Open gemini.google.com -> Settings -> Connectors
 # 2. Click "+ Connect" on a custom / MCP connector
-# 3. Paste this URL (your key is already inside it):
+# 3. Paste your full link (key already inside):
 
 ${url}
 
@@ -38,9 +38,9 @@ ${url}
     id: "claude", label: "Claude",
     Logo: ({ size = 15 }) => <ClaudeIcon size={size} />,
     snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
       return `# claude.ai (web) — easiest
-# Settings -> Connectors -> Add custom connector -> paste:
+# Settings -> Connectors -> Add custom connector -> paste your full link:
 
 ${url}
 
@@ -50,7 +50,7 @@ ${url}
     "snowmoon-omni": {
       "type": "http",
       "url": "${e}",
-      "headers": { "Authorization": "Bearer ${t ?? "sm_mcp_…"}" }
+      "headers": { "Authorization": "Bearer ${t ?? "<your-key>"}" }
     }
   }
 }`;
@@ -60,26 +60,29 @@ ${url}
     id: "chatgpt", label: "ChatGPT",
     Logo: ({ size = 15 }) => <OpenAiIcon size={size} />,
     snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
       return `# ChatGPT — chat.openai.com
-# 1. Settings -> Apps & Connectors -> Advanced -> Developer Mode
-# 2. New App / custom MCP connector -> paste this URL:
+# 1. Settings -> Apps & Connectors -> Advanced -> enable Developer Mode
+# 2. Create app / custom MCP connector -> Server URL: paste your FULL link:
 
 ${url}
 
-# 3. Authentication: none needed (the key is in the URL)
-#    or choose Bearer token and paste your key instead.`;
+# 3. Authentication: select "No authentication" — safe here because
+#    your secret key is already inside the URL itself.
+# 4. Tick "I understand and want to continue" -> Create.
+# NEVER paste the bare /mcp URL — without ?key= it will always be denied.`;
     },
   },
   {
     id: "cursor", label: "Cursor",
     Logo: ({ size = 15 }) => <CursorIcon size={size} />,
     snippet: (e, t) => `# Cursor -> Settings -> MCP -> New MCP Server (~/.cursor/mcp.json)
+# Cursor uses the bare endpoint + Bearer header (no ?key= needed):
 {
   "mcpServers": {
     "snowmoon-omni": {
       "url": "${e}",
-      "headers": { "Authorization": "Bearer ${t ?? "sm_mcp_…"}" }
+      "headers": { "Authorization": "Bearer ${t ?? "<your-key>"}" }
     }
   }
 }`,
@@ -193,16 +196,26 @@ export function McpModal({ agentUrl, owner, signMessage, onClose, initialTab }: 
 
         {hasKey ? (
           <>
-        {/* Step 2 — Endpoint */}
-        <div className="mcp-step">
-          <div className="mcp-step-label"><span className="mcp-step-num">2</span> Connect in Your AI App — pick yours below</div>
-          <div className="flex items-center gap-2">
-            <code className="mono flex-1 truncate rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-xs">{endpoint}</code>
-            <button className="mcp-copy-mini" onClick={() => copy("endpoint", endpoint)}>
-              <Icon name={copied === "endpoint" ? "check" : "copy"} size={13} /> {copied === "endpoint" ? "Copied!" : "Copy"}
-            </button>
+        {/* Step 2 — ready-to-paste full URL with the real key embedded */}
+          <div className="mcp-step">
+            <div className="mcp-step-label"><span className="mcp-step-num">2</span> Connect in Your AI App — copy your personal link</div>
+            {newToken ? (
+              <>
+                <div className="flex items-center gap-2">
+                  <code className="mono flex-1 truncate rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-xs">{`${endpoint}?key=${newToken}`}</code>
+                  <button className="mcp-copy-mini" onClick={() => copy("endpoint", `${endpoint}?key=${newToken}`)}>
+                    <Icon name={copied === "endpoint" ? "check" : "copy"} size={13} /> {copied === "endpoint" ? "Copied!" : "Copy"}
+                  </button>
+                </div>
+                <p className="mt-2 text-[11.5px] leading-relaxed text-muted">This is your <b>full personal link</b> — the key is already inside it. Paste this exact link in Gemini, Claude or ChatGPT. The bare endpoint without <code className="mono">?key=</code> will always be denied.</p>
+              </>
+            ) : (
+              <div className="rounded-xl border border-dashed border-line px-3.5 py-3 text-xs text-muted">
+                Generate your key in Step 1 first — your ready-to-paste link (with the key inside) will appear here.
+                {keys && keys.length > 0 && <> You already have an active key — use the one you saved, or generate a fresh one above.</>}
+              </div>
+            )}
           </div>
-        </div>
 
         {/* Step 3 — AI client setup */}
         <div className="mcp-step">

@@ -910,7 +910,7 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 .mcp-client-tab svg { flex: none; }
 .mcp-code-wrap { position: relative; margin-top: 10px; }
 .mcp-code {
-  overflow-x: auto; padding: 16px; padding-right: 70px; border-radius: 13px; border: 1px solid var(--border);
+  overflow-x: auto; text-align: left; padding: 12px 16px; padding-right: 70px; border-radius: 13px; border: 1px solid var(--border);
   background: var(--well); color: var(--text-2); font-size: 11px; line-height: 1.65; white-space: pre;
 }
 .mcp-code-copy {
