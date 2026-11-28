@@ -6,7 +6,6 @@ import { AgentControl } from "@/components/AgentControl";
 import { AuditsLedger } from "@/components/AuditsLedger";
 import { Header } from "@/components/Header";
 import { FloatView } from "@/components/FloatView";
-import { ProofLedgerView } from "@/components/ProofLedgerView";
 import { Rail, type View } from "@/components/Rail";
 import { ReactiveStatus } from "@/components/ReactiveStatus";
 import { TerminalDrawer } from "@/components/TerminalDrawer";
@@ -103,7 +102,6 @@ export default function Page() {
               {view === "ledger" && (
                 <div className="space-y-5">
                   <AuditsLedger key={profile.id} onOpenLive={openTask} />
-                  <ProofLedgerView key={profile.id} />
                 </div>
               )}
               {view === "float" && <FloatView />}
