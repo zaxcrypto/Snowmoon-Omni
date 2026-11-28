@@ -251,6 +251,9 @@ export class RuleEngine {
         abi: watcherAbi,
         functionName: "watchWallet",
         args: [wallet],
+        // Lasna nodes reject zero-tip transactions ("gas tip cap 0, minimum needed 1") yet report
+        // maxPriorityFeePerGas=0 in fee estimation — pin a minimal nonzero tip explicitly.
+        maxPriorityFeePerGas: 1_000_000_000n,
       });
       const receipt = await this.lasnaClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
       if (receipt.status === "success") {
@@ -281,7 +284,22 @@ export class RuleEngine {
     }
   }
 
+  private lastWatchSweep = 0;
+
+  /** Re-arm watcher subscriptions for ACTIVE rules whose wallets never got subscribed (self-healing). */
+  private async sweepWatched(): Promise<void> {
+    if (!this.adminWallet || Date.now() - this.lastWatchSweep < 60_000) return;
+    this.lastWatchSweep = Date.now();
+    try {
+      const rows = await dbQuery<{ owner_wallet: string }>(`select distinct owner_wallet from automation_rules where status in ('ACTIVE','PAUSED')`);
+      for (const row of rows) {
+        await this.ensureWatched(row.owner_wallet as Address).catch(() => {});
+      }
+    } catch { /* next sweep retries */ }
+  }
+
   private async scanOnce(): Promise<void> {
+    void this.sweepWatched().catch(() => {});
     const latest = await this.lasnaClient.getBlockNumber();
     const cursorRaw = await kvGet("rules:lasna:cursor");
     const cursor = cursorRaw ? BigInt(cursorRaw) : WATCHER_DEPLOY_BLOCK;
