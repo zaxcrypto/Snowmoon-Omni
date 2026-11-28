@@ -12,6 +12,7 @@ import { getUserNativeWallet, nativeSigningAccountForAddress, ownerForNativeWall
 import type { PrivateKeyAccount } from "viem/accounts";
 import { kvGet, kvSet } from "./db.js";
 import { escrowAbi } from "./chainClient.js";
+import { autoRevivePrimaryIfNeeded } from "./autorevive.js";
 import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
 
 export const CCTP_SPEC_TAG = "[snowmoon:cctp]";
@@ -541,6 +542,9 @@ export async function runPreflight(input: CctpFields, ambiguous: string[] = [], 
   add("fields", "Transfer fields and supported route", fieldProblems.length ? "fail" : "pass",
     fieldProblems.length ? fieldProblems.join(" ") : mode === "DIRECT_TRANSFER" ? "Direct transfer fields are complete." : "Bridge fields name two supported chains.");
 
+  // Testnet auto-revive: clear a stale quarantine before the verdict so a failover-tested Primary
+  // never blocks a new task (no-op on mainnet or when the admin key is not configured).
+  await autoRevivePrimaryIfNeeded("pre-flight check").catch(() => false);
   const agents = await workerAgentStatus();
   const quarantinedRoles = [agents.primary.quarantined ? "Primary" : "", agents.backup.quarantined ? "Backup" : ""].filter(Boolean);
   add("agents", "Worker agents active (not quarantined)",

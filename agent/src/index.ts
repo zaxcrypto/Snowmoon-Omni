@@ -40,6 +40,7 @@ import {
   geminiFinancialIntent, type WalletContext,
 } from "./cctp.js";
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
+import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
 
@@ -81,6 +82,18 @@ const settlingTaskIds = new Set<string>();
 let settlementSweepComplete = false;
 const startedAt = Date.now();
 const indexer = new EscrowIndexer(loadIndexerConfig(process.env, chain.escrow, chain.addresses, REPORT_DIR));
+const autoReviveInit = initAutoRevive({
+  escrow: chain.escrow,
+  primary: chain.addresses.primary,
+  rpcUrl: chain.profile.baseRpcUrl,
+  push: (level, text) => indexer.push(level, text),
+});
+if (!autoReviveInit.enabled) indexer.push("info", `auto-revive inactive: ${autoReviveInit.reason}`);
+
+/** Schedule the 30s post-settlement auto-revive when this task failed over (no-op otherwise). */
+function maybeSchedulePostSettleRevive(taskId: string, cp: { failover?: unknown } | null): void {
+  schedulePostSettlementRevive(taskId, Boolean(cp?.failover));
+}
 const treasury = new Treasury(chain, path.resolve(process.env.DATA_DIR || "data"),
   (process.env.SPECIALIST_URL || `http://127.0.0.1:${PORT}`).replace(/\/+$/, ""), (level, text) => indexer.push(level, text),
   Number(process.env.ESCALATION_TIMEOUT_MS) || 300_000);
@@ -500,6 +513,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
         }
         if (cbTx) indexer.noteSettlement(task.id, cbTx);
         indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC settled via Reactive Callback (trustless, no backend action) — execution complete`);
+        maybeSchedulePostSettleRevive(taskId, cp);
         return;
       }
       if (status === TaskStatus.APPROVED) {
@@ -509,6 +523,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
           cp.settle = { ...cp.settle, verified: true, at: new Date().toISOString() };
           await saveCheckpoint(cp);
         }
+        maybeSchedulePostSettleRevive(taskId, cp);
         return;
       }
       if (status === TaskStatus.REFUNDED) return;
@@ -535,6 +550,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
           }
           indexer.noteSettlement(task.id, result.txHash);
           indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC settled via backend fallback approveWork — execution complete`);
+          maybeSchedulePostSettleRevive(taskId, cp);
           return;
         } catch (e) {
           const message = errMsg(e);
@@ -1012,6 +1028,9 @@ export async function circleLockTask(owner: Address, wallet: NativeWallet, param
   }
   lockingOwners.add(ownerKey);
   try {
+    // Testnet auto-revive safety net: if the Primary is still quarantined, revive it on-chain first
+    // so locking proceeds seamlessly (no-op on mainnet or when the key is not configured).
+    await autoRevivePrimaryIfNeeded("pre-lock safety check before creating a new task").catch(() => false);
     const quarantine = await Promise.all([primary, backup].filter((a) => a !== zeroAddress).map((a) =>
       chain.publicClient.readContract({ address: chain.escrow, abi: escrowAbi, functionName: "quarantined", args: [a] })));
     if (quarantine.some(Boolean)) {
