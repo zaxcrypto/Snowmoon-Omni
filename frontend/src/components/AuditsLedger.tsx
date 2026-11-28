@@ -405,17 +405,21 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
       </div>
     );
   }
-  const acts = [
-    { label: "1 · Lock", hash: proof?.createdTx, base: profile.basescanUrl },
-    { label: "2 · Escalation", hash: esc?.requestTx, base: profile.basescanUrl },
-    { label: esc?.declined ? "3 · Reactive · declined" : "3 · Reactive → advance", hash: loop?.reactiveTx, base: profile.reactscanUrl, extra: esc?.advanceTx },
-    { label: "4 · x402 specialist", hash: esc?.specialistTx, base: profile.basescanUrl },
-    { label: "5 · Settlement", hash: proof?.settledTx, base: profile.basescanUrl },
-  ];
+  type Act = { label: string; hash?: string; base: string; extra?: string };
+  const acts: Act[] = [{ label: "1 · Lock", hash: proof?.createdTx, base: profile.basescanUrl }];
+  if (esc?.requestTx) acts.push({ label: "2 · Escalation", hash: esc.requestTx, base: profile.basescanUrl });
+  if (loop?.reactiveTx) acts.push({ label: esc?.declined ? "3 · Reactive · declined" : "3 · Reactive → advance", hash: loop.reactiveTx, base: profile.reactscanUrl, extra: esc?.advanceTx });
+  if (esc?.specialistTx) acts.push({ label: `${acts.length + 1} · x402 specialist`, hash: esc.specialistTx, base: profile.basescanUrl });
+  acts.push({ label: `${acts.length + 1} · Settlement`, hash: proof?.settledTx, base: profile.basescanUrl });
+  const waterfall = esc?.repaid && esc.agentNet
+    ? `FloatPool waterfall: pool repaid ${formatUsdc(BigInt(esc.repaid))} USDC first · agent net ${formatUsdc(BigInt(esc.agentNet))} USDC`
+    : esc?.principal && !proof?.settledTx
+      ? `Open advance: ${formatUsdc(BigInt(esc.principal))} USDC + ${formatUsdc(BigInt(esc.fee ?? "0"))} fee, repaid first at settlement`
+      : "";
   return (
     <div className="xcard">
-      <div className="xcard-title">5-act proof ledger</div>
-      <div className="grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-5">
+      <div className="xcard-title">{esc?.requestTx ? "5-act proof ledger" : "Proof timeline"}</div>
+      <div className="grid grid-cols-2 gap-x-6 gap-y-2" style={{ gridTemplateColumns: `repeat(${Math.min(acts.length, 5)}, minmax(0, 1fr))` }}>
         {acts.map((a) => (
           <div key={a.label} className="min-w-0">
             <div className="text-[11px] text-muted-2">{a.label}</div>
@@ -426,14 +430,12 @@ function FiveActs({ task, proof }: { task: Task; proof?: Proof }) {
           </div>
         ))}
       </div>
-      <div className="mt-2 text-xs text-muted">
-        {esc?.repaid && esc.agentNet
-          ? `FloatPool waterfall: pool repaid ${formatUsdc(BigInt(esc.repaid))} USDC first · agent net ${formatUsdc(BigInt(esc.agentNet))} USDC`
-          : esc?.principal && !proof?.settledTx
-            ? `Open advance: ${formatUsdc(BigInt(esc.principal))} USDC + ${formatUsdc(BigInt(esc.fee ?? "0"))} fee, repaid first at settlement`
-            : isSettled(task) ? "No FloatPool advance: the agent received the full budget" : "No FloatPool advance on this task"}
-        {failover && <> · Reactive failover <TxLink hash={failover.callbackTx} base={profile.basescanUrl} /></>}
-      </div>
+      {(waterfall || failover) && (
+        <div className="mt-2 text-xs text-muted">
+          {waterfall}
+          {failover && <>{waterfall ? " · " : ""}Reactive failover <TxLink hash={failover.callbackTx} base={profile.basescanUrl} /></>}
+        </div>
+      )}
     </div>
   );
 }
