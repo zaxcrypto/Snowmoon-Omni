@@ -570,7 +570,30 @@ function Journey({ task, lockHash, capability, isLast, onOpenTerminal, onNewTask
       {!isCctp && s === 3 && !isClient && !dispute && <p className="mt-2 text-[11px] text-muted-2">Connect the wallet that locked this task to accept or reject.</p>}
       {!isCctp && tx.pending && <p className="mt-2 text-xs text-muted">Confirm in your wallet. Settling pays the FloatPool back first, then the agent…</p>}
 
-      {isCctp && s === 3 && settlingWatchdog && <div className="jr-note mt-3">Settling watchdog fee…</div>}
+      {isCctp && s === 3 && settlingWatchdog && (
+        <section className="jr-review mt-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <b>Funds Delivered{transferSpec?.mode === "CROSS_CHAIN_BRIDGE" ? ` on ${lbl(transferSpec.dst)}` : ""}</b>
+            <span className="pill pill-on">Delivery Verified</span>
+            {cp?.failover?.callbackTx || failover?.callbackTx ? <span className="pill pill-on">Reactive Failover Verified</span> : null}
+          </div>
+          <div className="mt-2 text-[13px]"><b>{transferSpec?.amount} USDC</b> already arrived at the recipient — only the 0.01 USDC watchdog fee settlement remains.</div>
+          <div className="mt-2 grid gap-1.5 text-[12px]">
+            {transferSpec?.mode === "CROSS_CHAIN_BRIDGE" && cp?.burn?.verified && cp.burn.tx && <div>Burn Tx · <TxLink hash={cp.burn.tx} base={SRC} /></div>}
+            {(cp?.failover?.callbackTx || failover?.callbackTx) && <div>Reactive Callback Tx · <TxLink hash={(cp?.failover?.callbackTx ?? failover?.callbackTx)!} base={B} /></div>}
+            {transferSpec?.mode === "CROSS_CHAIN_BRIDGE" && cp?.mint?.verified && cp.mint.tx && <div>Mint Tx · <TxLink hash={cp.mint.tx} base={DST} /></div>}
+            {cp?.delivery?.verified && cp.delivery.tx && <div>Delivery Tx · <TxLink hash={cp.delivery.tx} base={transferSpec?.mode === "DIRECT_TRANSFER" ? SRC : DST} /></div>}
+          </div>
+          <div className="jr-note mt-2.5 flex items-center gap-2">
+            <span className="settle-pulse" aria-hidden="true" />
+            {Number(task.reviewDeadline) > 0
+              ? reviewLeft > 0
+                ? <>Trustless settlement — on-chain review window: <b className="mono">{reviewLeft}s</b> remaining, then Lasna CRON auto-settles the 0.01 USDC watchdog fee. No backend action needed.</>
+                : <>Review window elapsed on-chain — awaiting the Lasna CRON auto-release callback (lands within seconds of the next ~10s tick)…</>
+              : <>Finalizing delivery on-chain…</>}
+          </div>
+        </section>
+      )}
       {isCctp && settled && (
         <section className="jr-review mt-3">
           <div className="flex flex-wrap items-center gap-2">

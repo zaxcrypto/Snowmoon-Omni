@@ -29,7 +29,7 @@ const TOKEN_RE = /^Bearer (sm_mcp_[0-9a-f]{48})$/;
 const CONFIRM_TTL_MS = 120_000;
 const RATE_LIMIT_PER_MIN = 120;
 const MCP_WATCHDOG_USDC = "0.01";
-const MCP_TIMERS = { heartbeat: 60, execution: 1800, review: 45 };
+const MCP_TIMERS = { heartbeat: 30, execution: 1800, review: 15 };
 
 export interface McpJob { taskId: bigint; role: string; phase: string }
 

@@ -102,7 +102,7 @@ export const USDC_DECIMALS = 6;
 export const MINT_AMOUNT = 1_000_000_000n; // 1,000 USDC
 
 export const TIMER_PRESETS = {
-  fast: { label: "Demo Fast-Mode", detail: "60s heartbeat · 120s review", heartbeat: 60, execution: 300, review: 120 },
+  fast: { label: "Demo Fast-Mode", detail: "30s heartbeat · 20s review", heartbeat: 30, execution: 300, review: 20 },
   standard: { label: "Standard", detail: "5m heartbeat · 24h review", heartbeat: 300, execution: 3600, review: 86400 },
 } as const;
 export type TimerPreset = keyof typeof TIMER_PRESETS;
