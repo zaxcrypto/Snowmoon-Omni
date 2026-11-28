@@ -8,9 +8,10 @@ import { useNetwork } from "@/lib/network-provider";
 
 function ReviveOnchainButton({ data }: { data: AgentStatus }) {
   const { profile } = useNetwork();
-  const { isConnected } = useAccount();
+  const { isConnected, address } = useAccount();
   const tick = useTx();
   const control = useAgentControl();
+  const notAdmin = isConnected && address && data.escrowAdmin && address.toLowerCase() !== data.escrowAdmin.toLowerCase();
   return (
     <>
       <button
@@ -28,6 +29,8 @@ function ReviveOnchainButton({ data }: { data: AgentStatus }) {
         Primary is quarantined on-chain after missed heartbeats. One wallet signature from the escrow admin
         {data.escrowAdmin ? ` (${shortAddr(data.escrowAdmin)})` : ""} revives it; new tasks cannot lock until then.
       </p>
+      {!isConnected && <p className="mt-1.5 text-xs font-medium text-ink">Connect the escrow admin wallet first — the Connect Wallet button is at the top-right of the page.</p>}
+      {notAdmin && <p className="mt-1.5 text-xs font-medium text-amber-500">Connected wallet {shortAddr(address ?? undefined)} is not the escrow admin — switch to {shortAddr(data.escrowAdmin ?? undefined)} in your wallet before signing or the transaction will revert.</p>}
       {tick.error && <p className="mt-1.5 text-xs text-neg">{tick.error}</p>}
     </>
   );
