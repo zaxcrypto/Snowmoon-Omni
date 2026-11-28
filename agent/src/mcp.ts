@@ -21,6 +21,7 @@ import { getUserNativeWallet, type NativeWallet } from "./nativewallet.js";
 import { encodeCctpSpec, chainLabel, loadCheckpoint, parseCctpSpec, runPreflight, type CctpFields, type ChainId, type Preflight } from "./cctp.js";
 import { loadRecovery } from "./airecovery.js";
 import { verifyProofHashes } from "./txverify.js";
+import { loopLatency } from "./latency.js";
 import { describeHealth, rcHealth, type RnkNetwork } from "./reactiveMcp.js";
 import { TaskStatus } from "./chainClient.js";
 
@@ -48,6 +49,12 @@ export interface McpDeps {
   proofFor?: (id: bigint) => { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] };
   sessionOwner: (req: express.Request) => Promise<Address | null>;
   userWalletResponse: (owner: Address) => Promise<unknown>;
+  rules?: {
+    create: (owner: Address, params: Record<string, unknown>) => Promise<{ ok: true; rule: Record<string, unknown> } | { ok: false; error: string }>;
+    list: (owner: Address) => Promise<Record<string, unknown>[]>;
+    toggle: (id: string, owner: Address, paused: boolean) => Promise<{ ok: boolean; error?: string }>;
+    remove: (id: string, owner: Address) => Promise<{ ok: boolean; error?: string }>;
+  };
   circleLockTask: (
     owner: Address,
     wallet: NativeWallet,
@@ -279,6 +286,10 @@ export async function reactiveProofMarkdown(
     out.push(hop1);
     out.push(`2. Hop 2 — Lasna \`react()\` execution (5318007): ${lasnaLink(l.reactiveTx)}`);
     out.push(`3. Hop 3 — Callback execution (Base Sepolia): ${hopLink("base-sepolia", l.callbackTx)}`);
+    const lat = await loopLatency({ kind: l.label, originTx: l.originTx, reactiveTx: l.reactiveTx, callbackTx: l.callbackTx, originChainId: l.originChainId }).catch(() => null);
+    if (lat) {
+      out.push(`- Latency (real RPC block timestamps): origin→react **${lat.originToReactSec}s** · react→callback **${lat.reactToCallbackSec}s** · total loop **${lat.totalReactiveLoopSec}s**`);
+    }
   }
   const ai = await loadRecovery(taskId).catch(() => null);
   if (ai) {
@@ -582,6 +593,84 @@ export function mountMcp(deps: McpDeps) {
         if (spent + parseUnits(budget, 6) > parseUnits(key.dailyUsdc, 6)) return fail(`Daily cap of ${key.dailyUsdc} USDC would be exceeded.`);
         return await runLocked(extra, { kind: "audit", target, budget, label: `Audit ${target.slice(0, 80)}`, owner: owner.toLowerCase(), exp: Date.now() }, wallet, req, () => resRef.gone);
       } catch (e) { return fail(`Audit failed: ${errMsg(e).slice(0, 300)}`); }
+    });
+
+    server.registerTool("create_automation_rule", {
+      title: "Create an autonomous automation rule",
+      description:
+        "Set-it-and-forget-it: arms a persistent rule that fires autonomously when a real USDC deposit lands in the owner's SnowMoon wallet on Base Sepolia. " +
+        "The Reactive Network watcher on Lasna picks up the deposit on-chain and SnowMoon executes the pipeline with zero manual clicks — " +
+        "protected by CRON failover, the AI recovery model and trustless auto-settlement. Never moves funds at creation time.",
+      inputSchema: {
+        triggerType: z.enum(["BALANCE_ABOVE", "INCOMING_TRANSFER_ABOVE"]).describe("BALANCE_ABOVE: fire when the wallet balance passes the threshold; INCOMING_TRANSFER_ABOVE: fire when a single deposit is at least the threshold."),
+        thresholdAmount: z.string().describe("USDC decimal string, minimum 0.5 — e.g. \"50\" for production, down to \"0.5\" for testing."),
+        actionType: z.enum(["BRIDGE_AND_SEND", "DIRECT_TRANSFER"]).describe("BRIDGE_AND_SEND: CCTP V2 bridge Base Sepolia → Unichain Sepolia then deliver; DIRECT_TRANSFER: same-chain send on Base Sepolia."),
+        amountMode: z.enum(["EXCESS_ABOVE_THRESHOLD", "FIXED_AMOUNT", "FULL_BALANCE"]).describe("How much to move when the rule fires."),
+        fixedAmount: z.string().optional().describe("Required for FIXED_AMOUNT — decimal string, e.g. \"0.15\"."),
+        recipientInput: z.string().describe("0x… address OR a real ENS name (e.g. vitalik.eth) — resolved live on Ethereum mainnet; creation fails cleanly if it does not resolve."),
+        mode: z.enum(["ONE_TIME", "RECURRING"]).describe("ONE_TIME completes after one successful run; RECURRING keeps firing with the cooldown."),
+        cooldownSeconds: z.number().optional().describe("Minimum seconds between runs (min 60, default 3600)."),
+        maxSingleTxCap: z.string().optional().describe("Safety cap per execution in USDC (default \"1\")."),
+      },
+    }, async (args) => {
+      try {
+        if (!deps.rules) return fail("Automation rules are not enabled on this deployment.");
+        const result = await deps.rules.create(owner, args as Record<string, unknown>);
+        if (!result.ok) return fail(`**Rule rejected** — ${result.error}`);
+        const r = result.rule as Record<string, unknown>;
+        return text(`### Automation rule armed \u2014 ${r.id}\n` +
+          `- When: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on Base Sepolia\n` +
+          `- Then: ${args.actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} ${args.amountMode === "FIXED_AMOUNT" ? `**${args.fixedAmount} USDC**` : args.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above threshold"} ${args.actionType === "BRIDGE_AND_SEND" ? "to Unichain Sepolia" : "on Base Sepolia"} for \`${r.resolvedRecipient}\`${r.ensName ? ` (ENS: ${r.ensName})` : ""}\n` +
+          `- Mode: ${args.mode} · cap ${args.maxSingleTxCap ?? "1"} USDC/tx · cooldown ${args.cooldownSeconds ?? 3600}s\n` +
+          `- Status: **ACTIVE** — the Lasna watcher subscription is armed on-chain; the rule survives redeploys and fires autonomously days or weeks later.`);
+      } catch (e) { return fail(`Rule creation failed: ${errMsg(e).slice(0, 240)}`); }
+    });
+
+    server.registerTool("list_automation_rules", {
+      title: "List automation rules",
+      description: "Lists the owner's persistent automation rules with live USDC balance vs threshold progress, status, execution counts and linked task IDs.",
+      inputSchema: {},
+    }, async () => {
+      try {
+        if (!deps.rules) return fail("Automation rules are not enabled on this deployment.");
+        const rules = await deps.rules.list(owner);
+        if (!rules.length) return text("No automation rules yet — create one with `create_automation_rule`.");
+        const lines = rules.map((r) => {
+          const pct = typeof r.progressPct === "number" ? ` · ${r.progressPct}% of threshold` : "";
+          const task = typeof r.lastTaskId === "string" ? ` · last run task #${r.lastTaskId}` : "";
+          return `- **${r.id}** [${r.status}] ${r.triggerType} ${r.thresholdAmount} USDC → ${r.actionType} ${r.amountMode === "FIXED_AMOUNT" ? `${r.fixedAmount} USDC` : r.amountMode} to \`${r.resolvedRecipient}\`${r.ensName ? ` (${r.ensName})` : ""} · balance ${r.liveBalance ?? "?"} USDC${pct} · runs ${r.executionCount}${task}`;
+        });
+        return text(`### Automation rules (${rules.length})\n` + lines.join("\n"));
+      } catch (e) { return fail(`Listing failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
+    server.registerTool("toggle_automation_rule", {
+      title: "Pause or resume an automation rule",
+      description: "Pauses or resumes an existing automation rule by ID. Pausing never touches funds; a paused rule simply does not fire.",
+      inputSchema: {
+        ruleId: z.string().describe("Rule ID, e.g. rule_ab12cd34."),
+        action: z.enum(["pause", "resume"]),
+      },
+    }, async (args) => {
+      try {
+        if (!deps.rules) return fail("Automation rules are not enabled on this deployment.");
+        const result = await deps.rules.toggle(args.ruleId, owner, args.action === "pause");
+        if (!result.ok) return fail(result.error ?? "unknown rule");
+        return text(`Rule ${args.ruleId} ${args.action === "pause" ? "**PAUSED**" : "**ACTIVE** again"}.`);
+      } catch (e) { return fail(`Toggle failed: ${errMsg(e).slice(0, 200)}`); }
+    });
+
+    server.registerTool("delete_automation_rule", {
+      title: "Delete an automation rule",
+      description: "Permanently deletes an automation rule by ID. Never touches funds — the rule simply stops existing.",
+      inputSchema: { ruleId: z.string().describe("Rule ID, e.g. rule_ab12cd34.") },
+    }, async (args) => {
+      try {
+        if (!deps.rules) return fail("Automation rules are not enabled on this deployment.");
+        const result = await deps.rules.remove(args.ruleId, owner);
+        if (!result.ok) return fail(result.error ?? "unknown rule");
+        return text(`Rule ${args.ruleId} deleted.`);
+      } catch (e) { return fail(`Delete failed: ${errMsg(e).slice(0, 200)}`); }
     });
 
     server.registerTool("get_task_status", {

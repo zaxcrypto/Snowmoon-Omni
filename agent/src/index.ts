@@ -19,6 +19,7 @@ import {
 import type { SourceFile } from "./capabilities.js";
 import { EscrowIndexer, loadIndexerConfig } from "./indexer.js";
 import { verifyProofHashes } from "./txverify.js";
+import { loopLatency } from "./latency.js";
 import { NearAiRouter, SourceUnreachableError, intakeGate, loadRouterConfig, type AuditResult } from "./nearAiRouter.js";
 import { mergeSpecialistReport, Treasury, type SpecialistResult } from "./treasury.js";
 import {
@@ -41,6 +42,8 @@ import {
 } from "./cctp.js";
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
+import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC } from "./ruleengine.js";
+import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
 
@@ -89,6 +92,23 @@ const autoReviveInit = initAutoRevive({
   push: (level, text) => indexer.push(level, text),
 });
 if (!autoReviveInit.enabled) indexer.push("info", `auto-revive inactive: ${autoReviveInit.reason}`);
+
+const rawAdminKey = (process.env.TESTNET_ESCROW_ADMIN_PRIVATE_KEY ?? "").trim();
+const adminKeyHex = rawAdminKey
+  ? ((rawAdminKey.startsWith("0x") ? rawAdminKey : `0x${rawAdminKey}`) as Hex)
+  : undefined;
+const ruleEngine = new RuleEngine({
+  push: (level, text) => indexer.push(level, text),
+  baseRpcUrl: chain.profile.baseRpcUrl,
+  lasnaRpcUrl: NETWORK_PROFILE.reactiveRpcUrl,
+  usdcAddress: (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc) as Address,
+  agents: chain.addresses,
+  timers: { heartbeat: 30, execution: 1800, review: 15 },
+  lockTask: (owner, wallet, params, lockId) => circleLockTask(owner, wallet, params, lockId),
+  walletForOwner: (owner) => getUserNativeWallet(owner),
+  spawnExecution: (taskId) => void consider(taskId).catch((e) => log("system", `rule-triggered exec spawn failed: ${errMsg(e)}`)),
+  loadCheckpoint: (taskId) => loadCheckpoint(taskId),
+}, adminKeyHex && /^0x[0-9a-fA-F]{64}$/.test(adminKeyHex) ? adminKeyHex : undefined);
 
 /** Schedule the 30s post-settlement auto-revive when this task failed over (no-op otherwise). */
 function maybeSchedulePostSettleRevive(taskId: string, cp: { failover?: unknown } | null): void {
@@ -631,6 +651,7 @@ async function watch() {
   // Boot-time self-heal: a redeploy can lose the 30s post-settlement timer, so if the Primary is
   // still quarantined when the service comes up, revive it on-chain right away (testnet only).
   void autoRevivePrimaryIfNeeded("service startup self-heal check").catch(() => false);
+  if (CCTP_ENABLED) ruleEngine.start();
   if (!SKIP_EXISTING) await resumeOpenTasks();
   else await sweepSubmittedTransfers();
   indexer.onWork = (id) => void consider(id).catch((e) => log("system", `consider #${id} failed: ${errMsg(e)}`));
@@ -1235,6 +1256,59 @@ app.post("/tasks/:taskId/stop", async (req, res) => {
   indexer.push("reactive", `#${id} Reactive watchdog on ${NETWORK_PROFILE.name === "base" ? "Reactive 1597" : "Lasna 5318007"} is now counting the heartbeat timeout; a miss records a strike and fails over to the Backup Agent`);
   res.json(statusBody());
 });
+// ───────────────────────── Automations (Set It & Forget It rules) ─────────────────────────
+app.get("/automations", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  try {
+    const rules = await ruleEngine.listRules(owner);
+    const wallet = await getUserNativeWallet(owner);
+    let balanceRaw = 0n;
+    if (wallet) {
+      balanceRaw = await chain.usdcBalance(wallet.address).catch(() => 0n);
+    }
+    res.json({ rules: await Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw))), minThreshold: MIN_THRESHOLD_USDC });
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
+});
+
+app.post("/automations", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  try {
+    const result = await ruleEngine.createRule(owner, (req.body ?? {}) as Record<string, unknown>);
+    if (!result.ok) { res.status(400).json({ error: result.error }); return; }
+    res.json({ rule: result.rule });
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
+});
+
+app.post("/automations/:id/toggle", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const paused = Boolean((req.body ?? {}).paused);
+  const result = await ruleEngine.setRulePaused(String(req.params.id), owner, paused);
+  if (!result.ok) { res.status(400).json({ error: result.error }); return; }
+  res.json({ ok: true });
+});
+
+app.post("/automations/:id/delete", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const result = await ruleEngine.deleteRule(String(req.params.id), owner);
+  if (!result.ok) { res.status(400).json({ error: result.error }); return; }
+  res.json({ ok: true });
+});
+
+app.get("/automations/resolve", async (req, res) => {
+  const input = String(req.query.input ?? "");
+  if (!input.trim()) { res.status(400).json({ error: "input required" }); return; }
+  const resolved = await resolveRecipient(input);
+  res.json({ resolved: resolved ? { address: resolved.address, ensName: resolved.ensName ?? null } : null });
+});
+
 app.post("/demo/crash-after-burn", (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "testnet only" }); return; }
   crashAfterBurn = (req.body ?? {}).enabled !== false;
@@ -1254,6 +1328,20 @@ const mcpDeps = {
   jobs, killPrimary, stoppedByUser,
   sessionOwner, userWalletResponse, circleLockTask,
   proofFor: (id: bigint) => indexer.proof(id),
+  rules: {
+    create: async (owner: Address, params: Record<string, unknown>) => {
+      const r = await ruleEngine.createRule(owner, params);
+      return r.ok ? { ok: true as const, rule: r.rule as unknown as Record<string, unknown> } : { ok: false as const, error: r.error };
+    },
+    list: async (owner: Address) => {
+      const rules = await ruleEngine.listRules(owner);
+      const wallet = await getUserNativeWallet(owner);
+      const balanceRaw = wallet ? await chain.usdcBalance(wallet.address).catch(() => 0n) : 0n;
+      return Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw)));
+    },
+    toggle: (id: string, owner: Address, paused: boolean) => ruleEngine.setRulePaused(id, owner, paused),
+    remove: (id: string, owner: Address) => ruleEngine.deleteRule(id, owner),
+  },
 };
 registerMcpKeyRoutes(app, mcpDeps);
 app.all("/mcp", mountMcp(mcpDeps));
@@ -1391,8 +1479,12 @@ app.get("/proof", async (_req, res) => {
 app.get("/proof/:taskId", async (req, res) => {
   if (!/^\d+$/.test(req.params.taskId)) { res.status(400).json({ error: "invalid task id" }); return; }
   const proof = indexer.proof(BigInt(req.params.taskId));
-  const verified = await verifyProofHashes(proof as never).catch(() => proof);
-  res.json({ ready: indexer.ready, ...(verified as object) });
+  const verified = await verifyProofHashes(proof as never).catch(() => proof) as typeof proof;
+  const loops = await Promise.all((verified.loops ?? []).map(async (l) => ({
+    ...l,
+    latency: await loopLatency(l).catch(() => null) ?? undefined,
+  })));
+  res.json({ ready: indexer.ready, ...(verified as object), loops });
 });
 const SETTLED_STATUSES = new Set([4, 5]);
 const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);
