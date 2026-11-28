@@ -628,6 +628,9 @@ async function consider(taskId: bigint) {
 }
 
 async function watch() {
+  // Boot-time self-heal: a redeploy can lose the 30s post-settlement timer, so if the Primary is
+  // still quarantined when the service comes up, revive it on-chain right away (testnet only).
+  void autoRevivePrimaryIfNeeded("service startup self-heal check").catch(() => false);
   if (!SKIP_EXISTING) await resumeOpenTasks();
   else await sweepSubmittedTransfers();
   indexer.onWork = (id) => void consider(id).catch((e) => log("system", `consider #${id} failed: ${errMsg(e)}`));
