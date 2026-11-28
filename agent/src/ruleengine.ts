@@ -371,10 +371,19 @@ export class RuleEngine {
         return;
       }
 
-      // Execution amount per mode, hard-capped.
+      // Execution amount per mode, hard-capped. A FIXED_AMOUNT above the safety cap is a
+      // misconfiguration — the run is blocked outright (never silently sends a different amount).
+      // Dynamic modes (EXCESS/FULL) are clamped down to the cap instead.
       const capRaw = parseUnits(rule.maxSingleTxCap, 6);
       let execRaw: bigint;
-      if (rule.amountMode === "FIXED_AMOUNT") execRaw = parseUnits(rule.fixedAmount!, 6);
+      if (rule.amountMode === "FIXED_AMOUNT") {
+        execRaw = parseUnits(rule.fixedAmount!, 6);
+        if (execRaw > capRaw) {
+          await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["BLOCKED_CAP", formatUnits(balanceRaw, 6), runId]);
+          this.deps.push("warn", `rule ${rule.id} BLOCKED by maxSingleTxCap: fixed amount ${rule.fixedAmount} USDC exceeds cap ${rule.maxSingleTxCap} USDC — no funds moved. Lower the fixed amount or raise the cap.`);
+          return;
+        }
+      }
       else if (rule.amountMode === "FULL_BALANCE") execRaw = balanceRaw - WATCHDOG_FEE_RAW - CCTP_FEE_MARGIN_RAW;
       else execRaw = balanceRaw - thresholdRaw; // EXCESS_ABOVE_THRESHOLD
       if (execRaw > capRaw) execRaw = capRaw;
