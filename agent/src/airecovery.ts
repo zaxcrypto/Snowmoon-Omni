@@ -59,7 +59,7 @@ export function actionValid(action: RecoveryAction, ev: RecoveryEvidence): boole
 }
 
 export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDecision> {
-  const model = process.env.GEMINI_RECOVERY_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_RECOVERY_MODEL || "google/gemini-2.5-flash";
   const at = new Date().toISOString();
   const floor = deterministicAction(ev);
   const evidenceBlock = [
@@ -75,16 +75,49 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
 
   const started = Date.now();
   let decided: { action: RecoveryAction; doubleBurnPrevented: boolean; reasoning: string } | null = null;
+  // note: assigned inside parseInto closure — TS narrowing is reset at usage sites below
   let raw = "";
+  const parseInto = (text: string): void => {
+    try {
+      const parsed = JSON.parse(text.replace(/^```(?:json)?|```$/gim, "").trim()) as { action?: string; doubleBurnPrevented?: boolean; reasoning?: string };
+      if (parsed.action && VALID.includes(parsed.action as RecoveryAction)) {
+        const d = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+        decided = d;
+      }
+    } catch { /* non-JSON reply */ }
+  };
   try {
-    const cfg = { ...loadGeminiConfig(process.env), model, timeoutMs: 8_000 };
-    raw = await generateGeminiText(cfg, [
-      { role: "system", content: "You output strict JSON only, no markdown fences." },
-      { role: "user", content: prompt },
-    ], 400, true);
-    const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/gim, "").trim()) as { action?: string; doubleBurnPrevented?: boolean; reasoning?: string };
-    if (parsed.action && VALID.includes(parsed.action as RecoveryAction)) {
-      decided = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+    // Primary path: NEAR AI Cloud (OpenAI-compatible) — the production-proven provider in this stack.
+    const nearKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
+    const nearBase = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
+    if (nearKey) {
+      const res = await fetch(`${nearBase}/chat/completions`, {
+        method: "POST",
+        signal: AbortSignal.timeout(8_000),
+        headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
+        body: JSON.stringify({
+          model: "google/gemini-2.5-flash", temperature: 0, max_tokens: 400,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: "You output strict JSON only, no markdown fences." },
+            { role: "user", content: prompt },
+          ],
+        }),
+      });
+      if (res.ok) {
+        const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        raw = j.choices?.[0]?.message?.content ?? "";
+        parseInto(raw);
+      }
+    }
+    if (!decided) {
+      // Secondary path: direct Gemini API when configured.
+      const cfg = { ...loadGeminiConfig(process.env), model, timeoutMs: 8_000 };
+      raw = await generateGeminiText(cfg, [
+        { role: "system", content: "You output strict JSON only, no markdown fences." },
+        { role: "user", content: prompt },
+      ], 400, true);
+      parseInto(raw);
     }
   } catch (e) {
     if (!(e instanceof ProviderCallError)) raw = raw || String(e);
@@ -92,14 +125,15 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
   const latencyMs = Date.now() - started;
   const decisionHash = createHash("sha256").update(prompt + "\n---\n" + (raw || "no-response")).digest("hex");
 
-  if (!decided) {
+  const finalDecided = decided as { action: RecoveryAction; doubleBurnPrevented: boolean; reasoning: string } | null;
+  if (!finalDecided) {
     return { action: floor, doubleBurnPrevented: ev.burnConfirmedOnchain, reasoning: `Deterministic resume from verified checkpoint ${ev.checkpointStage} (model unavailable within 8s timeout).`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "FALLBACK", at };
   }
   // Deterministic guardrail: clamp an unsafe model choice to the evidence-supported floor.
-  if (!actionValid(decided.action, ev)) {
-    return { ...decided, action: floor, guardrailOverride: true, reasoning: `${decided.reasoning} [guardrail: model chose an action unsupported by on-chain evidence; clamped to ${floor}]`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
+  if (!actionValid(finalDecided.action, ev)) {
+    return { ...finalDecided, action: floor, guardrailOverride: true, reasoning: `${finalDecided.reasoning} [guardrail: model chose an action unsupported by on-chain evidence; clamped to ${floor}]`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
   }
-  return { ...decided, doubleBurnPrevented: ev.burnConfirmedOnchain ? true : decided.doubleBurnPrevented, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
+  return { ...finalDecided, doubleBurnPrevented: ev.burnConfirmedOnchain ? true : finalDecided.doubleBurnPrevented, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
 }
 
 export async function saveRecovery(taskId: string, d: AiRecoveryDecision): Promise<void> {
