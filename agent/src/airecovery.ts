@@ -59,7 +59,7 @@ export function actionValid(action: RecoveryAction, ev: RecoveryEvidence): boole
 }
 
 export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDecision> {
-  const model = process.env.GEMINI_RECOVERY_MODEL || "gemini-2.5-flash";
+  const model = process.env.GEMINI_RECOVERY_MODEL || "google/gemini-2.5-flash";
   const at = new Date().toISOString();
   const floor = deterministicAction(ev);
   const evidenceBlock = [
@@ -76,15 +76,46 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
   const started = Date.now();
   let decided: { action: RecoveryAction; doubleBurnPrevented: boolean; reasoning: string } | null = null;
   let raw = "";
+  const parseInto = (text: string) => {
+    try {
+      const parsed = JSON.parse(text.replace(/^```(?:json)?|```$/gim, "").trim()) as { action?: string; doubleBurnPrevented?: boolean; reasoning?: string };
+      if (parsed.action && VALID.includes(parsed.action as RecoveryAction)) {
+        decided = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+      }
+    } catch { /* non-JSON reply */ }
+  };
   try {
-    const cfg = { ...loadGeminiConfig(process.env), model, timeoutMs: 8_000 };
-    raw = await generateGeminiText(cfg, [
-      { role: "system", content: "You output strict JSON only, no markdown fences." },
-      { role: "user", content: prompt },
-    ], 400, true);
-    const parsed = JSON.parse(raw.replace(/^```(?:json)?|```$/gim, "").trim()) as { action?: string; doubleBurnPrevented?: boolean; reasoning?: string };
-    if (parsed.action && VALID.includes(parsed.action as RecoveryAction)) {
-      decided = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+    // Primary path: NEAR AI Cloud (OpenAI-compatible) — the production-proven provider in this stack.
+    const nearKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
+    const nearBase = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
+    if (nearKey) {
+      const res = await fetch(`${nearBase}/chat/completions`, {
+        method: "POST",
+        signal: AbortSignal.timeout(8_000),
+        headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
+        body: JSON.stringify({
+          model: "google/gemini-2.5-flash", temperature: 0, max_tokens: 400,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: "You output strict JSON only, no markdown fences." },
+            { role: "user", content: prompt },
+          ],
+        }),
+      });
+      if (res.ok) {
+        const j = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+        raw = j.choices?.[0]?.message?.content ?? "";
+        parseInto(raw);
+      }
+    }
+    if (!decided) {
+      // Secondary path: direct Gemini API when configured.
+      const cfg = { ...loadGeminiConfig(process.env), model, timeoutMs: 8_000 };
+      raw = await generateGeminiText(cfg, [
+        { role: "system", content: "You output strict JSON only, no markdown fences." },
+        { role: "user", content: prompt },
+      ], 400, true);
+      parseInto(raw);
     }
   } catch (e) {
     if (!(e instanceof ProviderCallError)) raw = raw || String(e);

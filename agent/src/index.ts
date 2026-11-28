@@ -370,7 +370,7 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
         if (!(await loadRecovery(id.toString()))) {
           const cpEvidence = await loadCheckpoint(id.toString());
           const callbackTx = loop?.callbackTx;
-          indexer.push("reactive", `#${id} On-chain Reactive Failover Callback detected${callbackTx ? ` (tx: ${callbackTx})` : ""} -> triggering live AI recovery model (${process.env.GEMINI_RECOVERY_MODEL || "gemini-2.5-flash"})...`);
+          indexer.push("reactive", `#${id} On-chain Reactive Failover Callback detected${callbackTx ? ` (tx: ${callbackTx})` : ""} -> triggering live AI recovery model (${process.env.GEMINI_RECOVERY_MODEL || "google/gemini-2.5-flash"})...`);
           // Gather RPC evidence in parallel — never sequential waits.
           const [taskFresh, burnReceipt, irisMsg] = await Promise.all([
             chain.getTask(id).catch(() => null),
