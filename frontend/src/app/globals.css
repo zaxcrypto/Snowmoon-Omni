@@ -1057,3 +1057,11 @@ table.ledger .mono a, .xcard .mono a, a.mono { text-decoration: none; }
 /* ── Live settlement countdown pulse ── */
 .settle-pulse { display: inline-block; width: 7px; height: 7px; border-radius: 999px; background: #2563eb; flex: none; animation: settlepulse 1.4s ease-in-out infinite; }
 @keyframes settlepulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
+
+/* ── AI Recovery decision row ── */
+.ai-rec { margin-top: 8px; margin-left: 168px; border: 1px solid rgba(99, 102, 241, 0.25); background: rgba(99, 102, 241, 0.06); border-radius: 10px; padding: 8px 11px; }
+.ai-model-pill { font-size: 10px; font-weight: 600; color: #4338ca; background: rgba(99, 102, 241, 0.12); border-radius: 999px; padding: 2px 8px; }
+:root:not([data-theme="light"]) .ai-model-pill { color: #a5b4fc; }
+.ai-action-badge { font-size: 10px; font-weight: 650; color: #065f46; background: rgba(6, 95, 70, 0.1); border-radius: 999px; padding: 2px 8px; }
+:root:not([data-theme="light"]) .ai-action-badge { color: #6ee7b7; }
+@media (max-width: 720px) { .ai-rec { margin-left: 0; } }

@@ -9,7 +9,7 @@ import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec, cctpInstruction, parseTransferSpec } from "@/lib/capabilities";
 import { formatUsdc, shortAddr } from "@/lib/format";
-import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
+import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type AiRecovery, type Proof, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";
 import type React from "react";
@@ -448,8 +448,30 @@ const HOP_KIND_LABEL: Record<string, string> = {
 };
 
 /** Card 3 of the expanded drawer: one horizontal 3-hop row per reactive loop. */
-function HopProofCard({ proof }: { proof?: Proof }) {
+function AiRecoveryRow({ ai }: { ai: AiRecovery }) {
+  const shortAction = ai.action.replace("RESUME_FROM_", "RESUME ");
+  return (
+    <div className="ai-rec">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="ai-model-pill mono">{ai.model}</span>
+        <span className="ai-action-badge">{shortAction}{ai.doubleBurnPrevented ? " · Double-burn prevented" : ""}</span>
+        <span className="text-[10.5px] text-muted-2">{ai.latencyMs}ms{ai.decidedBy === "FALLBACK" ? " · fallback" : " · live model"}</span>
+      </div>
+      <div className="mt-1.5 text-[11.5px] leading-snug text-ink-2">{ai.reasoning}</div>
+      <div className="mt-1.5 flex items-center gap-1 text-[10.5px] text-muted-2">
+        <span className="mono" title={ai.decisionHash}>sha256:{ai.decisionHash.slice(0, 12)}…{ai.decisionHash.slice(-6)}</span>
+        <CopyBtn value={ai.decisionHash} />
+        {ai.triggeredByTx && <span className="ml-1">· triggered by <HashLink hash={ai.triggeredByTx} base="https://sepolia.basescan.org" /></span>}
+      </div>
+    </div>
+  );
+}
+
+function HopProofCard({ proof, task }: { proof?: Proof; task?: Task }) {
   const { profile } = useNetwork();
+  const cctpLive = task ? !!parseTransferSpec(task.targetCodeOrSpec) : false;
+  const cpq = useCctpCheckpoint(task?.id.toString() ?? "", cctpLive && !!task, (task?.status ?? 4) <= 2);
+  const ai = cpq.data?.aiRecovery;
   const loops = (proof?.loops ?? []).filter((l) => l.reactiveTx || l.callbackTx);
   if (!loops.length) return null;
   return (
@@ -464,7 +486,8 @@ function HopProofCard({ proof }: { proof?: Proof }) {
             { label: "Hop 3 · Callback", chain: "base", hash: l.callbackTx, base: profile.basescanUrl },
           ];
           return (
-            <div key={i} className="hopsub">
+            <Fragment key={i}>
+            <div className="hopsub">
               <div className="hoprow-title">{HOP_KIND_LABEL[l.kind] ?? l.kind}</div>
               <div className="hoprow-hops">
                 {hops.map((h, j) => (
@@ -478,6 +501,8 @@ function HopProofCard({ proof }: { proof?: Proof }) {
                 ))}
               </div>
             </div>
+            {l.kind === "failover" && ai && <AiRecoveryRow ai={ai} />}
+            </Fragment>
           );
         })}
       </div>
@@ -583,7 +608,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
         </div>
       </div>
       <FiveActs task={task} proof={proof} />
-      <HopProofCard proof={proof} />
+      <HopProofCard proof={proof} task={task} />
       {preview.data?.dispute && (
         <p className="text-xs text-neg">Rejected by the client {new Date(preview.data.dispute.at).toLocaleString()}: {preview.data.dispute.reason || "no reason given"} (signed dispute recorded by the agent)</p>
       )}

@@ -39,6 +39,7 @@ import {
   parseCctpSpec, recordAutoSettlement, recordAutoSettlementSubmitted, runCctp, runPreflight, saveCheckpoint, setCheckpointNamespace, type CctpFields, type CctpSpec,
   geminiFinancialIntent, type WalletContext,
 } from "./cctp.js";
+import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
 
@@ -363,6 +364,42 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
       indexer.push("reactive", `#${id} Reactive failover -> ${agentName("backup")} takes over the ${spec.mode === "DIRECT_TRANSFER" ? "transfer" : "bridge"}${loop?.callbackTx ? ` (Reactive Failover Tx: ${loop.callbackTx})` : ""}`);
       const h = await rcHealth(RNK_NETWORK, true);
       indexer.push(h.error ? "warn" : "reactive", `#${id} Backup checked Reactive MCP get_rc_health before resuming: ${describeHealth(h)}`);
+
+      // Reactive Meets AI: the on-chain failover callback is the trigger event for the live recovery model.
+      try {
+        if (!(await loadRecovery(id.toString()))) {
+          const cpEvidence = await loadCheckpoint(id.toString());
+          const callbackTx = loop?.callbackTx;
+          indexer.push("reactive", `#${id} On-chain Reactive Failover Callback detected${callbackTx ? ` (tx: ${callbackTx})` : ""} -> triggering live AI recovery model (${process.env.GEMINI_RECOVERY_MODEL || "gemini-2.5-flash"})...`);
+          // Gather RPC evidence in parallel — never sequential waits.
+          const [taskFresh, burnReceipt, irisMsg] = await Promise.all([
+            chain.getTask(id).catch(() => null),
+            cpEvidence?.burn?.tx ? rpcClient("base-sepolia").getTransactionReceipt({ hash: cpEvidence.burn.tx as `0x${string}` }).catch(() => null) : Promise.resolve(null),
+            cpEvidence?.burn?.tx && !cpEvidence.attestation
+              ? fetch(`https://iris-api-sandbox.circle.com/v2/messages/6?transactionHash=${cpEvidence.burn.tx}`, { signal: AbortSignal.timeout(6_000) }).then((r) => r.ok ? r.json() as Promise<{ messages?: { status?: string }[] }> : null).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          const strikes = await indexer.readReactiveAgentStrikes(chain.addresses.primary).catch(() => null);
+          const decision = await decideRecovery({
+            taskId: id.toString(),
+            checkpointStage: cpEvidence?.stage ?? "UNKNOWN",
+            burnTx: cpEvidence?.burn?.tx,
+            burnConfirmedOnchain: burnReceipt?.status === "success" || !!cpEvidence?.burn?.verified,
+            attestationComplete: !!cpEvidence?.attestation || irisMsg?.messages?.[0]?.status === "complete",
+            mintConfirmedOnchain: !!cpEvidence?.mint?.verified,
+            deliveryConfirmedOnchain: !!cpEvidence?.delivery?.verified,
+            primaryStrikes: strikes === null ? undefined : Number(strikes),
+            taskStatusOnchain: taskFresh ? `${Number(taskFresh.status)} (2=active/submitted-pending)` : "unknown",
+            callbackTx,
+          });
+          await saveRecovery(id.toString(), decision);
+          const cpUpdate = await loadCheckpoint(id.toString());
+          if (cpUpdate) { (cpUpdate as unknown as Record<string, unknown>).aiRecovery = decision as unknown; await saveCheckpoint(cpUpdate); }
+          indexer.push("reactive", `#${id} AI Recovery Decision (${decision.latencyMs}ms): ${decision.action} · doubleBurnPrevented=${decision.doubleBurnPrevented} — "${decision.reasoning}" (sha256:${decision.decisionHash.slice(0, 16)}…)${decision.decidedBy === "FALLBACK" ? " [FALLBACK — model unavailable]" : decision.guardrailOverride ? " [guardrail-clamped]" : ""}`);
+        }
+      } catch (e) {
+        indexer.push("warn", `#${id} AI recovery decision step errored (continuing deterministic checkpoint resume): ${errMsg(e).slice(0, 160)}`);
+      }
     }
     const result = await runCctp({
       taskId: id, role, agentLabel: agentName(role), spec, signal: job.abort.signal, active: live, client: task.client,
