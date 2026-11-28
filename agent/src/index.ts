@@ -422,7 +422,7 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
 
 /** Seconds after the review deadline lapse that the Reactive CRON sweep gets to settle on-chain
     before the backend approveWork fallback fires. */
-const REACTIVE_SETTLE_GRACE_SEC = 150;
+const REACTIVE_SETTLE_GRACE_SEC = 45;
 
 async function autoSettleTransfer(task: OnchainTask, role: Role) {
   if (!CCTP_ENABLED || task.budget !== 10_000n) return;
@@ -440,6 +440,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
     // AUTO_RELEASED). The backend approveWork is a fallback only — it fires when the reactive path
     // has had its fair window and the task is still SUBMITTED, and is labeled as such.
     indexer.push("reactive", `#${taskId} delivery verified — trustless settlement window open: Lasna CRON sweep fires onReviewTimeout after the review lapse; backend approves only as fallback`);
+    let windowElapsedNoted = false;
     const overallDeadline = Date.now() + 15 * 60_000;
 
     for (;;) {
@@ -508,11 +509,15 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
           }
         }
       }
+      if (!windowElapsedNoted && rd > 0 && Date.now() > rd * 1000) {
+        windowElapsedNoted = true;
+        indexer.push("reactive", `#${taskId} review window elapsed on-chain — awaiting Lasna CRON auto-release callback (typically lands within seconds of the next ~10s tick)`);
+      }
       if (Date.now() > overallDeadline) {
         indexer.push("alert", `#${taskId} watchdog fee settlement still pending after 15 minutes — task remains SUBMITTED; the reactive sweep or a manual approveWork can still settle it`);
         return;
       }
-      await new Promise((r) => setTimeout(r, 12_000));
+      await new Promise((r) => setTimeout(r, 2_500));
     }
   } catch (error) {
     const message = errMsg(error);

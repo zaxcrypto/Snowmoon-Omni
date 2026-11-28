@@ -1007,7 +1007,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
       }
       if (Date.now() > until) throw new Error("Iris attestation not ready after 30 min");
       await new Promise((r) => setTimeout(r, wait));
-      wait = Math.min(!res || res.status === 429 || res.status >= 500 ? 20_000 : 8_000, Math.round(wait * 1.6));
+      wait = Math.min(!res || res.status === 429 || res.status >= 500 ? 12_000 : 4_000, Math.round(wait * 1.6));
     }
     const message = msg.message!, attestation = msg.attestation!;
     // CCTP V2 message: version|srcDomain|dstDomain|nonce(32)|sender|recipient|destinationCaller|minFinality|finalityExecuted|body
