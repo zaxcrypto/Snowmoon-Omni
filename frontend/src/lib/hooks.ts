@@ -266,6 +266,7 @@ export interface ProofLoop {
   reactiveTx?: Hex;
   callbackTx?: Hex;
   originChainId?: number;
+  latency?: { originToReactSec: number; reactToCallbackSec: number; totalReactiveLoopSec: number };
 }
 export interface Proof {
   escalation?: EscalationProof;

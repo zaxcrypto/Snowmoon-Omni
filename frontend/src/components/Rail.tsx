@@ -8,11 +8,12 @@ import { useAgentStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { useTheme } from "@/lib/theme";
 
-export type View = "new" | "ledger" | "workforce" | "float";
+export type View = "new" | "ledger" | "automations" | "workforce" | "float";
 
 const ITEMS: { id: View; label: string; icon: string }[] = [
   { id: "new", label: "New Task", icon: "plus" },
   { id: "ledger", label: "Tasks & Escrow Ledger", icon: "ledger" },
+  { id: "automations", label: "Automations", icon: "pulse" },
   { id: "workforce", label: "Workforce & Reactive Health", icon: "pulse" },
   { id: "float", label: "Float Pool", icon: "coins" },
 ];
