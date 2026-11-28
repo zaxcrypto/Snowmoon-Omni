@@ -96,7 +96,7 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
         signal: AbortSignal.timeout(8_000),
         headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
         body: JSON.stringify({
-          model: "google/gemini-2.5-flash", temperature: 0, max_tokens: 400,
+          model: "google/gemini-2.5-flash", temperature: 0, max_tokens: 2000,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: "You output strict JSON only, no markdown fences." },
