@@ -8,7 +8,7 @@ import { useAccount } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
 import { escrowAbi, type Task } from "@/lib/abi";
 import { capabilityById, describeSpec, cctpInstruction, parseTransferSpec } from "@/lib/capabilities";
-import { formatUsdc, shortAddr, shortHash } from "@/lib/format";
+import { formatUsdc, shortAddr } from "@/lib/format";
 import { postCircleExec, useCctpCheckpoint, useChainNow, useCircleUserWallet, useProof, useReport, useReportPreview, useTasks, useTx, type Proof, type RefundStatus } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Countdown, ProofLedger, TxLink } from "./TaskBoard";

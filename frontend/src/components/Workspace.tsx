@@ -29,6 +29,7 @@ import { errorMessage, formatUsdc } from "@/lib/format";
 import { postCircleExec, reactiveOffline, useAgentStatus, useCircleUserWallet, useReactiveMcp, useTasks, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { Icon } from "./Icons";
+import { ClaudeIcon, OpenAiIcon, GeminiIcon, CursorIcon } from "./BrandIcons";
 import { ChatTask } from "./ChatTask";
 import { loadChat, saveChat } from "@/lib/chats";
 
@@ -391,7 +392,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   };
   useEffect(() => { if (tx.error) showToast(tx.error); }, [tx.error]); // eslint-disable-line react-hooks/exhaustive-deps
   const [dragging, setDragging] = useState(false);
-  const [shuffle, setShuffle] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
@@ -811,15 +811,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
   }
 
-  function applySuggestion(id: CapabilityId) {
-    setCapability(id);
-    setCapPicked(true);
-    const c = capabilityById(id);
-    if (id === "security-audit") setText(SAMPLE_CONTRACT);
-    else if (id === "data-extraction") setText(`${c.chip}:\n{"token":{"symbol":"USDC","decimals":6,"chainId":${profile.baseChain.id},"address":"${profile.usdcAddress ?? "0x…"}"},"fees":{"protocol":"0%","gasToken":"ETH"}}`);
-    else setText(c.chip);
-    textarea.current?.focus();
-  }
 
   const empty = thread.length === 0;
   const userTransferMode = (index: number, draft: Draft) => {
@@ -1038,17 +1029,23 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
 
 
         {empty && (
-          <div className="suggest-row">
-            <div className="suggest-track">
-              {[...CAPABILITIES.slice(shuffle), ...CAPABILITIES.slice(0, shuffle)].map((c) => (
-                <button key={c.id} className="suggest-chip" onClick={() => applySuggestion(c.id)}>
-                  <Icon name={c.icon} size={14} /> {c.chip}
-                </button>
-              ))}
-            </div>
-            <button className="icon-btn flex-none" aria-label="Shuffle suggestions" title="Shuffle" onClick={() => setShuffle((n) => (n + 2) % CAPABILITIES.length)}>
-              <Icon name="shuffle" size={15} />
-            </button>
+          <div className="connect-ai-row">
+            <span className="connect-ai-label">Connect with your AI</span>
+            {([
+              { id: "gemini", label: "Gemini", Logo: GeminiIcon },
+              { id: "claude", label: "Claude", Logo: ClaudeIcon },
+              { id: "chatgpt", label: "ChatGPT", Logo: OpenAiIcon },
+              { id: "cursor", label: "Cursor", Logo: CursorIcon },
+            ]).map((c) => (
+              <button
+                key={c.id}
+                className="connect-ai-chip"
+                title={`Connect SnowMoon to ${c.label} — execute real transfers, bridges and audits from ${c.label}`}
+                onClick={() => window.dispatchEvent(new CustomEvent("snowmoon:open-mcp", { detail: { client: c.id } }))}
+              >
+                <c.Logo size={15} /> {c.label}
+              </button>
+            ))}
           </div>
         )}
       </div>
