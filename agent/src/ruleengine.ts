@@ -1,0 +1,440 @@
+import { createPublicClient, createWalletClient, formatUnits, http, isAddress, parseAbi, parseUnits, getAddress, type Address, type Hex } from "viem";
+import { nonceManager, privateKeyToAccount } from "viem/accounts";
+import { randomBytes } from "node:crypto";
+import { dbQuery, dbExec, dbReady, kvGet, kvSet } from "./db.js";
+import { resolveRecipient } from "./ens.js";
+import { encodeCctpSpec } from "./cctp.js";
+import { NETWORK_PROFILE } from "./network.js";
+import type { LineLevel } from "./indexer.js";
+import type { NativeWallet } from "./nativewallet.js";
+
+/**
+ * "Set It & Forget It" autonomous rules engine.
+ *
+ * Trigger path (zero manual clicks): a USDC deposit lands in the owner's SnowMoon wallet on Base Sepolia
+ * → the Reactive Network subscription (topic2-filtered per wallet) delivers the Transfer log to
+ * SnowMoonRuleWatcher on Lasna → react() emits DepositSeen → this engine indexes the Lasna log,
+ * verifies the real balance on-chain, and locks the escrow task itself. The normal task machinery then
+ * runs the full pipeline — CRON failover + AI recovery + trustless auto-settlement included for free.
+ */
+
+export const RULE_WATCHER_ADDRESS = (process.env.RULE_WATCHER_ADDRESS || "0xfb4a932AcA48BA48e0E2ff6650d9360E68C92f48") as Address;
+const WATCHER_DEPLOY_BLOCK = BigInt(process.env.RULE_WATCHER_DEPLOY_BLOCK || "9431999");
+const WATCHDOG_FEE_RAW = 10_000n; // 0.01 USDC escrow budget
+const CCTP_FEE_MARGIN_RAW = 5_000n; // 0.005 USDC headroom for the CCTP fast-finality fee
+export const MIN_THRESHOLD_USDC = "0.5";
+
+const watcherAbi = parseAbi([
+  "function watched(address wallet) view returns (bool)",
+  "function watchWallet(address wallet)",
+  "event DepositSeen(address indexed wallet, uint256 amount, uint256 originTxHash, uint256 originBlockNumber)",
+]);
+const erc20BalanceAbi = parseAbi(["function balanceOf(address account) view returns (uint256)"]);
+
+export interface AutomationRule {
+  id: string;
+  ownerWallet: Address;
+  ownerAddress: Address;
+  sourceChain: string;
+  asset: string;
+  triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
+  thresholdAmount: string;
+  actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE";
+  fixedAmount?: string;
+  recipientInput: string;
+  resolvedRecipient: Address;
+  ensName?: string;
+  mode: "ONE_TIME" | "RECURRING";
+  cooldownSeconds: number;
+  maxSingleTxCap: string;
+  status: "ACTIVE" | "PAUSED" | "TRIGGERED" | "COMPLETED";
+  lastTriggeredAt?: string;
+  lastTriggerTxHash?: string;
+  lastTaskId?: string;
+  executionCount: number;
+  createdAt: string;
+}
+
+interface RuleRow {
+  id: string; owner_wallet: string; owner_address: string; source_chain: string; asset: string;
+  trigger_type: string; threshold_amount: string; action_type: string; amount_mode: string; fixed_amount: string | null;
+  recipient_input: string; resolved_recipient: string; ens_name: string | null; mode: string;
+  cooldown_seconds: number; max_single_tx_cap: string; status: string;
+  last_triggered_at: Date | null; last_trigger_tx_hash: string | null; last_task_id: string | null;
+  execution_count: number; created_at: Date;
+}
+
+function rowToRule(r: RuleRow): AutomationRule {
+  return {
+    id: r.id,
+    ownerWallet: getAddress(r.owner_wallet),
+    ownerAddress: getAddress(r.owner_address),
+    sourceChain: r.source_chain,
+    asset: r.asset,
+    triggerType: r.trigger_type as AutomationRule["triggerType"],
+    thresholdAmount: r.threshold_amount,
+    actionType: r.action_type as AutomationRule["actionType"],
+    amountMode: r.amount_mode as AutomationRule["amountMode"],
+    ...(r.fixed_amount ? { fixedAmount: r.fixed_amount } : {}),
+    recipientInput: r.recipient_input,
+    resolvedRecipient: getAddress(r.resolved_recipient),
+    ...(r.ens_name ? { ensName: r.ens_name } : {}),
+    mode: r.mode as AutomationRule["mode"],
+    cooldownSeconds: r.cooldown_seconds,
+    maxSingleTxCap: r.max_single_tx_cap,
+    status: r.status as AutomationRule["status"],
+    ...(r.last_triggered_at ? { lastTriggeredAt: new Date(r.last_triggered_at).toISOString() } : {}),
+    ...(r.last_trigger_tx_hash ? { lastTriggerTxHash: r.last_trigger_tx_hash } : {}),
+    ...(r.last_task_id ? { lastTaskId: r.last_task_id } : {}),
+    executionCount: r.execution_count,
+    createdAt: new Date(r.created_at).toISOString(),
+  };
+}
+
+export interface RuleEngineDeps {
+  push: (level: LineLevel, text: string) => void;
+  baseRpcUrl: string;
+  lasnaRpcUrl: string;
+  usdcAddress: Address;
+  agents: { primary: Address; backup: Address };
+  timers: { heartbeat: number; execution: number; review: number };
+  lockTask: (
+    owner: Address,
+    wallet: NativeWallet,
+    params: Record<string, unknown>,
+    lockId: string,
+  ) => Promise<
+    | { ok: true; taskId: string; txs: { approve: string; create: string }; duplicate?: boolean }
+    | { ok: false; status: number; body: Record<string, unknown> }
+  >;
+  walletForOwner: (owner: Address) => Promise<NativeWallet | null>;
+  spawnExecution: (taskId: bigint) => void;
+  loadCheckpoint: (taskId: string) => Promise<{ stage?: string; settle?: { verified?: boolean } } | null>;
+}
+
+type RuleExecutedHook = (rule: AutomationRule, receipt: { taskId: string; stage: string; settled: boolean }) => void;
+const executedHooks: RuleExecutedHook[] = [];
+/** Phase-2-ready structured notification hook — read-only alerts (Telegram/Email) plug in here. */
+export function onRuleExecuted(hook: RuleExecutedHook): void {
+  executedHooks.push(hook);
+}
+
+function decimalValid(s: string): boolean {
+  return /^\d+(\.\d{1,6})?$/.test(s) && Number(s) > 0;
+}
+
+export class RuleEngine {
+  private readonly deps: RuleEngineDeps;
+  private readonly baseClient;
+  private readonly lasnaClient;
+  private readonly adminWallet;
+  private readonly adminAccount;
+  private running = false;
+  private processing = new Set<string>();
+
+  constructor(deps: RuleEngineDeps, adminKey?: Hex) {
+    this.deps = deps;
+    this.baseClient = createPublicClient({ chain: NETWORK_PROFILE.chain, transport: http(deps.baseRpcUrl, { retryCount: 2, timeout: 15_000 }) });
+    const lasnaChain = {
+      id: NETWORK_PROFILE.reactiveChainId,
+      name: "Reactive Lasna",
+      nativeCurrency: { name: "lREACT", symbol: "lREACT", decimals: 18 },
+      rpcUrls: { default: { http: [deps.lasnaRpcUrl] } },
+    } as const;
+    this.lasnaClient = createPublicClient({ chain: lasnaChain, transport: http(deps.lasnaRpcUrl, { retryCount: 2, timeout: 15_000 }) });
+    if (adminKey) {
+      this.adminAccount = privateKeyToAccount(adminKey, { nonceManager });
+      this.adminWallet = createWalletClient({ account: this.adminAccount, chain: lasnaChain, transport: http(deps.lasnaRpcUrl, { retryCount: 2, timeout: 15_000 }) });
+    }
+  }
+
+  // ───────────────────────────── Rule CRUD ─────────────────────────────
+
+  async createRule(owner: Address, raw: Record<string, unknown>): Promise<{ ok: true; rule: AutomationRule } | { ok: false; error: string }> {
+    if (!dbReady()) return { ok: false, error: "rules database is not configured" };
+    const wallet = await this.deps.walletForOwner(owner);
+    if (!wallet) return { ok: false, error: "create your SnowMoon Wallet first" };
+
+    const triggerType = raw.triggerType === "INCOMING_TRANSFER_ABOVE" ? "INCOMING_TRANSFER_ABOVE" : "BALANCE_ABOVE";
+    const actionType = raw.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" : "BRIDGE_AND_SEND";
+    const amountMode = raw.amountMode === "FULL_BALANCE" ? "FULL_BALANCE" : raw.amountMode === "FIXED_AMOUNT" ? "FIXED_AMOUNT" : "EXCESS_ABOVE_THRESHOLD";
+    const mode = raw.mode === "RECURRING" ? "RECURRING" : "ONE_TIME";
+    const thresholdAmount = typeof raw.thresholdAmount === "string" ? raw.thresholdAmount.trim() : "";
+    const fixedAmount = typeof raw.fixedAmount === "string" ? raw.fixedAmount.trim() : "";
+    const maxSingleTxCap = typeof raw.maxSingleTxCap === "string" && raw.maxSingleTxCap.trim() ? raw.maxSingleTxCap.trim() : "1";
+    const cooldownSeconds = typeof raw.cooldownSeconds === "number" && Number.isFinite(raw.cooldownSeconds)
+      ? Math.max(60, Math.min(86_400, Math.floor(raw.cooldownSeconds)))
+      : 3600;
+    const recipientInput = typeof raw.recipientInput === "string" ? raw.recipientInput.trim() : "";
+
+    if (!decimalValid(thresholdAmount) || Number(thresholdAmount) < Number(MIN_THRESHOLD_USDC)) {
+      return { ok: false, error: `thresholdAmount must be a positive decimal of at least ${MIN_THRESHOLD_USDC} USDC` };
+    }
+    if (amountMode === "FIXED_AMOUNT" && !decimalValid(fixedAmount)) {
+      return { ok: false, error: "fixedAmount must be a positive decimal string for FIXED_AMOUNT rules" };
+    }
+    if (!decimalValid(maxSingleTxCap)) return { ok: false, error: "maxSingleTxCap must be a positive decimal string" };
+    if (!recipientInput) return { ok: false, error: "recipientInput is required (0x address or ENS name)" };
+
+    const resolved = await resolveRecipient(recipientInput);
+    if (!resolved) {
+      return { ok: false, error: `"${recipientInput}" is neither a valid 0x address nor an ENS name that resolves on Ethereum mainnet` };
+    }
+
+    const id = `rule_${randomBytes(8).toString("hex")}`;
+    await dbExec(
+      `insert into automation_rules (id, owner_wallet, owner_address, source_chain, asset, trigger_type, threshold_amount,
+         action_type, amount_mode, fixed_amount, recipient_input, resolved_recipient, ens_name, mode, cooldown_seconds,
+         max_single_tx_cap, status)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+      [
+        id, wallet.address.toLowerCase(), owner.toLowerCase(), "base-sepolia", "USDC", triggerType, thresholdAmount,
+        actionType, amountMode, fixedAmount || null, recipientInput, resolved.address.toLowerCase(), resolved.ensName ?? null,
+        mode, cooldownSeconds, maxSingleTxCap, "ACTIVE",
+      ],
+    );
+    const rule: AutomationRule = {
+      id, ownerWallet: wallet.address, ownerAddress: owner, sourceChain: "base-sepolia", asset: "USDC",
+      triggerType, thresholdAmount, actionType, amountMode, ...(fixedAmount ? { fixedAmount } : {}),
+      recipientInput, resolvedRecipient: resolved.address, ...(resolved.ensName ? { ensName: resolved.ensName } : {}),
+      mode, cooldownSeconds, maxSingleTxCap, status: "ACTIVE", executionCount: 0, createdAt: new Date().toISOString(),
+    };
+    this.deps.push("ok", `Automation rule ${id} armed: when ${wallet.address.slice(0, 8)}… Base Sepolia USDC passes ${thresholdAmount} → ${actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} to ${resolved.ensName ?? resolved.address.slice(0, 10) + "…"} (${mode === "ONE_TIME" ? "one-time" : "recurring"}, cap ${maxSingleTxCap} USDC)`);
+    void this.ensureWatched(wallet.address).catch(() => {});
+    return { ok: true, rule };
+  }
+
+  async listRules(owner: Address): Promise<AutomationRule[]> {
+    const rows = await dbQuery<RuleRow>(
+      `select * from automation_rules where owner_address = $1 order by created_at desc`, [owner.toLowerCase()],
+    );
+    return rows.map(rowToRule);
+  }
+
+  async getRule(id: string): Promise<AutomationRule | null> {
+    const rows = await dbQuery<RuleRow>(`select * from automation_rules where id = $1`, [id]);
+    return rows.length ? rowToRule(rows[0]!) : null;
+  }
+
+  async setRulePaused(id: string, owner: Address, paused: boolean): Promise<{ ok: boolean; error?: string }> {
+    const rule = await this.getRule(id);
+    if (!rule || rule.ownerAddress.toLowerCase() !== owner.toLowerCase()) return { ok: false, error: "unknown rule" };
+    if (rule.status === "COMPLETED") return { ok: false, error: "a completed one-time rule cannot be changed" };
+    const next = paused ? "PAUSED" : "ACTIVE";
+    await dbExec(`update automation_rules set status = $1 where id = $2`, [next, id]);
+    this.deps.push("info", `Automation rule ${id} ${paused ? "paused" : "resumed"} by the owner`);
+    return { ok: true };
+  }
+
+  async deleteRule(id: string, owner: Address): Promise<{ ok: boolean; error?: string }> {
+    const rule = await this.getRule(id);
+    if (!rule || rule.ownerAddress.toLowerCase() !== owner.toLowerCase()) return { ok: false, error: "unknown rule" };
+    await dbExec(`delete from automation_rules where id = $1`, [id]);
+    this.deps.push("info", `Automation rule ${id} deleted`);
+    return { ok: true };
+  }
+
+  // ─────────────────────── Watcher subscription care ───────────────────────
+
+  /** Ensure the Lasna watcher contract subscribes to deposits into `wallet` (idempotent). */
+  async ensureWatched(wallet: Address): Promise<void> {
+    if (!this.adminWallet || !this.adminAccount) return;
+    try {
+      const isWatched = await this.lasnaClient.readContract({
+        address: RULE_WATCHER_ADDRESS, abi: watcherAbi, functionName: "watched", args: [wallet],
+      }) as boolean;
+      if (isWatched) return;
+      const hash = await this.adminWallet.writeContract({
+        account: this.adminAccount,
+        address: RULE_WATCHER_ADDRESS,
+        abi: watcherAbi,
+        functionName: "watchWallet",
+        args: [wallet],
+      });
+      const receipt = await this.lasnaClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
+      if (receipt.status === "success") {
+        this.deps.push("reactive", `Rule watcher on Lasna now subscribed to Base Sepolia USDC deposits into ${wallet.slice(0, 8)}…${wallet.slice(-4)} (tx ${hash}) — Reactive Network will pick up every incoming transfer autonomously`);
+      } else {
+        this.deps.push("warn", `Rule watcher watchWallet tx ${hash} reverted on Lasna — rule triggers will not fire until it succeeds`);
+      }
+    } catch (e) {
+      this.deps.push("warn", `Rule watcher subscription failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`);
+    }
+  }
+
+  // ─────────────────────────── Lasna event loop ───────────────────────────
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    void this.loop().catch(() => {});
+  }
+
+  private async loop(): Promise<void> {
+    while (this.running) {
+      try {
+        await this.scanOnce();
+        await this.trackTriggeredRules();
+      } catch { /* keep the loop alive; next tick retries */ }
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
+  }
+
+  private async scanOnce(): Promise<void> {
+    const latest = await this.lasnaClient.getBlockNumber();
+    const cursorRaw = await kvGet("rules:lasna:cursor");
+    const cursor = cursorRaw ? BigInt(cursorRaw) : WATCHER_DEPLOY_BLOCK;
+    if (latest <= cursor) return;
+    const to = cursor + 4_999n < latest ? cursor + 4_999n : latest;
+    const logs = await this.lasnaClient.getContractEvents({
+      address: RULE_WATCHER_ADDRESS,
+      abi: watcherAbi,
+      eventName: "DepositSeen",
+      fromBlock: cursor + 1n,
+      toBlock: to,
+    });
+    for (const log of logs) {
+      const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
+      if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
+      const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
+      await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n);
+    }
+    await kvSet("rules:lasna:cursor", to.toString());
+  }
+
+  // ───────────────────────── Trigger processing ─────────────────────────
+
+  private async processDeposit(wallet: Address, amountRaw: bigint, txHash: Hex, blockNumber: bigint): Promise<void> {
+    const rows = await dbQuery<RuleRow>(
+      `select * from automation_rules where owner_wallet = $1 and status = 'ACTIVE'`, [wallet.toLowerCase()],
+    );
+    if (!rows.length) return;
+    for (const row of rows) {
+      const rule = rowToRule(row);
+      const dedupeKey = `${rule.id}:${txHash}`;
+      if (this.processing.has(dedupeKey)) continue;
+      this.processing.add(dedupeKey);
+      void this.fireRule(rule, amountRaw, txHash, blockNumber)
+        .catch((e) => this.deps.push("warn", `rule ${rule.id} trigger errored: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`))
+        .finally(() => this.processing.delete(dedupeKey));
+    }
+  }
+
+  private async fireRule(rule: AutomationRule, depositRaw: bigint, txHash: Hex, blockNumber: bigint): Promise<void> {
+    // Strict idempotency: the (rule_id, trigger_tx_hash) unique constraint is the single-fire guarantee.
+    const runId = `run_${randomBytes(8).toString("hex")}`;
+    const inserted = await dbExec(
+      `insert into automation_runs (id, rule_id, trigger_tx_hash, trigger_amount, balance_seen, exec_amount, status)
+       values ($1, $2, $3, $4, $5, $6, $7) on conflict (rule_id, trigger_tx_hash) do nothing`,
+      [runId, rule.id, txHash, formatUnits(depositRaw, 6), "0", "0", "EVALUATING"],
+    );
+    if (!inserted) return; // already fired (or firing) for this exact deposit
+
+    try {
+      // Real on-chain balance check — never trust the event amount alone.
+      const balanceRaw = await this.baseClient.readContract({
+        address: this.deps.usdcAddress, abi: erc20BalanceAbi, functionName: "balanceOf", args: [rule.ownerWallet],
+      }) as bigint;
+      const thresholdRaw = parseUnits(rule.thresholdAmount, 6);
+
+      const triggerHit = rule.triggerType === "INCOMING_TRANSFER_ABOVE"
+        ? depositRaw >= thresholdRaw
+        : balanceRaw >= thresholdRaw;
+      if (!triggerHit) {
+        await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["SKIPPED_BELOW_THRESHOLD", formatUnits(balanceRaw, 6), runId]);
+        return;
+      }
+
+      // Cooldown enforcement.
+      if (rule.lastTriggeredAt && Date.now() - Date.parse(rule.lastTriggeredAt) < rule.cooldownSeconds * 1000) {
+        await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["SKIPPED_COOLDOWN", formatUnits(balanceRaw, 6), runId]);
+        this.deps.push("info", `rule ${rule.id}: deposit seen but cooldown active (${rule.cooldownSeconds}s) — skipped without moving funds`);
+        return;
+      }
+
+      // Execution amount per mode, hard-capped.
+      const capRaw = parseUnits(rule.maxSingleTxCap, 6);
+      let execRaw: bigint;
+      if (rule.amountMode === "FIXED_AMOUNT") execRaw = parseUnits(rule.fixedAmount!, 6);
+      else if (rule.amountMode === "FULL_BALANCE") execRaw = balanceRaw - WATCHDOG_FEE_RAW - CCTP_FEE_MARGIN_RAW;
+      else execRaw = balanceRaw - thresholdRaw; // EXCESS_ABOVE_THRESHOLD
+      if (execRaw > capRaw) execRaw = capRaw;
+      const totalNeed = execRaw + WATCHDOG_FEE_RAW + CCTP_FEE_MARGIN_RAW;
+      if (execRaw <= 0n || balanceRaw < totalNeed) {
+        await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["SKIPPED_INSUFFICIENT", formatUnits(balanceRaw, 6), runId]);
+        this.deps.push("info", `rule ${rule.id}: balance ${formatUnits(balanceRaw, 6)} USDC does not cover execution amount + watchdog fee — skipped without moving funds`);
+        return;
+      }
+
+      const execAmount = formatUnits(execRaw, 6);
+      await dbExec(`update automation_runs set balance_seen = $1, exec_amount = $2, status = $3 where id = $4`,
+        [formatUnits(balanceRaw, 6), execAmount, "FIRING", runId]);
+      this.deps.push("reactive",
+        `Reactive rule trigger: deposit ${formatUnits(depositRaw, 6)} USDC into ${rule.ownerWallet.slice(0, 8)}… (Base tx ${txHash.slice(0, 14)}… block ${blockNumber}) picked up on Lasna → rule ${rule.id} firing autonomously: ${rule.actionType === "BRIDGE_AND_SEND" ? `bridge ${execAmount} USDC to Unichain Sepolia` : `transfer ${execAmount} USDC`} for ${rule.ensName ?? rule.resolvedRecipient.slice(0, 10) + "…"}`);
+
+      const owner = rule.ownerAddress;
+      const wallet = await this.deps.walletForOwner(owner);
+      if (!wallet) throw new Error("owner wallet vault lookup failed");
+      const spec = {
+        v: 1 as const,
+        mode: rule.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" as const : "CROSS_CHAIN_BRIDGE" as const,
+        src: "base-sepolia" as const,
+        dst: (rule.actionType === "DIRECT_TRANSFER" ? "base-sepolia" : "unichain-sepolia") as "base-sepolia" | "unichain-sepolia",
+        amount: execAmount,
+        recipient: rule.resolvedRecipient,
+      };
+      const target = encodeCctpSpec(spec);
+      const lockId = `rule-${rule.id}-${txHash.slice(2, 18)}`;
+      const result = await this.deps.lockTask(owner, wallet, {
+        primary: this.deps.agents.primary,
+        backup: this.deps.agents.backup,
+        amount: WATCHDOG_FEE_RAW.toString(),
+        heartbeat: String(this.deps.timers.heartbeat),
+        execution: String(this.deps.timers.execution),
+        review: String(this.deps.timers.review),
+        target,
+      }, lockId);
+      if (!result.ok) throw new Error(String(result.body.error ?? "lock failed").slice(0, 200));
+
+      await dbExec(`update automation_runs set status = $1, task_id = $2 where id = $3`, ["FIRED", result.taskId, runId]);
+      await dbExec(
+        `update automation_rules set status = $1, last_triggered_at = now(), last_trigger_tx_hash = $2, last_task_id = $3, execution_count = execution_count + 1 where id = $4`,
+        [rule.mode === "ONE_TIME" ? "TRIGGERED" : "ACTIVE", txHash, result.taskId, rule.id],
+      );
+      this.deps.push("ok", `rule ${rule.id} fired — escrow task #${result.taskId} locked autonomously (zero manual clicks); the standard pipeline (CCTP V2 + CRON failover + AI recovery + trustless settlement) is now executing`);
+      this.deps.spawnExecution(BigInt(result.taskId));
+    } catch (e) {
+      const message = (e instanceof Error ? e.message : String(e)).slice(0, 240);
+      await dbExec(`update automation_runs set status = $1, error = $2 where id = $3`, ["ERROR", message, runId]);
+      this.deps.push("alert", `rule ${rule.id} trigger failed before locking: ${message} — no funds moved`);
+    }
+  }
+
+  /** ONE_TIME rules move TRIGGERED → COMPLETED once their task is delivered+settled on-chain. */
+  private async trackTriggeredRules(): Promise<void> {
+    const rows = await dbQuery<RuleRow>(`select * from automation_rules where status = 'TRIGGERED' and last_task_id is not null`);
+    for (const row of rows) {
+      const cp = await this.deps.loadCheckpoint(row.last_task_id!).catch(() => null);
+      if (!cp || cp.stage !== "DELIVERY_VERIFIED") continue;
+      const settled = Boolean(cp.settle?.verified);
+      await dbExec(`update automation_rules set status = 'COMPLETED' where id = $1`, [row.id]);
+      const rule = rowToRule(row);
+      this.deps.push("ok", `Automation rule ${row.id} COMPLETED: task #${row.last_task_id} delivered${settled ? " and trustlessly settled" : ""} on-chain — set-it-and-forget-it loop closed autonomously`);
+      for (const hook of executedHooks) {
+        try { hook(rule, { taskId: row.last_task_id!, stage: cp.stage, settled }); } catch { /* hooks never break the engine */ }
+      }
+    }
+  }
+}
+
+/** Public shape returned to UI/MCP with live balance context. */
+export async function ruleWithLiveState(rule: AutomationRule, balanceRaw: bigint): Promise<Record<string, unknown>> {
+  const thresholdRaw = parseUnits(rule.thresholdAmount, 6);
+  const progress = thresholdRaw > 0n ? Math.min(100, Number((balanceRaw * 1000n) / thresholdRaw) / 10) : 0;
+  return {
+    ...rule,
+    liveBalance: formatUnits(balanceRaw, 6),
+    progressPct: progress,
+  };
+}

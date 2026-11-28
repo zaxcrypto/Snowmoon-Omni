@@ -40,7 +40,65 @@ export async function initDb(): Promise<boolean> {
        updated_at timestamptz not null default now()
      )`,
   );
+  await pool.query(
+    `create table if not exists automation_rules (
+       id text primary key,
+       owner_wallet text not null,
+       owner_address text not null,
+       source_chain text not null,
+       asset text not null,
+       trigger_type text not null,
+       threshold_amount text not null,
+       action_type text not null,
+       amount_mode text not null,
+       fixed_amount text,
+       recipient_input text not null,
+       resolved_recipient text not null,
+       ens_name text,
+       mode text not null,
+       cooldown_seconds integer not null,
+       max_single_tx_cap text not null,
+       status text not null,
+       last_triggered_at timestamptz,
+       last_trigger_tx_hash text,
+       last_task_id text,
+       execution_count integer not null default 0,
+       created_at timestamptz not null default now()
+     )`,
+  ).catch(() => {});
+  await pool.query(
+    `create table if not exists automation_runs (
+       id text primary key,
+       rule_id text not null,
+       trigger_tx_hash text not null,
+       trigger_amount text not null,
+       balance_seen text not null,
+       exec_amount text not null,
+       task_id text,
+       status text not null,
+       error text,
+       created_at timestamptz not null default now(),
+       unique(rule_id, trigger_tx_hash)
+     )`,
+  ).catch(() => {});
   return true;
+}
+
+/** Raw parameterized query access for structured tables (automation rules). No-ops when unconfigured. */
+export async function dbQuery<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
+  if (!pool) return [];
+  const r = await pool.query(text, params);
+  return r.rows as T[];
+}
+
+export async function dbExec(text: string, params: unknown[] = []): Promise<number> {
+  if (!pool) return 0;
+  const r = await pool.query(text, params).catch(() => null);
+  return r?.rowCount ?? 0;
+}
+
+export function dbReady(): boolean {
+  return pool !== null;
 }
 
 export async function kvSet(key: string, value: string): Promise<void> {
