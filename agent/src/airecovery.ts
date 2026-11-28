@@ -75,12 +75,14 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
 
   const started = Date.now();
   let decided: { action: RecoveryAction; doubleBurnPrevented: boolean; reasoning: string } | null = null;
+  // note: assigned inside parseInto closure — TS narrowing is reset at usage sites below
   let raw = "";
-  const parseInto = (text: string) => {
+  const parseInto = (text: string): void => {
     try {
       const parsed = JSON.parse(text.replace(/^```(?:json)?|```$/gim, "").trim()) as { action?: string; doubleBurnPrevented?: boolean; reasoning?: string };
       if (parsed.action && VALID.includes(parsed.action as RecoveryAction)) {
-        decided = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+        const d = { action: parsed.action as RecoveryAction, doubleBurnPrevented: parsed.doubleBurnPrevented !== false, reasoning: String(parsed.reasoning ?? "").slice(0, 400) };
+        decided = d;
       }
     } catch { /* non-JSON reply */ }
   };
@@ -123,14 +125,15 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
   const latencyMs = Date.now() - started;
   const decisionHash = createHash("sha256").update(prompt + "\n---\n" + (raw || "no-response")).digest("hex");
 
-  if (!decided) {
+  const finalDecided = decided as { action: RecoveryAction; doubleBurnPrevented: boolean; reasoning: string } | null;
+  if (!finalDecided) {
     return { action: floor, doubleBurnPrevented: ev.burnConfirmedOnchain, reasoning: `Deterministic resume from verified checkpoint ${ev.checkpointStage} (model unavailable within 8s timeout).`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "FALLBACK", at };
   }
   // Deterministic guardrail: clamp an unsafe model choice to the evidence-supported floor.
-  if (!actionValid(decided.action, ev)) {
-    return { ...decided, action: floor, guardrailOverride: true, reasoning: `${decided.reasoning} [guardrail: model chose an action unsupported by on-chain evidence; clamped to ${floor}]`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
+  if (!actionValid(finalDecided.action, ev)) {
+    return { ...finalDecided, action: floor, guardrailOverride: true, reasoning: `${finalDecided.reasoning} [guardrail: model chose an action unsupported by on-chain evidence; clamped to ${floor}]`, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
   }
-  return { ...decided, doubleBurnPrevented: ev.burnConfirmedOnchain ? true : decided.doubleBurnPrevented, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
+  return { ...finalDecided, doubleBurnPrevented: ev.burnConfirmedOnchain ? true : finalDecided.doubleBurnPrevented, model, latencyMs, triggeredByTx: ev.callbackTx, decisionHash, decidedBy: "AI_MODEL_DECIDED", at };
 }
 
 export async function saveRecovery(taskId: string, d: AiRecoveryDecision): Promise<void> {
