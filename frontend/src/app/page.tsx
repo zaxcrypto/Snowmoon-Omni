@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AgentControl } from "@/components/AgentControl";
 import { AuditsLedger } from "@/components/AuditsLedger";
+import { Automations } from "@/components/Automations";
 import { Header } from "@/components/Header";
 import { FloatView } from "@/components/FloatView";
 import { Rail, type View } from "@/components/Rail";
@@ -15,6 +16,7 @@ import { newChatId } from "@/lib/chats";
 import { useNetwork } from "@/lib/network-provider";
 
 const TITLES: Record<Exclude<View, "new">, { title: string; sub: string }> = {
+  automations: { title: "Automations", sub: "Set it and forget it — persistent rules the Reactive Network fires autonomously when your USDC balance crosses a threshold." },
   ledger: { title: "Tasks & Escrow Ledger", sub: "Every on-chain task: active worker, failover, USDC, state, deliverable and 3-Tx proof." },
   float: { title: "Float Pool", sub: "Working capital for agents: Reactive-approved advances against escrowed budgets, repaid to the pool first at settlement." },
   workforce: { title: "Workforce & Reactive Health", sub: "Worker wallets, kill switch, contract addresses and gas reserves for the Reactive failover loop." },
@@ -104,6 +106,7 @@ export default function Page() {
                   <AuditsLedger key={profile.id} onOpenLive={openTask} />
                 </div>
               )}
+              {view === "automations" && <Automations key={profile.id} />}
               {view === "float" && <FloatView />}
               {view === "workforce" && (
                 <div className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">

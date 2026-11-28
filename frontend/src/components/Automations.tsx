@@ -1,0 +1,266 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAccount } from "wagmi";
+import type { Address } from "viem";
+import { useNetwork } from "@/lib/network-provider";
+import { useSignMessage } from "@/lib/walletChain";
+import { ensureSession, useSessionToken } from "@/lib/session";
+
+interface Rule {
+  id: string;
+  ownerWallet: string;
+  triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
+  thresholdAmount: string;
+  actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE";
+  fixedAmount?: string;
+  recipientInput: string;
+  resolvedRecipient: string;
+  ensName?: string;
+  mode: "ONE_TIME" | "RECURRING";
+  cooldownSeconds: number;
+  maxSingleTxCap: string;
+  status: "ACTIVE" | "PAUSED" | "TRIGGERED" | "COMPLETED";
+  executionCount: number;
+  lastTaskId?: string;
+  liveBalance?: string;
+  progressPct?: number;
+  createdAt: string;
+}
+
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+
+function StatusPill({ status }: { status: Rule["status"] }) {
+  const cls = status === "ACTIVE" ? "pill-active" : status === "PAUSED" ? "pill-paused" : status === "TRIGGERED" ? "pill-triggered" : "pill-completed";
+  return <span className={`rule-pill ${cls}`}>{status}</span>;
+}
+
+export function Automations() {
+  const { profile } = useNetwork();
+  const agentUrl = profile.agentUrl;
+  const { address } = useAccount();
+  const { signMessageAsync } = useSignMessage();
+  const token = useSessionToken(agentUrl, address);
+  const sign = useCallback((args: { message: string }) => signMessageAsync(args), [signMessageAsync]);
+
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [minThreshold, setMinThreshold] = useState("0.5");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // builder state
+  const [threshold, setThreshold] = useState("");
+  const [amountMode, setAmountMode] = useState<Rule["amountMode"]>("FIXED_AMOUNT");
+  const [fixedAmount, setFixedAmount] = useState("");
+  const [recipient, setRecipient] = useState("");
+  const [mode, setMode] = useState<Rule["mode"]>("ONE_TIME");
+  const [cap, setCap] = useState("1");
+  const [cooldown, setCooldown] = useState("3600");
+  const [actionType, setActionType] = useState<Rule["actionType"]>("BRIDGE_AND_SEND");
+  const [resolved, setResolved] = useState<{ address: string; ensName: string | null } | null | "checking" | "invalid">(null);
+  const [busy, setBusy] = useState(false);
+  const resolveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refresh = useCallback(async () => {
+    if (!address || !token) return;
+    setLoading(true);
+    try {
+      const r = await fetch(`${agentUrl}/automations`, { headers: { authorization: `Bearer ${token}` } });
+      const body = await r.json();
+      if (r.ok) {
+        setRules(body.rules ?? []);
+        if (body.minThreshold) setMinThreshold(body.minThreshold);
+      }
+    } catch { /* transient */ } finally { setLoading(false); }
+  }, [agentUrl, address, token]);
+
+  useEffect(() => {
+    void refresh();
+    const t = setInterval(() => void refresh(), 12_000);
+    return () => clearInterval(t);
+  }, [refresh]);
+
+  // live ENS / address resolution preview
+  useEffect(() => {
+    if (resolveTimer.current) clearTimeout(resolveTimer.current);
+    const input = recipient.trim();
+    if (!input) { setResolved(null); return; }
+    if (/^0x[0-9a-fA-F]{40}$/.test(input)) { setResolved({ address: input, ensName: null }); return; }
+    setResolved("checking");
+    resolveTimer.current = setTimeout(async () => {
+      try {
+        const r = await fetch(`${agentUrl}/automations/resolve?input=${encodeURIComponent(input)}`);
+        const body = await r.json();
+        setResolved(body.resolved ? { address: body.resolved.address, ensName: body.resolved.ensName } : "invalid");
+      } catch { setResolved("invalid"); }
+    }, 500);
+  }, [recipient, agentUrl]);
+
+  const authedPost = async (path: string, payload: unknown) => {
+    if (!address) throw new Error("Connect your wallet first.");
+    const bearer = await ensureSession(agentUrl, address, sign);
+    const send = () => fetch(`${agentUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+      body: JSON.stringify(payload),
+    });
+    return send();
+  };
+
+  const createRule = async () => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const r = await authedPost("/automations", {
+        triggerType: "BALANCE_ABOVE",
+        thresholdAmount: threshold.trim(),
+        actionType,
+        amountMode,
+        fixedAmount: amountMode === "FIXED_AMOUNT" ? fixedAmount.trim() : undefined,
+        recipientInput: recipient.trim(),
+        mode,
+        cooldownSeconds: Number(cooldown) || 3600,
+        maxSingleTxCap: cap.trim() || "1",
+      });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
+      setNotice(`Rule ${body.rule.id} armed — it now runs autonomously. Send USDC to your SnowMoon wallet on Base Sepolia and the Reactive Network fires it.`);
+      setThreshold(""); setFixedAmount(""); setRecipient("");
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally { setBusy(false); }
+  };
+
+  const toggle = async (rule: Rule) => {
+    setError(null);
+    try {
+      const r = await authedPost(`/automations/${rule.id}/toggle`, { paused: rule.status === "ACTIVE" });
+      if (!r.ok) throw new Error((await r.json()).error || "failed");
+      await refresh();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  };
+
+  const remove = async (rule: Rule) => {
+    setError(null);
+    try {
+      const r = await authedPost(`/automations/${rule.id}/delete`, {});
+      if (!r.ok) throw new Error((await r.json()).error || "failed");
+      await refresh();
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  };
+
+  const recipientOk = resolved !== null && resolved !== "checking" && resolved !== "invalid";
+  const formReady = recipientOk && Number(threshold) >= Number(minThreshold) && (amountMode !== "FIXED_AMOUNT" || Number(fixedAmount) > 0);
+
+  if (!address) {
+    return <div className="auto-empty">Connect your wallet to create automation rules.</div>;
+  }
+
+  return (
+    <div className="auto-wrap">
+      <div className="auto-card">
+        <div className="auto-card-title">Quick Rule Builder</div>
+        <div className="auto-formula">
+          When <span className="chain-pill chain-pill-base">Base</span> USDC reaches
+          <input className="auto-in auto-in-num" placeholder={minThreshold} value={threshold} onChange={(e) => setThreshold(e.target.value)} inputMode="decimal" />
+          → {actionType === "BRIDGE_AND_SEND" ? "bridge" : "send"}
+          <select className="auto-in auto-sel" value={amountMode} onChange={(e) => setAmountMode(e.target.value as Rule["amountMode"])}>
+            <option value="FIXED_AMOUNT">fixed amount</option>
+            <option value="EXCESS_ABOVE_THRESHOLD">excess above threshold</option>
+            <option value="FULL_BALANCE">full balance</option>
+          </select>
+          {amountMode === "FIXED_AMOUNT" && (
+            <input className="auto-in auto-in-num" placeholder="0.15" value={fixedAmount} onChange={(e) => setFixedAmount(e.target.value)} inputMode="decimal" />
+          )}
+          {actionType === "BRIDGE_AND_SEND" ? <>to <span className="chain-pill chain-pill-uni">Unichain</span></> : <>on <span className="chain-pill chain-pill-base">Base</span></>} → send to
+          <input className="auto-in auto-in-addr" placeholder="0x… or name.eth" value={recipient} onChange={(e) => setRecipient(e.target.value)} />
+        </div>
+
+        {recipient.trim() && (
+          <div className="auto-resolve">
+            {resolved === "checking" && <span className="text-muted">resolving…</span>}
+            {resolved === "invalid" && <span className="auto-err-text">does not resolve — enter a valid 0x address or a real ENS name</span>}
+            {recipientOk && typeof resolved === "object" && (
+              <span className="auto-ok-text">{resolved.ensName ? `${resolved.ensName} → ` : ""}<span className="font-mono">{short(resolved.address)}</span> ✓ resolved on-chain</span>
+            )}
+          </div>
+        )}
+
+        <div className="auto-opts">
+          <label className="auto-opt">
+            <span className="auto-opt-label">action</span>
+            <select className="auto-in auto-sel" value={actionType} onChange={(e) => setActionType(e.target.value as Rule["actionType"])}>
+              <option value="BRIDGE_AND_SEND">bridge to Unichain</option>
+              <option value="DIRECT_TRANSFER">direct transfer on Base</option>
+            </select>
+          </label>
+          <label className="auto-opt">
+            <span className="auto-opt-label">frequency</span>
+            <select className="auto-in auto-sel" value={mode} onChange={(e) => setMode(e.target.value as Rule["mode"])}>
+              <option value="ONE_TIME">one-time</option>
+              <option value="RECURRING">recurring</option>
+            </select>
+          </label>
+          <label className="auto-opt">
+            <span className="auto-opt-label">safety cap / tx</span>
+            <input className="auto-in auto-in-sm" value={cap} onChange={(e) => setCap(e.target.value)} inputMode="decimal" />
+          </label>
+          {mode === "RECURRING" && (
+            <label className="auto-opt">
+              <span className="auto-opt-label">cooldown (sec)</span>
+              <input className="auto-in auto-in-sm" value={cooldown} onChange={(e) => setCooldown(e.target.value)} inputMode="numeric" />
+            </label>
+          )}
+          <button className="auto-create" disabled={!formReady || busy} onClick={() => void createRule()}>
+            {busy ? "Arming…" : "Arm rule"}
+          </button>
+        </div>
+        {Number(threshold) > 0 && Number(threshold) < Number(minThreshold) && (
+          <div className="auto-err-text">minimum threshold is {minThreshold} USDC</div>
+        )}
+        {error && <div className="auto-err-text">{error}</div>}
+        {notice && <div className="auto-ok-text">{notice}</div>}
+      </div>
+
+      <div className="auto-card">
+        <div className="auto-card-title">Rules {loading ? "" : `(${rules.length})`}</div>
+        {!rules.length && <div className="auto-empty">No rules yet — arm one above and it runs autonomously: the Reactive Network watcher on <span className="chain-pill chain-pill-lasna">Lasna</span> detects deposits on-chain and fires the full pipeline with zero clicks.</div>}
+        <div className="auto-rules">
+          {rules.map((rule) => {
+            const pct = Math.min(100, rule.progressPct ?? 0);
+            const amountText = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
+            return (
+              <div key={rule.id} className="auto-rule">
+                <div className="auto-rule-top">
+                  <StatusPill status={rule.status} />
+                  <span className="auto-rule-id font-mono">{rule.id}</span>
+                  <span className="auto-rule-runs">{rule.executionCount} run{rule.executionCount === 1 ? "" : "s"}</span>
+                  {rule.lastTaskId && <a className="auto-task-link" href={`https://sepolia.basescan.org/tx/`} onClick={(e) => e.preventDefault()} title="linked task">#{rule.lastTaskId}</a>}
+                  <span className="auto-rule-spacer" />
+                  {rule.status !== "COMPLETED" && rule.status !== "TRIGGERED" && (
+                    <button className="auto-btn" onClick={() => void toggle(rule)}>{rule.status === "ACTIVE" ? "Pause" : "Resume"}</button>
+                  )}
+                  <button className="auto-btn auto-btn-danger" onClick={() => void remove(rule)}>Delete</button>
+                </div>
+                <div className="auto-rule-desc">
+                  when balance passes <b>{rule.thresholdAmount} USDC</b> → {rule.actionType === "BRIDGE_AND_SEND" ? <>bridge <b>{amountText}</b> to <span className="chain-pill chain-pill-uni">Unichain</span></> : <>send <b>{amountText}</b> on <span className="chain-pill chain-pill-base">Base</span></>} → {rule.ensName ? `${rule.ensName} ` : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+                  <span className="auto-rule-meta"> · {rule.mode === "ONE_TIME" ? "one-time" : `recurring · ${rule.cooldownSeconds}s cooldown`} · cap {rule.maxSingleTxCap}</span>
+                </div>
+                {(rule.status === "ACTIVE" || rule.status === "PAUSED") && (
+                  <div className="auto-progress">
+                    <div className="auto-progress-bar" style={{ width: `${pct}%` }} />
+                    <span className="auto-progress-text">{rule.liveBalance ?? "0"} / {rule.thresholdAmount} USDC</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

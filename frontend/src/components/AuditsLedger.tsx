@@ -500,6 +500,14 @@ function HopProofCard({ proof, task }: { proof?: Proof; task?: Task }) {
                   </Fragment>
                 ))}
               </div>
+              {l.latency && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span className="lat-chip">origin→react <b>{l.latency.originToReactSec}s</b></span>
+                  <span className="lat-chip">react→callback <b>{l.latency.reactToCallbackSec}s</b></span>
+                  <span className="lat-chip">total loop <b>{l.latency.totalReactiveLoopSec}s</b></span>
+                  <span className="text-[10px] text-muted-2">· measured from RPC block timestamps</span>
+                </div>
+              )}
             </div>
             {l.kind === "failover" && ai && <AiRecoveryRow ai={ai} />}
             </Fragment>
