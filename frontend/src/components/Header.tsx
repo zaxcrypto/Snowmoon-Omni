@@ -52,8 +52,21 @@ export function Header() {
     window.addEventListener("snowmoon:open-circle-setup", open);
     return () => window.removeEventListener("snowmoon:open-circle-setup", open);
   }, []);
+  useEffect(() => {
+    const open = (e: Event) => {
+      const client = (e as CustomEvent<{ client?: string }>).detail?.client ?? "gemini";
+      setMcpTab(client);
+      if (address && circle?.wallet) { setMcpOpen(true); return; }
+      setMcpHint("Connect your wallet and create your SnowMoon wallet first — then Connect AI opens with one-click steps.");
+      setTimeout(() => setMcpHint(""), 4200);
+    };
+    window.addEventListener("snowmoon:open-mcp", open);
+    return () => window.removeEventListener("snowmoon:open-mcp", open);
+  }, [address, circle?.wallet]);
   const [walletOpen, setWalletOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpTab, setMcpTab] = useState("gemini");
+  const [mcpHint, setMcpHint] = useState("");
   const walletPopoverRef = useRef<HTMLDivElement>(null);
   const [creating, setCreating] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
@@ -192,11 +205,12 @@ export function Header() {
         </div>
       </div>
       {mcpOpen && address && (
-        <McpModal agentUrl={profile.agentUrl} owner={address} signMessage={signMessageAsync} onClose={() => setMcpOpen(false)} />
+        <McpModal agentUrl={profile.agentUrl} owner={address} signMessage={signMessageAsync} initialTab={mcpTab} onClose={() => setMcpOpen(false)} />
       )}
       {switchError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{switchError} <button className="underline" onClick={() => { setSwitchError(""); void addChain.add(); }}>Add {baseChainName} to Wallet</button></div>}
       {signInError && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{signInError} <button className="underline" onClick={() => void signIn()}>Sign in again</button></div>}
       {tx.error && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-neg">{tx.error}</div>}
+      {mcpHint && <div className="border-t border-line px-7 py-1.5 text-center text-xs text-ink">{mcpHint}</div>}
       {mounted && setupOpen && profile.id === "testnet" && isConnected && createPortal(
         <div className="fixed inset-0 z-[100] bg-black/40">
           <section className="sheet onboarding-sheet" role="dialog" aria-modal="true" aria-label="Create SnowMoon Wallet">

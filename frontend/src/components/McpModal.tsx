@@ -13,38 +13,86 @@ interface Props {
   owner: Address;
   signMessage: (args: { message: string }) => Promise<`0x${string}`>;
   onClose: () => void;
+  initialTab?: string;
 }
 
-const CLIENT_TABS: { id: string; label: string; Logo: (p: { size?: number }) => React.ReactElement; snippet: (endpoint: string) => string }[] = [
+const CLIENT_TABS: { id: string; label: string; Logo: (p: { size?: number }) => React.ReactElement; snippet: (endpoint: string, token: string | null) => string }[] = [
+  {
+    id: "gemini", label: "Gemini",
+    Logo: ({ size = 15 }) => <GeminiIcon size={size} />,
+    snippet: (e, t) => {
+      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      return `# Gemini (web) — gemini.google.com — verified working
+# 1. Open gemini.google.com -> Settings -> Connectors
+# 2. Click "+ Connect" on a custom / MCP connector
+# 3. Paste this URL (your key is already inside it):
+
+${url}
+
+# 4. Leave Client ID and Client Secret EMPTY -> Connect
+# 5. Approve the consent screen -> "Always allow"
+# 6. Ask in English, e.g. "check my snowmoon wallet balances"`;
+    },
+  },
   {
     id: "claude", label: "Claude",
     Logo: ({ size = 15 }) => <ClaudeIcon size={size} />,
-    snippet: (e) => `# Claude Desktop — claude_desktop_config.json\n{\n  "mcpServers": {\n    "snowmoon-omni": {\n      "type": "http",\n      "url": "${e}",\n      "headers": { "Authorization": "Bearer sm_mcp_…" }\n    }\n  }\n}`,
+    snippet: (e, t) => {
+      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      return `# claude.ai (web) — easiest
+# Settings -> Connectors -> Add custom connector -> paste:
+
+${url}
+
+# Claude Desktop — claude_desktop_config.json
+{
+  "mcpServers": {
+    "snowmoon-omni": {
+      "type": "http",
+      "url": "${e}",
+      "headers": { "Authorization": "Bearer ${t ?? "sm_mcp_…"}" }
+    }
+  }
+}`;
+    },
   },
   {
     id: "chatgpt", label: "ChatGPT",
     Logo: ({ size = 15 }) => <OpenAiIcon size={size} />,
-    snippet: (e) => `# ChatGPT → Settings → Apps & Connectors → Advanced\n# → Developer Mode → New App (or a Custom MCP connector)\nServer URL: ${e}\nAuthentication: Bearer token\nToken: sm_mcp_…`,
-  },
-  {
-    id: "gemini", label: "Gemini",
-    Logo: ({ size = 15 }) => <GeminiIcon size={size} />,
-    snippet: (e) => `# gemini-cli or any MCP client\nmcp-remote ${e} \\\n  --header "Authorization: Bearer sm_mcp_…"`,
+    snippet: (e, t) => {
+      const url = t ? `${e}?key=${t}` : `${e}?key=sm_mcp_…`;
+      return `# ChatGPT — chat.openai.com
+# 1. Settings -> Apps & Connectors -> Advanced -> Developer Mode
+# 2. New App / custom MCP connector -> paste this URL:
+
+${url}
+
+# 3. Authentication: none needed (the key is in the URL)
+#    or choose Bearer token and paste your key instead.`;
+    },
   },
   {
     id: "cursor", label: "Cursor",
     Logo: ({ size = 15 }) => <CursorIcon size={size} />,
-    snippet: (e) => `# Cursor → Settings → MCP → New MCP Server (~/.cursor/mcp.json)\n{\n  "mcpServers": {\n    "snowmoon-omni": {\n      "url": "${e}",\n      "headers": { "Authorization": "Bearer sm_mcp_…" }\n    }\n  }\n}`,
+    snippet: (e, t) => `# Cursor -> Settings -> MCP -> New MCP Server (~/.cursor/mcp.json)
+{
+  "mcpServers": {
+    "snowmoon-omni": {
+      "url": "${e}",
+      "headers": { "Authorization": "Bearer ${t ?? "sm_mcp_…"}" }
+    }
+  }
+}`,
   },
 ];
 
-export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
+export function McpModal({ agentUrl, owner, signMessage, onClose, initialTab }: Props) {
   const [endpoint, setEndpoint] = useState(`${agentUrl}/mcp`);
   const [keys, setKeys] = useState<McpKey[] | null>(null);
   const [newToken, setNewToken] = useState<string | null>(null);
   const [perTx, setPerTx] = useState("5");
   const [daily, setDaily] = useState("20");
-  const [tab, setTab] = useState("claude");
+  const [tab, setTab] = useState(initialTab ?? "gemini");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState("");
@@ -88,7 +136,8 @@ export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
 
   const copy = (label: string, value: string) => { void navigator.clipboard.writeText(value); setCopied(label); setTimeout(() => setCopied(""), 1500); };
 
-  const activeSnippet = CLIENT_TABS.find((t) => t.id === tab)!.snippet(endpoint);
+  const activeSnippet = CLIENT_TABS.find((t) => t.id === tab)!.snippet(endpoint, newToken);
+  const hasKey = Boolean(newToken) || (keys?.length ?? 0) > 0;
 
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-black/40" ref={overlay} onMouseDown={(e) => { if (e.target === overlay.current) onClose(); }}>
@@ -99,20 +148,9 @@ export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
         </div>
         <p className="mt-2 text-sm leading-relaxed text-muted">Run pre-flight checked transfers, bridges and audits from your AI client — with spending caps and Reactive failover.</p>
 
-        {/* Step 1 — Endpoint */}
+        {/* Step 1 — Caps & key */}
         <div className="mcp-step">
-          <div className="mcp-step-label"><span className="mcp-step-num">1</span> Copy Endpoint URL</div>
-          <div className="flex items-center gap-2">
-            <code className="mono flex-1 truncate rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-xs">{endpoint}</code>
-            <button className="mcp-copy-mini" onClick={() => copy("endpoint", endpoint)}>
-              <Icon name={copied === "endpoint" ? "check" : "copy"} size={13} /> {copied === "endpoint" ? "Copied!" : "Copy"}
-            </button>
-          </div>
-        </div>
-
-        {/* Step 2 — Caps & key */}
-        <div className="mcp-step">
-          <div className="mcp-step-label"><span className="mcp-step-num">2</span> Set Safety Caps &amp; Generate Key</div>
+          <div className="mcp-step-label"><span className="mcp-step-num">1</span> Set Safety Caps &amp; Generate Key</div>
           <div className="mcp-caps-grid">
             <label className="mcp-cap-field">
               <span>Per-tx cap (USDC)</span>
@@ -153,9 +191,22 @@ export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
           )}
         </div>
 
+        {hasKey ? (
+          <>
+        {/* Step 2 — Endpoint */}
+        <div className="mcp-step">
+          <div className="mcp-step-label"><span className="mcp-step-num">2</span> Connect in Your AI App — pick yours below</div>
+          <div className="flex items-center gap-2">
+            <code className="mono flex-1 truncate rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 text-xs">{endpoint}</code>
+            <button className="mcp-copy-mini" onClick={() => copy("endpoint", endpoint)}>
+              <Icon name={copied === "endpoint" ? "check" : "copy"} size={13} /> {copied === "endpoint" ? "Copied!" : "Copy"}
+            </button>
+          </div>
+        </div>
+
         {/* Step 3 — AI client setup */}
         <div className="mcp-step">
-          <div className="mcp-step-label"><span className="mcp-step-num">3</span> Connect in Your AI App</div>
+          <div className="mcp-step-label">Choose your AI — exact steps update with your key</div>
           <div className="mcp-client-tabs">
             {CLIENT_TABS.map((t) => (
               <button key={t.id} className={`mcp-client-tab ${tab === t.id ? "on" : ""}`} onClick={() => setTab(t.id)}>
@@ -170,6 +221,14 @@ export function McpModal({ agentUrl, owner, signMessage, onClose }: Props) {
             <pre className="mono mcp-code">{activeSnippet}</pre>
           </div>
         </div>
+
+          </>
+        ) : (
+          <div className="mcp-step">
+            <div className="mcp-step-label"><span className="mcp-step-num">2</span> Connect in Your AI App</div>
+            <p className="text-sm leading-relaxed text-muted">Generate your key above first — the exact Gemini, Claude, ChatGPT and Cursor connection steps (with your key already inside the link) will appear here. This keeps everything copy-paste simple, no confusion.</p>
+          </div>
+        )}
 
         {error && <p className="mt-3 text-xs text-neg">{error}</p>}
       </section>
