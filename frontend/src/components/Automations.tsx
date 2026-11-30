@@ -63,6 +63,36 @@ export function Automations() {
   const [busy, setBusy] = useState(false);
   const resolveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // ── alerts (read-only notifications) ──
+  const [alerts, setAlerts] = useState<{ telegramChatId?: string; telegramEnabled: boolean; emailAddress?: string; emailEnabled: boolean } | null>(null);
+  const [alertsCfg, setAlertsCfg] = useState<{ telegramConfigured: boolean; emailConfigured: boolean }>({ telegramConfigured: false, emailConfigured: false });
+  const [tgChatId, setTgChatId] = useState("");
+  const [tgOn, setTgOn] = useState(false);
+  const [emailAddr, setEmailAddr] = useState("");
+  const [emailOn, setEmailOn] = useState(false);
+  const [alertMsg, setAlertMsg] = useState<string | null>(null);
+  const [alertErr, setAlertErr] = useState<string | null>(null);
+  const [linkCode, setLinkCode] = useState<{ code: string; deepLink: string } | null>(null);
+  const [alertBusy, setAlertBusy] = useState<string | null>(null);
+
+  const loadAlerts = useCallback(async () => {
+    if (!token) return;
+    try {
+      const r = await fetch(`${agentUrl}/automations/alerts`, { headers: { authorization: `Bearer ${token}` } });
+      const body = await r.json();
+      if (r.ok && body.settings) {
+        setAlerts(body.settings);
+        setAlertsCfg({ telegramConfigured: body.telegramConfigured, emailConfigured: body.emailConfigured });
+        setTgChatId(body.settings.telegramChatId ?? "");
+        setTgOn(Boolean(body.settings.telegramEnabled));
+        setEmailAddr(body.settings.emailAddress ?? "");
+        setEmailOn(Boolean(body.settings.emailEnabled));
+      }
+    } catch { /* transient */ }
+  }, [agentUrl, token]);
+
+  useEffect(() => { void loadAlerts(); }, [loadAlerts]);
+
   const refresh = useCallback(async () => {
     if (!address || !token) return;
     setLoading(true);
@@ -151,6 +181,38 @@ export function Automations() {
       if (!r.ok) throw new Error((await r.json()).error || "failed");
       await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+  };
+
+  const saveAlerts = async (patch: Record<string, unknown>) => {
+    setAlertErr(null); setAlertMsg(null); setAlertBusy("save");
+    try {
+      const r = await authedPost("/automations/alerts", patch);
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
+      setAlerts(body.settings);
+      setAlertMsg("Alert preferences saved.");
+      await loadAlerts();
+    } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
+  };
+
+  const genLinkCode = async () => {
+    setAlertErr(null); setAlertMsg(null); setAlertBusy("link");
+    try {
+      const r = await authedPost("/automations/alerts/telegram-link-code", {});
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
+      setLinkCode(body);
+    } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
+  };
+
+  const testAlert = async (kind: "telegram" | "email") => {
+    setAlertErr(null); setAlertMsg(null); setAlertBusy(kind);
+    try {
+      const r = await authedPost(`/automations/alerts/test-${kind}`, {});
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
+      setAlertMsg(kind === "telegram" ? "Test Telegram alert sent — check your chat." : "Test email sent — check your inbox.");
+    } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
   };
 
   const recipientOk = resolved !== null && resolved !== "checking" && resolved !== "invalid";
@@ -260,6 +322,51 @@ export function Automations() {
             );
           })}
         </div>
+      </div>
+
+      <div className="auto-card">
+        <div className="auto-card-title">Alerts <span className="auto-alerts-badge">read-only · outbound only</span></div>
+        <div className="auto-alerts-sub">Get a structured, RPC-verified receipt the moment a rule executes on-chain. These channels can never trigger transfers or modify rules — notifications only.</div>
+
+        <div className="auto-alert-row">
+          <div className="auto-alert-channel">
+            <div className="auto-alert-name">Telegram</div>
+            <div className="auto-alert-controls">
+              <input className="auto-in auto-in-tg" placeholder="chat id (or use deep-link)" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
+              <label className="auto-alert-toggle"><input type="checkbox" checked={tgOn} onChange={(e) => setTgOn(e.target.checked)} /> enabled</label>
+              <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void saveAlerts({ telegramChatId: tgChatId.trim() || null, telegramEnabled: tgOn })}>{alertBusy === "save" ? "Saving…" : "Save"}</button>
+              <button className="auto-btn" disabled={alertBusy !== null || !alertsCfg.telegramConfigured} title={alertsCfg.telegramConfigured ? "send a test receipt" : "backend TELEGRAM_BOT_TOKEN not configured yet"} onClick={() => void testAlert("telegram")}>{alertBusy === "telegram" ? "Sending…" : "Send Test Alert"}</button>
+            </div>
+            <div className="auto-alert-deeplink">
+              {!linkCode && <button className="auto-linklike" disabled={alertBusy !== null || !alertsCfg.telegramConfigured} onClick={() => void genLinkCode()}>{alertBusy === "link" ? "Generating…" : "or link via 1-click deep-link to @SnowMoonOmniBot"}</button>}
+              {linkCode && (
+                <span>open <a className="auto-task-link" href={linkCode.deepLink} target="_blank" rel="noopener noreferrer">t.me/SnowMoonOmniBot ↗</a> and press Start — code <span className="font-mono">{linkCode.code}</span> links your chat automatically (10 min expiry)</span>
+              )}
+              {!alertsCfg.telegramConfigured && <span className="auto-err-text"> · backend needs TELEGRAM_BOT_TOKEN — alerts activate the moment it is set</span>}
+            </div>
+          </div>
+        </div>
+
+        <div className="auto-alert-row">
+          <div className="auto-alert-channel">
+            <div className="auto-alert-name">Email</div>
+            <div className="auto-alert-controls">
+              <input className="auto-in auto-in-email" placeholder="you@example.com" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} />
+              <label className="auto-alert-toggle"><input type="checkbox" checked={emailOn} onChange={(e) => setEmailOn(e.target.checked)} /> enabled</label>
+              <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void saveAlerts({ emailAddress: emailAddr.trim() || null, emailEnabled: emailOn })}>Save</button>
+              <button className="auto-btn" disabled={alertBusy !== null || !alertsCfg.emailConfigured} title={alertsCfg.emailConfigured ? "send a test receipt" : "backend RESEND_API_KEY not configured yet"} onClick={() => void testAlert("email")}>{alertBusy === "email" ? "Sending…" : "Send Test Email"}</button>
+            </div>
+            {!alertsCfg.emailConfigured && <div className="auto-err-text">backend needs RESEND_API_KEY — email receipts activate the moment it is set</div>}
+          </div>
+        </div>
+
+        {alertErr && <div className="auto-err-text">{alertErr}</div>}
+        {alertMsg && <div className="auto-ok-text">{alertMsg}</div>}
+        {alerts && (alerts.telegramEnabled || alerts.emailEnabled) && (
+          <div className="auto-alert-status">
+            active: {alerts.telegramEnabled && alerts.telegramChatId ? `telegram ${alerts.telegramChatId.slice(0, 4)}…` : ""}{alerts.telegramEnabled && alerts.emailEnabled ? " + " : ""}{alerts.emailEnabled && alerts.emailAddress ? alerts.emailAddress : ""}
+          </div>
+        )}
       </div>
     </div>
   );

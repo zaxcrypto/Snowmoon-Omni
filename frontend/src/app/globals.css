@@ -1120,3 +1120,18 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 /* latency chips inside proof loops */
 .lat-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; font-family: ui-monospace, monospace; color: var(--muted); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; }
 .lat-chip b { color: var(--ink); font-weight: 600; }
+
+/* alerts card */
+.auto-alerts-badge { font-size: 10px; font-weight: 600; color: var(--done, #059669); background: rgba(5,150,105,0.1); border-radius: 999px; padding: 2px 8px; margin-left: 8px; letter-spacing: 0.02em; }
+.auto-alerts-sub { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; line-height: 1.6; }
+.auto-alert-row { border-top: 1px solid var(--border); padding: 12px 0 10px; }
+.auto-alert-row:first-of-type { border-top: none; padding-top: 2px; }
+.auto-alert-name { font-size: 12px; font-weight: 700; color: var(--ink); margin-bottom: 7px; text-transform: uppercase; letter-spacing: 0.05em; }
+.auto-alert-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.auto-in-tg { width: 190px; font-family: ui-monospace, monospace; font-size: 12px; }
+.auto-in-email { width: 210px; font-size: 12.5px; }
+.auto-alert-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink); cursor: pointer; }
+.auto-alert-deeplink { margin-top: 7px; font-size: 12px; color: var(--muted); }
+.auto-linklike { background: none; border: none; padding: 0; color: #2563eb; font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.auto-linklike:disabled { opacity: 0.45; cursor: not-allowed; }
+.auto-alert-status { margin-top: 10px; font-size: 12px; color: var(--done, #059669); }

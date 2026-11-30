@@ -28,7 +28,7 @@ import {
 } from "./x402.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { discoverExternalSpecialist } from "./erc8004.js";
-import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent } from "./db.js";
+import { initDb, kvGet, kvKeys, kvSet, kvSetIfAbsent, dbQuery } from "./db.js";
 import { nativeConfirm, nativeContractCall, nativeGasBalance } from "./nativeexec.js";
 import { ensureUserNativeWallet, getUserNativeWallet, nativeSigningAccount, nativeSigningAccountForAddress, ownerForNativeWallet, walletCryptoConfigured, type NativeWallet } from "./nativewallet.js";
 import { githubReachable, githubRepoUrlsIn } from "./sources.js";
@@ -42,7 +42,8 @@ import {
 } from "./cctp.js";
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
-import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC } from "./ruleengine.js";
+import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
+import { initNotifications, deliverAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -109,6 +110,56 @@ const ruleEngine = new RuleEngine({
   spawnExecution: (taskId) => void consider(taskId).catch((e) => log("system", `rule-triggered exec spawn failed: ${errMsg(e)}`)),
   loadCheckpoint: (taskId) => loadCheckpoint(taskId),
 }, adminKeyHex && /^0x[0-9a-fA-F]{64}$/.test(adminKeyHex) ? adminKeyHex : undefined);
+
+// ───────────────────── Read-only notification alerts (Telegram + Email) ─────────────────────
+const UNICHAIN_SCAN = NETWORK_PROFILE.name === "base" ? "https://unichain.blockscout.com" : "https://unichain-sepolia.blockscout.com";
+void initNotifications({
+  push: (level, text) => indexer.push(level, text),
+  basescanUrl: NETWORK_PROFILE.baseExplorer,
+  reactscanUrl: NETWORK_PROFILE.reactiveExplorer,
+  unichainscanUrl: UNICHAIN_SCAN,
+}).catch(() => {});
+
+/** Assemble the fully RPC-verified receipt payload for one executed rule run. */
+async function buildAlertPayload(rule: AutomationRule, taskId: string): Promise<AlertPayload> {
+  const proof = indexer.proof(BigInt(taskId));
+  const settleLoop = (proof.loops ?? []).find((l) => l.kind === "autoRelease") ?? proof.loops?.[proof.loops.length - 1];
+  const lat = settleLoop ? await loopLatency(settleLoop).catch(() => null) : null;
+  const ai = await loadRecovery(taskId).catch(() => null);
+  const runs = await dbQuery<{ lasna_tx_hash: string | null }>(
+    `select lasna_tx_hash from automation_runs where rule_id = $1 and task_id = $2 order by created_at desc limit 1`,
+    [rule.id, taskId],
+  ).catch(() => []);
+  const cp = await loadCheckpoint(taskId).catch(() => null);
+  return {
+    rule,
+    taskId,
+    latencySec: lat?.totalReactiveLoopSec,
+    aiRecovery: ai ? `${ai.action} by ${ai.model} (${ai.decidedBy}, ${ai.latencyMs}ms)` : undefined,
+    amountText: rule.amountMode === "FIXED_AMOUNT" ? (rule.fixedAmount ?? "?") : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess",
+    links: {
+      depositTx: rule.lastTriggerTxHash,
+      lasnaReactTx: runs[0]?.lasna_tx_hash ?? settleLoop?.reactiveTx,
+      deliveryTx: cp?.delivery?.tx,
+      settlementTx: settleLoop?.callbackTx ?? cp?.settle?.tx,
+    },
+  };
+}
+
+// Hook: fires when a rule's task completes on-chain — delivery is non-blocking and never affects execution.
+onRuleExecuted((rule, receipt) => {
+  void (async () => {
+    try {
+      const payload = await buildAlertPayload(rule, receipt.taskId);
+      const result = await deliverAlert(payload);
+      if (result.telegram !== "skipped" || result.email !== "skipped") {
+        indexer.push("ok", `Rule ${rule.id} alerts dispatched — telegram: ${result.telegram}, email: ${result.email}`);
+      }
+    } catch (e) {
+      indexer.push("warn", `rule ${rule.id} alert pipeline errored (${errMsg(e).slice(0, 100)}) — execution unaffected`);
+    }
+  })();
+});
 
 /** Schedule the 30s post-settlement auto-revive when this task failed over (no-op otherwise). */
 function maybeSchedulePostSettleRevive(taskId: string, cp: { failover?: unknown } | null): void {
@@ -1307,6 +1358,85 @@ app.get("/automations/resolve", async (req, res) => {
   if (!input.trim()) { res.status(400).json({ error: "input required" }); return; }
   const resolved = await resolveRecipient(input);
   res.json({ resolved: resolved ? { address: resolved.address, ensName: resolved.ensName ?? null } : null });
+});
+
+// ── Alert preferences (read-only outbound notifications) ──
+async function alertSamplePayload(ownerWallet: string): Promise<AlertPayload | null> {
+  const rows = await dbQuery<{ rule_id: string; task_id: string }>(
+    `select rule_id, task_id from automation_runs where task_id is not null order by created_at desc limit 1`, [],
+  ).catch(() => []);
+  const rules = await ruleEngine.listRules((await ownerForWalletAddr(ownerWallet)) ?? ("" as Address)).catch(() => []);
+  const rule = rows.length ? rules.find((r) => r.id === rows[0]!.rule_id) ?? rules[0] : rules[0];
+  if (!rule) return null;
+  const taskId = rows.length && rows[0]!.rule_id === rule.id ? rows[0]!.task_id : (rule.lastTaskId ?? null);
+  if (!taskId) return null;
+  return buildAlertPayload(rule, taskId);
+}
+async function ownerForWalletAddr(wallet: string): Promise<Address | null> {
+  const rows = await dbQuery<{ owner_address: string }>(`select owner_address from automation_rules where owner_wallet = $1 limit 1`, [wallet.toLowerCase()]).catch(() => []);
+  return (rows[0]?.owner_address as Address) ?? null;
+}
+
+app.get("/automations/alerts", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
+  const settings = await getSettings(wallet.address).catch(() => null);
+  res.json({ settings, telegramConfigured: telegramConfigured(), emailConfigured: emailConfigured() });
+});
+
+app.post("/automations/alerts", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
+  const body = (req.body ?? {}) as { telegramChatId?: string | null; telegramEnabled?: boolean; emailAddress?: string | null; emailEnabled?: boolean };
+  if (body.emailAddress !== undefined && body.emailAddress !== null && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.emailAddress)) {
+    res.status(400).json({ error: "invalid email address" }); return;
+  }
+  if (body.telegramChatId !== undefined && body.telegramChatId !== null && !/^-?\d{5,20}$/.test(body.telegramChatId)) {
+    res.status(400).json({ error: "invalid telegram chat id (digits only — use the deep-link or paste your chat id)" }); return;
+  }
+  const settings = await saveSettings(wallet.address, body).catch(() => null);
+  if (!settings) { res.status(502).json({ error: "could not save settings" }); return; }
+  res.json({ settings, telegramConfigured: telegramConfigured(), emailConfigured: emailConfigured() });
+});
+
+app.post("/automations/alerts/telegram-link-code", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
+  if (!telegramConfigured()) { res.status(503).json({ error: "TELEGRAM_BOT_TOKEN is not configured on the backend yet" }); return; }
+  res.json(createLinkCode(wallet.address));
+});
+
+app.post("/automations/alerts/test-telegram", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
+  const sample = await alertSamplePayload(wallet.address);
+  if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
+  const r = await sendTestTelegram(wallet.address, sample);
+  res.status(r.ok ? 200 : 502).json(r);
+});
+
+app.post("/automations/alerts/test-email", async (req, res) => {
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
+  const sample = await alertSamplePayload(wallet.address);
+  if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
+  const r = await sendTestEmail(wallet.address, sample);
+  res.status(r.ok ? 200 : 502).json(r);
 });
 
 app.post("/demo/crash-after-burn", (req, res) => {
