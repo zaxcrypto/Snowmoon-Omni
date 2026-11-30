@@ -74,6 +74,9 @@ export function Automations() {
   const [alertErr, setAlertErr] = useState<string | null>(null);
   const [linkCode, setLinkCode] = useState<{ code: string; deepLink: string } | null>(null);
   const [alertBusy, setAlertBusy] = useState<string | null>(null);
+  const [tab, setTab] = useState<"active" | "completed" | "all">("active");
+  const [manualTg, setManualTg] = useState(false);
+  const [tgPending, setTgPending] = useState(false);
 
   const loadAlerts = useCallback(async () => {
     if (!token) return;
@@ -112,6 +115,15 @@ export function Automations() {
     window.addEventListener("snowmoon:open-alerts", onEvent);
     return () => window.removeEventListener("snowmoon:open-alerts", onEvent);
   }, []);
+
+  // poll for telegram deep-link completion
+  useEffect(() => {
+    if (!tgPending) return;
+    const t = setInterval(() => void loadAlerts(), 4000);
+    const stop = setTimeout(() => setTgPending(false), 180000);
+    return () => { clearInterval(t); clearTimeout(stop); };
+  }, [tgPending, loadAlerts]);
+  useEffect(() => { if (alerts?.telegramChatId) setTgPending(false); }, [alerts]);
 
   const refresh = useCallback(async () => {
     if (!address || !token) return;
@@ -222,6 +234,8 @@ export function Automations() {
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
       setLinkCode(body);
+      setTgPending(true);
+      window.open(body.deepLink, "_blank", "noopener,noreferrer");
     } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
   };
 
@@ -298,7 +312,7 @@ export function Automations() {
             </label>
           )}
           <button className="auto-create" disabled={!formReady || busy} onClick={() => void createRule()}>
-            {busy ? "Arming…" : "Arm rule"}
+            {busy ? "Creating…" : "Create Rule"}
           </button>
         </div>
         {Number(threshold) > 0 && Number(threshold) < Number(minThreshold) && (
@@ -309,84 +323,106 @@ export function Automations() {
       </div>
 
       <div className="auto-card">
-        <div className="auto-card-title">Rules {loading ? "" : `(${rules.length})`}</div>
-        {!rules.length && <div className="auto-empty">No rules yet — arm one above and it runs autonomously: the Reactive Network watcher on <span className="chain-pill chain-pill-lasna">Lasna</span> detects deposits on-chain and fires the full pipeline with zero clicks.</div>}
+        <div className="auto-rules-head">
+          <div className="auto-card-title">Rules</div>
+          <div className="auto-tabs" role="tablist">
+            {([
+              { id: "active" as const, label: `Active (${rules.filter((r) => r.status !== "COMPLETED").length})` },
+              { id: "completed" as const, label: `Completed (${rules.filter((r) => r.status === "COMPLETED").length})` },
+              { id: "all" as const, label: "All" },
+            ]).map((t) => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} className={`auto-tab ${tab === t.id ? "on" : ""}`} onClick={() => setTab(t.id)}>{t.label}</button>
+            ))}
+          </div>
+        </div>
+        {!rules.length && <div className="auto-empty">No rules yet, arm one above and it runs autonomously: the Reactive Network watcher on Lasna detects deposits on-chain and fires the full pipeline with zero clicks.</div>}
         <div className="auto-rules">
-          {rules.map((rule) => {
-            const pct = Math.min(100, rule.progressPct ?? 0);
-            const amountText = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
-            return (
-              <div key={rule.id} className="auto-rule">
-                <div className="auto-rule-top">
-                  <StatusPill status={rule.status} />
-                  <span className="auto-rule-id font-mono">{rule.id}</span>
-                  <span className="auto-rule-runs">{rule.executionCount} run{rule.executionCount === 1 ? "" : "s"}</span>
-                  {rule.lastTaskId && <a className="auto-task-link" href={`https://sepolia.basescan.org/tx/`} onClick={(e) => e.preventDefault()} title="linked task">#{rule.lastTaskId}</a>}
-                  <span className="auto-rule-spacer" />
-                  {rule.status !== "COMPLETED" && rule.status !== "TRIGGERED" && (
-                    <button className="auto-btn" onClick={() => void toggle(rule)}>{rule.status === "ACTIVE" ? "Pause" : "Resume"}</button>
-                  )}
-                  <button className="auto-btn auto-btn-danger" onClick={() => void remove(rule)}>Delete</button>
-                </div>
-                <div className="auto-rule-desc">
-                  when balance passes <b>{rule.thresholdAmount} USDC</b> → {rule.actionType === "BRIDGE_AND_SEND" ? <>bridge <b>{amountText}</b> to <span className="chain-pill chain-pill-uni">Unichain</span></> : <>send <b>{amountText}</b> on <span className="chain-pill chain-pill-base">Base</span></>} → {rule.ensName ? `${rule.ensName} ` : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
-                  <span className="auto-rule-meta"> · {rule.mode === "ONE_TIME" ? "one-time" : `recurring · ${rule.cooldownSeconds}s cooldown`} · cap {rule.maxSingleTxCap}</span>
-                </div>
-                {(rule.status === "ACTIVE" || rule.status === "PAUSED") && (
-                  <div className="auto-progress">
-                    <div className="auto-progress-bar" style={{ width: `${pct}%` }} />
-                    <span className="auto-progress-text">{rule.liveBalance ?? "0"} / {rule.thresholdAmount} USDC</span>
+          {rules
+            .filter((r) => (tab === "all" ? true : tab === "completed" ? r.status === "COMPLETED" : r.status !== "COMPLETED"))
+            .map((rule) => {
+              const pct = Math.min(100, rule.progressPct ?? 0);
+              const amountText = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
+              const live = rule.status === "ACTIVE" || rule.status === "PAUSED";
+              return (
+                <div key={rule.id} className="auto-rule">
+                  <div className="auto-rule-top">
+                    <StatusPill status={rule.status} />
+                    <span className="auto-rule-summary">
+                      When Base USDC ≥ <b>{rule.thresholdAmount}</b> → {rule.actionType === "BRIDGE_AND_SEND" ? <>bridge <b>{amountText}</b> to Unichain</> : <>send <b>{amountText}</b> on Base</>} → {rule.ensName ? `${rule.ensName} ` : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+                    </span>
+                    <span className="auto-rule-spacer" />
+                    {rule.status !== "COMPLETED" && rule.status !== "TRIGGERED" && (
+                      <button className="auto-btn-text" onClick={() => void toggle(rule)}>{rule.status === "ACTIVE" ? "Pause" : "Resume"}</button>
+                    )}
+                    <button className="auto-btn-text auto-btn-text-danger" onClick={() => void remove(rule)}>Delete</button>
                   </div>
-                )}
-              </div>
-            );
-          })}
+                  <div className="auto-rule-sub">
+                    <span>{rule.mode === "ONE_TIME" ? "One-time" : `Recurring · ${rule.cooldownSeconds}s cooldown`} · Cap {rule.maxSingleTxCap} USDC · {rule.executionCount} run{rule.executionCount === 1 ? "" : "s"}</span>
+                    {rule.lastTaskId && <span className="auto-task-chip font-mono">Task #{rule.lastTaskId} ↗</span>}
+                    {live && (
+                      <span className="auto-balance-stat">Current balance: <b>{rule.liveBalance ?? "0"}</b> / {rule.thresholdAmount} USDC</span>
+                    )}
+                  </div>
+                  {live && (
+                    <div className="auto-progress-thin"><div className="auto-progress-thin-bar" style={{ width: `${pct}%` }} /></div>
+                  )}
+                </div>
+              );
+            })}
+          {rules.length > 0 && rules.filter((r) => (tab === "all" ? true : tab === "completed" ? r.status === "COMPLETED" : r.status !== "COMPLETED")).length === 0 && (
+            <div className="auto-empty">Nothing in this tab.</div>
+          )}
         </div>
       </div>
 
       <div className={`auto-card ${alertsFlash ? "auto-alerts-flash" : ""}`} ref={alertsCardRef}>
-        <div className="auto-card-title">Alerts <span className="auto-alerts-badge">read-only · outbound only</span></div>
-        <div className="auto-alerts-sub">Get a structured, RPC-verified receipt the moment a rule executes on-chain. These channels can never trigger transfers or modify rules — notifications only.</div>
+        <div className="auto-card-title">Notifications <span className="auto-alerts-badge">Read-only · Outbound only</span></div>
+        <div className="auto-alerts-sub">Get a structured, RPC-verified receipt the moment a rule executes on-chain. These channels can never trigger transfers or modify rules.</div>
 
-        <div className="auto-alert-row">
-          <div className="auto-alert-channel">
+        <div className="auto-alert-row2">
+          <div className="auto-alert-left">
             <div className="auto-alert-name">Telegram</div>
-            <div className="auto-alert-controls">
-              <input className="auto-in auto-in-tg" placeholder="chat id (or use deep-link)" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
-              <label className="auto-alert-toggle"><input type="checkbox" checked={tgOn} onChange={(e) => setTgOn(e.target.checked)} /> enabled</label>
-              <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void saveAlerts({ telegramChatId: tgChatId.trim() || null, telegramEnabled: tgOn })}>{alertBusy === "save" ? "Saving…" : "Save"}</button>
-              <button className="auto-btn" disabled={alertBusy !== null || !alertsCfg.telegramConfigured} title={alertsCfg.telegramConfigured ? "send a test receipt" : "backend TELEGRAM_BOT_TOKEN not configured yet"} onClick={() => void testAlert("telegram")}>{alertBusy === "telegram" ? "Sending…" : "Send Test Alert"}</button>
-            </div>
-            <div className="auto-alert-deeplink">
-              {!linkCode && <button className="auto-linklike" disabled={alertBusy !== null || !alertsCfg.telegramConfigured} onClick={() => void genLinkCode()}>{alertBusy === "link" ? "Generating…" : "or link via 1-click deep-link to @SnowMoonOmniBot"}</button>}
-              {linkCode && (
-                <span>open <a className="auto-task-link" href={linkCode.deepLink} target="_blank" rel="noopener noreferrer">t.me/SnowMoonOmniBot ↗</a> and press Start — code <span className="font-mono">{linkCode.code}</span> links your chat automatically (10 min expiry)</span>
-              )}
-              {!alertsCfg.telegramConfigured && <span className="auto-err-text"> · backend needs TELEGRAM_BOT_TOKEN — alerts activate the moment it is set</span>}
-            </div>
+            <div className="auto-alert-cap">Instant receipt when a rule executes on-chain.</div>
+          </div>
+          <div className="auto-alert-right">
+            {alerts?.telegramChatId ? (
+              <>
+                <span className="auto-pill-neutral">Connected</span>
+                <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void testAlert("telegram")}>{alertBusy === "telegram" ? "Sending…" : "Send Test"}</button>
+                <button className="auto-btn-text" disabled={alertBusy !== null} onClick={() => void saveAlerts({ telegramChatId: null, telegramEnabled: false })}>Disconnect</button>
+              </>
+            ) : (
+              <>
+                <button className="auto-connect" disabled={alertBusy !== null} onClick={() => void genLinkCode()}>{alertBusy === "link" ? "Opening…" : tgPending ? "Finish in Telegram…" : "Connect Telegram"}</button>
+                <button className="auto-btn-text auto-manual-toggle" onClick={() => setManualTg((v) => !v)}>{manualTg ? "Hide manual entry" : "Enter chat ID manually"}</button>
+              </>
+            )}
           </div>
         </div>
-
-        <div className="auto-alert-row">
-          <div className="auto-alert-channel">
-            <div className="auto-alert-name">Email</div>
-            <div className="auto-alert-controls">
-              <input className="auto-in auto-in-email" placeholder="you@example.com" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} />
-              <label className="auto-alert-toggle"><input type="checkbox" checked={emailOn} onChange={(e) => setEmailOn(e.target.checked)} /> enabled</label>
-              <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void saveAlerts({ emailAddress: emailAddr.trim() || null, emailEnabled: emailOn })}>Save</button>
-              <button className="auto-btn" disabled={alertBusy !== null || !alertsCfg.emailConfigured} title={alertsCfg.emailConfigured ? "send a test receipt" : "backend RESEND_API_KEY not configured yet"} onClick={() => void testAlert("email")}>{alertBusy === "email" ? "Sending…" : "Send Test Email"}</button>
-            </div>
-            {!alertsCfg.emailConfigured && <div className="auto-err-text">backend needs RESEND_API_KEY — email receipts activate the moment it is set</div>}
-          </div>
-        </div>
-
-        {alertErr && <div className="auto-err-text">{alertErr}</div>}
-        {alertMsg && <div className="auto-ok-text">{alertMsg}</div>}
-        {alerts && (alerts.telegramEnabled || alerts.emailEnabled) && (
-          <div className="auto-alert-status">
-            active: {alerts.telegramEnabled && alerts.telegramChatId ? `telegram ${alerts.telegramChatId.slice(0, 4)}…` : ""}{alerts.telegramEnabled && alerts.emailEnabled ? " + " : ""}{alerts.emailEnabled && alerts.emailAddress ? alerts.emailAddress : ""}
+        {tgPending && !alerts?.telegramChatId && (
+          <div className="auto-note">Telegram opened in a new tab, press <b>Start</b> there and this links automatically within a few seconds.</div>
+        )}
+        {manualTg && !alerts?.telegramChatId && (
+          <div className="auto-alert-manual">
+            <input className="auto-in auto-in-tg" placeholder="chat id" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
+            <button className="auto-btn" disabled={alertBusy !== null || !tgChatId.trim()} onClick={() => void saveAlerts({ telegramChatId: tgChatId.trim(), telegramEnabled: true })}>{alertBusy === "save" ? "Saving…" : "Save"}</button>
           </div>
         )}
+
+        <div className="auto-alert-row2">
+          <div className="auto-alert-left">
+            <div className="auto-alert-name">Email</div>
+            <div className="auto-alert-cap">Same RPC-verified receipt in your inbox.</div>
+          </div>
+          <div className="auto-alert-right">
+            <input className="auto-in auto-in-email" placeholder="you@example.com" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} />
+            <button className="auto-btn" disabled={alertBusy !== null || !emailAddr.trim()} onClick={() => void saveAlerts({ emailAddress: emailAddr.trim(), emailEnabled: true })}>Save</button>
+            <button className="auto-btn" disabled={alertBusy !== null || !alerts?.emailAddress} onClick={() => void testAlert("email")}>{alertBusy === "email" ? "Sending…" : "Send Test"}</button>
+          </div>
+        </div>
+
+        {alertErr && <div className="auto-note">{alertErr}</div>}
+        {alertMsg && <div className="auto-note">{alertMsg}</div>}
       </div>
     </div>
   );
