@@ -45,7 +45,7 @@ export function useTasks() {
   const taskIdCeiling = useQuery({
     queryKey: ["task-id-ceiling", profile.id, profile.escrowAddress],
     enabled,
-    refetchInterval: 3_000,
+    refetchInterval: 5_000,
     queryFn: async () => client!.readContract({ address: profile.escrowAddress!, abi: escrowAbi, functionName: "taskCount" }),
   });
   const realTaskCount = useQuery({
@@ -75,7 +75,7 @@ export function useTasks() {
   const tasksQuery = useQuery({
     queryKey: ["tasks", profile.id, profile.escrowAddress, taskIdCeiling.data?.toString()],
     enabled: enabled && taskIdCeiling.data !== undefined,
-    refetchInterval: 3_000,
+    refetchInterval: (q) => (q.state.data?.some((t) => t.status <= 2) ? 3_000 : false),
     queryFn: async (): Promise<Task[]> => {
       const count = taskIdCeiling.data!;
       const ids: bigint[] = [];
@@ -110,7 +110,7 @@ export function useUsdc() {
   return useQuery({
     queryKey: ["usdc", profile.id, profile.usdcAddress, address],
     enabled: !!client && !!profile.usdcAddress && !!address,
-    refetchInterval: 5_000,
+    refetchInterval: 12_000,
     queryFn: async () => {
       const [balance, allowance] = await Promise.all([
         client!.readContract({ address: profile.usdcAddress!, abi: usdcAbi, functionName: "balanceOf", args: [address!] }),
@@ -162,7 +162,7 @@ export function useAgentStatus() {
   const { profile } = useNetwork();
   return useQuery({
     queryKey: ["agent-status", profile.id],
-    refetchInterval: 3_000,
+    refetchInterval: 10_000,
     retry: false,
     queryFn: async (): Promise<AgentStatus> => {
       const res = await fetch(`${profile.agentUrl}/status`, { cache: "no-store" });
@@ -330,7 +330,7 @@ export function useFloat() {
   const { profile } = useNetwork();
   return useQuery({
     queryKey: ["float", profile.id],
-    refetchInterval: 5_000,
+    refetchInterval: 20_000,
     retry: false,
     queryFn: async (): Promise<FloatData> => {
       const res = await fetch(`${profile.agentUrl}/float`, { cache: "no-store" });
@@ -393,12 +393,15 @@ export function useLogStream() {
     const st = logStore(url);
     const f = () => bump((n) => n + 1);
     st.subs.add(f);
+    const onVisible = () => { if (!document.hidden) void pollLogs(url, st); };
+    document.addEventListener("visibilitychange", onVisible);
     if (!st.timer) {
       void pollLogs(url, st);
-      st.timer = setInterval(() => void pollLogs(url, st), 2_000);
+      st.timer = setInterval(() => { if (!document.hidden) void pollLogs(url, st); }, 2_000);
     }
     f();
     return () => {
+      document.removeEventListener("visibilitychange", onVisible);
       st.subs.delete(f);
       if (!st.subs.size && st.timer) { clearInterval(st.timer); st.timer = undefined; }
     };
