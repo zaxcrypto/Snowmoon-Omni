@@ -1347,8 +1347,6 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 .cw-addr:hover { text-decoration: underline; text-underline-offset: 2px; }
 .cw-copy-btn { background: #171717 !important; color: #fff !important; border: 1px solid #171717 !important; border-radius: 999px !important; }
 .cw-copy-btn:hover { background: #2e2e2e !important; }
-:root:not([data-theme="light"]) .cw-copy-btn { background: #fff !important; color: #0a0a0a !important; border-color: #fff !important; }
-:root:not([data-theme="light"]) .cw-copy-btn:hover { background: #e5e5e5 !important; }
 .cw-secondary-btn { border-radius: 999px !important; }
 .cw-assets { gap: 0; }
 
