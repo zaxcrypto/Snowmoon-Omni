@@ -115,6 +115,20 @@ export function ProofLedger({ proof, loading }: { proof?: Proof; loading: boolea
           </tr>
         </tbody>
       </table>
+      {!!proof?.loops?.length && (
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2">
+          {proof.loops.filter((l) => l.latency).map((l, i) => (
+            <span key={i} className="inline-flex items-center gap-1.5 text-[11px] text-muted">
+              <span className="font-semibold text-ink-2">{l.kind === "autoRelease" ? "Trustless Auto-Settlement" : "Failover"}:</span>
+              <span className="num">origin→react {l.latency!.originToReactSec}s</span>
+              <span aria-hidden>·</span>
+              <span className="num">react→callback {l.latency!.reactToCallbackSec}s</span>
+              <span aria-hidden>·</span>
+              <span className="num">total loop {l.latency!.totalReactiveLoopSec}s</span>
+            </span>
+          ))}
+        </div>
+      )}
       {proof && (
         <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-2 text-[11px] text-muted">
           <span>Created: <TxLink hash={proof.createdTx} base={profile.basescanUrl} /></span>
