@@ -189,7 +189,7 @@ function startTelegramPolling(): void {
           pendingCodes.delete(m[1].toUpperCase());
           await saveSettings(pending.ownerWallet, { telegramChatId: String(chatId), telegramEnabled: true });
           await dbExec(`update notification_settings set telegram_linked_at = now() where owner_wallet = $1`, [pending.ownerWallet]).catch(() => 0);
-          await telegramSend(String(chatId), "✅ <b>SnowMoon Omni alerts linked.</b>\nYou will receive read-only receipts here when your automation rules execute on-chain. This bot never sends commands — it is notifications only.");
+          await telegramSend(String(chatId), "<b>SnowMoon Omni alerts linked.</b>\nYou will receive read-only receipts here when your automation rules execute on-chain. This bot never sends commands — it is notifications only.");
           deps.push("ok", `Telegram alerts linked for wallet ${pending.ownerWallet.slice(0, 8)}… via deep-link verification (read-only)`);
         }
       } catch { /* network hiccup — next iteration retries */ }
@@ -232,21 +232,44 @@ function triggerSummary(rule: AutomationRule, amountText: string): string {
   return `Base Sepolia USDC ≥ ${rule.thresholdAmount} → ${verb} ${amountText} USDC to ${dest} on ${chain}`;
 }
 
+function round2(v: string): string {
+  const x = Number(v);
+  return Number.isFinite(x) ? String(Math.round(x * 100) / 100) : v;
+}
+
+function actionLines(p: AlertPayload): { bold: string; route: string; amount: string; recipient: string } {
+  const dest = p.rule.ensName ? `${p.rule.ensName} (${p.rule.resolvedRecipient.slice(0, 6)}…${p.rule.resolvedRecipient.slice(-4)})` : short(p.rule.resolvedRecipient);
+  const verb = p.rule.actionType === "BRIDGE_AND_SEND" ? "Bridged" : "Sent";
+  const route = p.rule.actionType === "BRIDGE_AND_SEND" ? "Base Sepolia → Unichain Sepolia" : "Base Sepolia";
+  return { bold: `${verb} ${p.amountText} USDC → ${p.rule.ensName ?? short(p.rule.resolvedRecipient)}`, route, amount: `${p.amountText} USDC`, recipient: dest };
+}
+
+function proofRow(links: AlertLinks): string {
+  const parts: string[] = [];
+  if (links.depositTx) parts.push(`<a href="${baseTx(links.depositTx)}">Deposit</a>`);
+  if (links.lasnaReactTx) parts.push(`<a href="${lasnaTx(links.lasnaReactTx)}">Reactive</a>`);
+  if (links.deliveryTx) parts.push(`<a href="${uniTx(links.deliveryTx)}">Delivery</a>`);
+  if (links.settlementTx) parts.push(`<a href="${baseTx(links.settlementTx)}">Settlement</a>`);
+  return parts.join(" · ");
+}
+
 function telegramMessage(p: AlertPayload): string {
+  const a = actionLines(p);
   const lines = [
-    `⚡ <b>SnowMoon rule executed — task #${p.taskId}</b>`,
+    `<b>SnowMoon Receipt</b> · Task #${p.taskId}`,
     ``,
-    `<b>Rule:</b> <code>${p.rule.id}</code>`,
-    `<b>Trigger:</b> ${triggerSummary(p.rule, p.amountText)}`,
+    `<b>${a.bold}</b>`,
+    a.route,
+    ``,
+    `<b>Amount:</b> ${a.amount}`,
+    `<b>Recipient:</b> ${a.recipient}`,
   ];
-  if (p.latencySec !== undefined) lines.push(`<b>Reactive loop latency:</b> ${p.latencySec}s (real block timestamps)`);
-  if (p.aiRecovery) lines.push(`<b>AI Recovery:</b> ${p.aiRecovery}`);
-  lines.push(``, `<b>RPC-verified proof:</b>`);
-  if (p.links.depositTx) lines.push(`• <a href="${baseTx(p.links.depositTx)}">Deposit trigger (Base)</a>`);
-  if (p.links.lasnaReactTx) lines.push(`• <a href="${lasnaTx(p.links.lasnaReactTx)}">Lasna react()</a>`);
-  if (p.links.deliveryTx) lines.push(`• <a href="${uniTx(p.links.deliveryTx)}">Delivery (Unichain)</a>`);
-  if (p.links.settlementTx) lines.push(`• <a href="${baseTx(p.links.settlementTx)}">Trustless settlement (Base)</a>`);
-  lines.push(``, `<i>Read-only receipt — no action needed.</i>`);
+  if (p.latencySec !== undefined) lines.push(`<b>Settled in:</b> ${p.latencySec}s via Reactive Network`);
+  lines.push(`<b>Trigger:</b> Base USDC balance reached ${round2(p.rule.thresholdAmount)} USDC`);
+  if (p.aiRecovery) lines.push(`<b>Recovery:</b> Auto-resumed seamlessly`);
+  const proof = proofRow(p.links);
+  if (proof) lines.push(``, `<b>On-Chain Proof</b>`, proof);
+  lines.push(``, `<i>RPC-verified · Read-only receipt</i>`);
   return lines.join("\n");
 }
 
@@ -259,7 +282,7 @@ function emailHtml(p: AlertPayload): string {
     p.links.settlementTx ? `<tr><td style="padding:4px 12px 4px 0;color:#64748b">Settlement</td><td>${link(baseTx(p.links.settlementTx), short(p.links.settlementTx) + " · Base")}</td></tr>` : "",
   ].join("");
   return `<div style="font-family:ui-sans-serif,system-ui,sans-serif;max-width:560px;margin:0 auto;border:1px solid #e2e8f0;border-radius:14px;padding:22px 24px">
-  <div style="font-size:16px;font-weight:700">⚡ SnowMoon rule executed — task #${p.taskId}</div>
+  <div style="font-size:16px;font-weight:700">SnowMoon Receipt · Task #${p.taskId}</div>
   <div style="margin-top:10px;font-size:13.5px;color:#0f172a"><b>Rule:</b> <code>${p.rule.id}</code></div>
   <div style="margin-top:6px;font-size:13.5px;color:#0f172a"><b>Trigger:</b> ${triggerSummary(p.rule, p.amountText)}</div>
   ${p.latencySec !== undefined ? `<div style="margin-top:6px;font-size:13px;color:#475569"><b>Reactive loop latency:</b> ${p.latencySec}s (real block timestamps)</div>` : ""}
@@ -317,23 +340,20 @@ export interface TaskAlertInfo {
 
 function taskTelegramMessage(info: TaskAlertInfo): string {
   const lines = [
-    `⚡ <b>SnowMoon task completed — task #${info.taskId}</b>`,
+    `<b>SnowMoon Receipt</b> · Task #${info.taskId}`,
     ``,
-    `<b>Execution:</b> ${info.summary}`,
+    `<b>${info.summary}</b>`,
   ];
-  if (info.latencySec !== undefined) lines.push(`<b>Reactive loop latency:</b> ${info.latencySec}s (real block timestamps)`);
-  lines.push(``, `<b>RPC-verified proof:</b>`);
-  if (info.links.depositTx) lines.push(`• <a href="${baseTx(info.links.depositTx)}">Deposit trigger (Base)</a>`);
-  if (info.links.lasnaReactTx) lines.push(`• <a href="${lasnaTx(info.links.lasnaReactTx)}">Lasna react()</a>`);
-  if (info.links.deliveryTx) lines.push(`• <a href="${uniTx(info.links.deliveryTx)}">Delivery (Unichain)</a>`);
-  if (info.links.settlementTx) lines.push(`• <a href="${baseTx(info.links.settlementTx)}">Trustless settlement (Base)</a>`);
-  lines.push(``, `<i>Read-only receipt — no action needed.</i>`);
+  if (info.latencySec !== undefined) lines.push(``, `<b>Settled in:</b> ${info.latencySec}s via Reactive Network`);
+  const proof = proofRow(info.links);
+  if (proof) lines.push(``, `<b>On-Chain Proof</b>`, proof);
+  lines.push(``, `<i>RPC-verified · Read-only receipt</i>`);
   return lines.join("\n");
 }
 
 function taskEmailText(info: TaskAlertInfo): string {
   const rows = [
-    `SnowMoon task completed — task #${info.taskId}`,
+    `SnowMoon Receipt · Task #${info.taskId}`,
     ``,
     `Execution: ${info.summary}`,
   ];
@@ -359,7 +379,7 @@ export async function deliverTaskAlert(ownerWallet: string, info: TaskAlertInfo)
     if (!r.ok) deps.push("warn", `Telegram receipt for task #${info.taskId} failed (${r.error ?? "unknown"}) — execution unaffected`);
   }
   if (settings.emailEnabled && settings.emailAddress) {
-    const r = await emailSend(settings.emailAddress, `SnowMoon task completed — task #${info.taskId}`, `<pre style="font-family:ui-monospace,monospace;font-size:13px;white-space:pre-wrap">${taskEmailText(info)}</pre>`, taskEmailText(info))
+    const r = await emailSend(settings.emailAddress, `SnowMoon Receipt · Task #${info.taskId}`, `<pre style="font-family:ui-monospace,monospace;font-size:13px;white-space:pre-wrap">${taskEmailText(info)}</pre>`, taskEmailText(info))
       .catch((e) => ({ ok: false, error: String(e).slice(0, 120) }));
     result.email = r.ok ? "sent" : "failed";
     await logDelivery(ownerWallet, null, info.taskId, "email", result.email, r.error);
@@ -381,7 +401,7 @@ export function sampleTaskAlert(taskId: string): TaskAlertInfo {
 export async function sendTestTelegram(ownerWallet: string, sample: AlertPayload): Promise<{ ok: boolean; error?: string }> {
   const settings = await getSettings(ownerWallet);
   if (!settings.telegramChatId) return { ok: false, error: "link a Telegram chat first (deep-link or chat id)" };
-  const r = await telegramSend(settings.telegramChatId, `🧪 <b>Test alert</b>\n\n${telegramMessage(sample)}`);
+  const r = await telegramSend(settings.telegramChatId, `${telegramMessage(sample).replace("\n\n", "\n<i>Sample receipt</i>\n\n")}`);
   await logDelivery(ownerWallet, sample.rule.id, sample.taskId, "telegram", r.ok ? "sent" : "failed", r.error);
   return r;
 }
