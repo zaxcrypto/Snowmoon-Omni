@@ -440,6 +440,14 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
       textarea.current?.focus();
     };
     window.addEventListener("snowmoon:prefill-prompt", onPrefill);
+    try {
+      const pending = window.sessionStorage.getItem("snowmoon:pending-prefill");
+      if (pending) {
+        window.sessionStorage.removeItem("snowmoon:pending-prefill");
+        setText(pending);
+        setTimeout(() => textarea.current?.focus(), 60);
+      }
+    } catch { /* private mode */ }
     return () => window.removeEventListener("snowmoon:prefill-prompt", onPrefill);
   }, []);
   useEffect(() => {

@@ -44,6 +44,7 @@ import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
 import { configureNotifications, initNotifications, deliverAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
+import { looksLikeAutomation, extractAutomationRule } from "./autointent.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -867,6 +868,60 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       : {};
     const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
     const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
+    // Natural-language automation rules: "when 10 USDC arrives, bridge 5 to 0xzax.eth and notify me on Telegram"
+    if (CCTP_ENABLED && owner && looksLikeAutomation(message)) {
+      try {
+        const ext = await extractAutomationRule(message).catch(() => null);
+        if (ext?.isAutomation) {
+          const routerTag = { provider: "gemini" as const, model: process.env.GEMINI_MODEL || "gemini-2.5-flash" };
+          const missing = [...new Set(ext.missing ?? [])];
+          if (!ext.recipientInput && !missing.includes("recipientInput")) missing.push("recipientInput");
+          if (!ext.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
+          if (ext.amountMode === "FIXED_AMOUNT" && !ext.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
+          if (missing.length) {
+            const ask = missing.includes("recipientInput") ? "the recipient (a 0x address or ENS name)"
+              : missing.includes("thresholdAmount") ? "the trigger amount in USDC"
+              : "how much USDC to move each time it fires";
+            indexer.push("info", `Chat route · AUTOMATION_RULE incomplete (${missing.join(", ")})`);
+            res.json({ intent: "CONVERSATION", reply: `I can arm that as a persistent autonomous rule, I just need **${ask}**. Tell me in one line, nothing is created yet.`, router: routerTag });
+            return;
+          }
+          const result = await ruleEngine.createRule(owner, {
+            triggerType: ext.triggerType ?? "BALANCE_ABOVE",
+            thresholdAmount: ext.thresholdAmount,
+            actionType: ext.actionType ?? "BRIDGE_AND_SEND",
+            amountMode: ext.amountMode ?? "FIXED_AMOUNT",
+            fixedAmount: ext.fixedAmount ?? undefined,
+            recipientInput: ext.recipientInput,
+            mode: ext.mode ?? "ONE_TIME",
+            cooldownSeconds: 3600,
+            maxSingleTxCap: "1",
+          });
+          if (!result.ok) {
+            indexer.push("warn", `Chat route · AUTOMATION_RULE rejected: ${result.error}`);
+            res.json({ intent: "CONVERSATION", reply: `I could not arm that rule: ${result.error}. Nothing was created.`, router: routerTag });
+            return;
+          }
+          const r = result.rule;
+          let notifyBlock = "";
+          if (ext.notifyTelegram) {
+            const nw = await getUserNativeWallet(owner);
+            const st = nw ? await getSettings(nw.address).catch(() => null) : null;
+            if (st?.telegramChatId && st.telegramEnabled) {
+              notifyBlock = "\n\nTelegram receipts are already active for your wallet, you will get the RPC-verified receipt the moment this rule executes.";
+            } else if (nw && telegramConfigured()) {
+              const { deepLink } = createLinkCode(nw.address);
+              notifyBlock = `\n\nTelegram is not linked yet, [connect it in one tap](${deepLink}) and press **Start** in Telegram, then receipts arrive automatically.`;
+            }
+          }
+          const amt = r.amountMode === "FIXED_AMOUNT" ? `**${r.fixedAmount} USDC**` : r.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above the threshold";
+          const reply = `Rule **${r.id}** armed and watching on-chain. When your Base Sepolia USDC ${r.triggerType === "BALANCE_ABOVE" ? `balance passes **${r.thresholdAmount}**` : `receives a deposit of at least **${r.thresholdAmount}**`}, I will ${r.actionType === "BRIDGE_AND_SEND" ? `bridge ${amt} to Unichain Sepolia` : `send ${amt} on Base Sepolia`} and deliver to ${r.ensName ? `**${r.ensName}** (\`${r.resolvedRecipient}\`)` : `\`${r.resolvedRecipient}\``}.\n\n${r.mode === "ONE_TIME" ? "One-time" : "Recurring"} rule, safety cap ${r.maxSingleTxCap} USDC per execution. The Reactive watcher subscription on Lasna is live, it fires autonomously with zero clicks, and it is now on your Automations board under **Live & Waiting**.${notifyBlock}`;
+          indexer.push("ok", `Chat route · AUTOMATION_RULE armed ${r.id} via natural-language chat`);
+          res.json({ intent: "CONVERSATION", reply, router: routerTag });
+          return;
+        }
+      } catch { /* extraction failure falls through to normal routing */ }
+    }
     const financialish = looksCrossChain(message) || /\b(usdc|eth|ether|react|lreact|balance|balances|gas|wallet|chains?|how much|how many)\b/i.test(message);
     if (CCTP_ENABLED && (Object.keys(overrides).length || financialish)) {
       // Build the live wallet context first so Gemini reasons with real balances, not regex guesses.
@@ -1319,7 +1374,20 @@ app.get("/automations", async (req, res) => {
     if (wallet) {
       balanceRaw = await chain.usdcBalance(wallet.address).catch(() => 0n);
     }
-    res.json({ rules: await Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw))), minThreshold: MIN_THRESHOLD_USDC });
+    const runRows = await dbQuery<{ rule_id: string; task_id: string | null; status: string; exec_amount: string; trigger_amount: string; created_at: string }>(
+      `select r.rule_id, r.task_id, r.status, r.exec_amount, r.trigger_amount, r.created_at
+       from automation_runs r join automation_rules ar on ar.id = r.rule_id
+       where ar.owner_address = $1 order by r.created_at desc limit 25`, [owner.toLowerCase()],
+    ).catch(() => []);
+    const delivs = wallet ? await dbQuery<{ rule_id: string | null; task_id: string | null; channel: string; status: string }>(
+      `select rule_id, task_id, channel, status from notification_deliveries where owner_wallet = $1 order by created_at desc limit 150`, [wallet.address.toLowerCase()],
+    ).catch(() => []) : [];
+    const runs = runRows.map((run) => ({
+      ruleId: run.rule_id, taskId: run.task_id, status: run.status, execAmount: run.exec_amount, triggerAmount: run.trigger_amount, at: run.created_at,
+      telegramNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "telegram" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
+      emailNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "email" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
+    }));
+    res.json({ rules: await Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw))), runs, minThreshold: MIN_THRESHOLD_USDC });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
 });
 
@@ -1475,6 +1543,19 @@ const mcpDeps = {
     },
     toggle: (id: string, owner: Address, paused: boolean) => ruleEngine.setRulePaused(id, owner, paused),
     remove: (id: string, owner: Address) => ruleEngine.deleteRule(id, owner),
+  },
+  notifyNote: async (owner: Address): Promise<string> => {
+    const nw = await getUserNativeWallet(owner);
+    if (!nw) return "";
+    const st = await getSettings(nw.address).catch(() => null);
+    if (st?.telegramChatId && st.telegramEnabled) {
+      return "\n\n**Notifications:** Telegram receipts are active for this wallet, the RPC-verified receipt arrives the moment the rule executes.";
+    }
+    if (telegramConfigured()) {
+      const { deepLink } = createLinkCode(nw.address);
+      return `\n\n**Notifications:** Telegram is not linked yet, [connect in one tap](${deepLink}) and press Start, then receipts arrive automatically.`;
+    }
+    return "\n\n**Notifications:** Telegram alerts are not configured on this backend yet (TELEGRAM_BOT_TOKEN).";
   },
 };
 registerMcpKeyRoutes(app, mcpDeps);

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
-import type { Address } from "viem";
 import { useNetwork } from "@/lib/network-provider";
 import { useSignMessage } from "@/lib/walletChain";
 import { ensureSession, useSessionToken } from "@/lib/session";
@@ -29,11 +28,35 @@ interface Rule {
   createdAt: string;
 }
 
+interface Run {
+  ruleId: string;
+  taskId: string | null;
+  status: string;
+  execAmount: string;
+  triggerAmount: string;
+  at: string;
+  telegramNotified: boolean;
+  emailNotified: boolean;
+}
+
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 
-function StatusPill({ status }: { status: Rule["status"] }) {
-  const cls = status === "ACTIVE" ? "pill-active" : status === "PAUSED" ? "pill-paused" : status === "TRIGGERED" ? "pill-triggered" : "pill-completed";
-  return <span className={`rule-pill ${cls}`}>{status}</span>;
+function fmtTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch { return iso; }
+}
+
+function ruleSummary(rule: Rule): React.ReactNode {
+  const amount = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
+  return (
+    <>
+      When Base USDC {rule.triggerType === "BALANCE_ABOVE" ? "reaches" : "deposit hits"} <b>{rule.thresholdAmount}</b>
+      {" → "}{rule.actionType === "BRIDGE_AND_SEND" ? <>Bridge <b>{amount}</b> to Unichain</> : <>Send <b>{amount}</b> on Base</>}
+      {" → "}{rule.ensName ? <b>{rule.ensName} </b> : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+    </>
+  );
 }
 
 export function Automations() {
@@ -45,36 +68,18 @@ export function Automations() {
   const sign = useCallback((args: { message: string }) => signMessageAsync(args), [signMessageAsync]);
 
   const [rules, setRules] = useState<Rule[]>([]);
-  const [minThreshold, setMinThreshold] = useState("0.5");
-  const [loading, setLoading] = useState(false);
+  const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  // builder state
-  const [threshold, setThreshold] = useState("");
-  const [amountMode, setAmountMode] = useState<Rule["amountMode"]>("FIXED_AMOUNT");
-  const [fixedAmount, setFixedAmount] = useState("");
-  const [recipient, setRecipient] = useState("");
-  const [mode, setMode] = useState<Rule["mode"]>("ONE_TIME");
-  const [cap, setCap] = useState("1");
-  const [cooldown, setCooldown] = useState("3600");
-  const [actionType, setActionType] = useState<Rule["actionType"]>("BRIDGE_AND_SEND");
-  const [resolved, setResolved] = useState<{ address: string; ensName: string | null } | null | "checking" | "invalid">(null);
-  const [busy, setBusy] = useState(false);
-  const resolveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pulseIds, setPulseIds] = useState<Set<string>>(new Set());
+  const knownIds = useRef<Set<string> | null>(null);
 
   // ── alerts (read-only notifications) ──
   const [alerts, setAlerts] = useState<{ telegramChatId?: string; telegramEnabled: boolean; emailAddress?: string; emailEnabled: boolean } | null>(null);
-  const [alertsCfg, setAlertsCfg] = useState<{ telegramConfigured: boolean; emailConfigured: boolean }>({ telegramConfigured: false, emailConfigured: false });
   const [tgChatId, setTgChatId] = useState("");
-  const [tgOn, setTgOn] = useState(false);
   const [emailAddr, setEmailAddr] = useState("");
-  const [emailOn, setEmailOn] = useState(false);
   const [alertMsg, setAlertMsg] = useState<string | null>(null);
   const [alertErr, setAlertErr] = useState<string | null>(null);
-  const [linkCode, setLinkCode] = useState<{ code: string; deepLink: string } | null>(null);
   const [alertBusy, setAlertBusy] = useState<string | null>(null);
-  const [tab, setTab] = useState<"active" | "completed" | "all">("active");
   const [manualTg, setManualTg] = useState(false);
   const [tgPending, setTgPending] = useState(false);
 
@@ -85,18 +90,15 @@ export function Automations() {
       const body = await r.json();
       if (r.ok && body.settings) {
         setAlerts(body.settings);
-        setAlertsCfg({ telegramConfigured: body.telegramConfigured, emailConfigured: body.emailConfigured });
-        setTgChatId(body.settings.telegramChatId ?? "");
-        setTgOn(Boolean(body.settings.telegramEnabled));
-        setEmailAddr(body.settings.emailAddress ?? "");
-        setEmailOn(Boolean(body.settings.emailEnabled));
+        setTgChatId((cur) => cur || (body.settings.telegramChatId ?? ""));
+        setEmailAddr((cur) => cur || (body.settings.emailAddress ?? ""));
       }
     } catch { /* transient */ }
   }, [agentUrl, token]);
 
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
 
-  // Settings → "Telegram & Email Alerts" lands here: scroll + flash the alerts card.
+  // Settings → "Telegram & Email Alerts" lands here: scroll + flash the notifications column.
   const alertsCardRef = useRef<HTMLDivElement>(null);
   const [alertsFlash, setAlertsFlash] = useState(false);
   useEffect(() => {
@@ -127,74 +129,48 @@ export function Automations() {
 
   const refresh = useCallback(async () => {
     if (!address || !token) return;
-    setLoading(true);
     try {
       const r = await fetch(`${agentUrl}/automations`, { headers: { authorization: `Bearer ${token}` } });
       const body = await r.json();
       if (r.ok) {
-        setRules(body.rules ?? []);
-        if (body.minThreshold) setMinThreshold(body.minThreshold);
+        const list: Rule[] = body.rules ?? [];
+        // pulse newly appeared rule cards (created via chat or MCP since last poll)
+        if (knownIds.current !== null) {
+          const fresh = list.filter((x) => !knownIds.current!.has(x.id)).map((x) => x.id);
+          if (fresh.length) {
+            setPulseIds((cur) => new Set([...cur, ...fresh]));
+            setTimeout(() => setPulseIds((cur) => { const next = new Set(cur); fresh.forEach((id) => next.delete(id)); return next; }), 4000);
+          }
+        }
+        knownIds.current = new Set(list.map((x) => x.id));
+        setRules(list);
+        setRuns(body.runs ?? []);
       }
-    } catch { /* transient */ } finally { setLoading(false); }
+    } catch { /* transient */ }
   }, [agentUrl, address, token]);
 
   useEffect(() => {
     void refresh();
-    const t = setInterval(() => void refresh(), 12_000);
+    const t = setInterval(() => void refresh(), 3000);
     return () => clearInterval(t);
   }, [refresh]);
 
-  // live ENS / address resolution preview
+  // instant re-fetch when a chat/MCP action completes anywhere in the app
   useEffect(() => {
-    if (resolveTimer.current) clearTimeout(resolveTimer.current);
-    const input = recipient.trim();
-    if (!input) { setResolved(null); return; }
-    if (/^0x[0-9a-fA-F]{40}$/.test(input)) { setResolved({ address: input, ensName: null }); return; }
-    setResolved("checking");
-    resolveTimer.current = setTimeout(async () => {
-      try {
-        const r = await fetch(`${agentUrl}/automations/resolve?input=${encodeURIComponent(input)}`);
-        const body = await r.json();
-        setResolved(body.resolved ? { address: body.resolved.address, ensName: body.resolved.ensName } : "invalid");
-      } catch { setResolved("invalid"); }
-    }, 500);
-  }, [recipient, agentUrl]);
+    const onPing = () => void refresh();
+    window.addEventListener("snowmoon:automations-changed", onPing);
+    window.addEventListener("focus", onPing);
+    return () => { window.removeEventListener("snowmoon:automations-changed", onPing); window.removeEventListener("focus", onPing); };
+  }, [refresh]);
 
   const authedPost = async (path: string, payload: unknown) => {
     if (!address) throw new Error("Connect your wallet first.");
     const bearer = await ensureSession(agentUrl, address, sign);
-    const send = () => fetch(`${agentUrl}${path}`, {
+    return fetch(`${agentUrl}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
       body: JSON.stringify(payload),
     });
-    return send();
-  };
-
-  const createRule = async () => {
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const r = await authedPost("/automations", {
-        triggerType: "BALANCE_ABOVE",
-        thresholdAmount: threshold.trim(),
-        actionType,
-        amountMode,
-        fixedAmount: amountMode === "FIXED_AMOUNT" ? fixedAmount.trim() : undefined,
-        recipientInput: recipient.trim(),
-        mode,
-        cooldownSeconds: Number(cooldown) || 3600,
-        maxSingleTxCap: cap.trim() || "1",
-      });
-      const body = await r.json();
-      if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
-      setNotice(`Rule ${body.rule.id} armed — it now runs autonomously. Send USDC to your SnowMoon wallet on Base Sepolia and the Reactive Network fires it.`);
-      setThreshold(""); setFixedAmount(""); setRecipient("");
-      await refresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally { setBusy(false); }
   };
 
   const toggle = async (rule: Rule) => {
@@ -222,18 +198,17 @@ export function Automations() {
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
       setAlerts(body.settings);
-      setAlertMsg("Alert preferences saved.");
+      setAlertMsg("Saved.");
       await loadAlerts();
     } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
   };
 
-  const genLinkCode = async () => {
+  const connectTelegram = async () => {
     setAlertErr(null); setAlertMsg(null); setAlertBusy("link");
     try {
       const r = await authedPost("/automations/alerts/telegram-link-code", {});
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
-      setLinkCode(body);
       setTgPending(true);
       window.open(body.deepLink, "_blank", "noopener,noreferrer");
     } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
@@ -245,184 +220,171 @@ export function Automations() {
       const r = await authedPost(`/automations/alerts/test-${kind}`, {});
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || `failed (${r.status})`);
-      setAlertMsg(kind === "telegram" ? "Test Telegram alert sent — check your chat." : "Test email sent — check your inbox.");
+      setAlertMsg(kind === "telegram" ? "Test Telegram alert sent, check your chat." : "Test email sent, check your inbox.");
     } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
   };
 
-  const recipientOk = resolved !== null && resolved !== "checking" && resolved !== "invalid";
-  const formReady = recipientOk && Number(threshold) >= Number(minThreshold) && (amountMode !== "FIXED_AMOUNT" || Number(fixedAmount) > 0);
+  const gotoAiChat = () => {
+    try { window.sessionStorage.setItem("snowmoon:pending-prefill", "/automate "); } catch { /* private mode */ }
+    window.dispatchEvent(new CustomEvent("snowmoon:goto-chat"));
+    window.dispatchEvent(new CustomEvent("snowmoon:prefill-prompt", { detail: { prompt: "/automate " } }));
+  };
 
   if (!address) {
-    return <div className="auto-empty">Connect your wallet to create automation rules.</div>;
+    return <div className="auto-empty">Connect your wallet to see your automation board.</div>;
   }
 
+  const live = rules.filter((r) => r.status !== "COMPLETED");
+  const completed = rules.filter((r) => r.status === "COMPLETED");
+  const pulse = (id: string) => (pulseIds.has(id) ? "auto-card-pulse" : "");
+
   return (
-    <div className="auto-wrap">
-      <div className="auto-card">
-        <div className="auto-card-title">Quick Rule Builder</div>
-        <div className="auto-formula">
-          When <span className="chain-pill chain-pill-base">Base</span> USDC reaches
-          <input className="auto-in auto-in-num" placeholder={minThreshold} value={threshold} onChange={(e) => setThreshold(e.target.value)} inputMode="decimal" />
-          → {actionType === "BRIDGE_AND_SEND" ? "bridge" : "send"}
-          <select className="auto-in auto-sel" value={amountMode} onChange={(e) => setAmountMode(e.target.value as Rule["amountMode"])}>
-            <option value="FIXED_AMOUNT">fixed amount</option>
-            <option value="EXCESS_ABOVE_THRESHOLD">excess above threshold</option>
-            <option value="FULL_BALANCE">full balance</option>
-          </select>
-          {amountMode === "FIXED_AMOUNT" && (
-            <input className="auto-in auto-in-num" placeholder="0.15" value={fixedAmount} onChange={(e) => setFixedAmount(e.target.value)} inputMode="decimal" />
-          )}
-          {actionType === "BRIDGE_AND_SEND" ? <>to <span className="chain-pill chain-pill-uni">Unichain</span></> : <>on <span className="chain-pill chain-pill-base">Base</span></>} → send to
-          <input className="auto-in auto-in-addr" placeholder="0x… or name.eth" value={recipient} onChange={(e) => setRecipient(e.target.value)} />
+    <div className="auto-wrap auto-board">
+      <div className="auto-board-head">
+        <div>
+          <div className="auto-board-title">Automations</div>
+          <div className="auto-board-sub">Create rules in plain English via SnowMoon AI chat or Gemini MCP. Reactive Network monitors on-chain and executes automatically.</div>
         </div>
-
-        {recipient.trim() && (
-          <div className="auto-resolve">
-            {resolved === "checking" && <span className="text-muted">resolving…</span>}
-            {resolved === "invalid" && <span className="auto-err-text">does not resolve — enter a valid 0x address or a real ENS name</span>}
-            {recipientOk && typeof resolved === "object" && (
-              <span className="auto-ok-text">{resolved.ensName ? `${resolved.ensName} → ` : ""}<span className="font-mono">{short(resolved.address)}</span> ✓ resolved on-chain</span>
-            )}
-          </div>
-        )}
-
-        <div className="auto-opts">
-          <label className="auto-opt">
-            <span className="auto-opt-label">action</span>
-            <select className="auto-in auto-sel" value={actionType} onChange={(e) => setActionType(e.target.value as Rule["actionType"])}>
-              <option value="BRIDGE_AND_SEND">bridge to Unichain</option>
-              <option value="DIRECT_TRANSFER">direct transfer on Base</option>
-            </select>
-          </label>
-          <label className="auto-opt">
-            <span className="auto-opt-label">frequency</span>
-            <select className="auto-in auto-sel" value={mode} onChange={(e) => setMode(e.target.value as Rule["mode"])}>
-              <option value="ONE_TIME">one-time</option>
-              <option value="RECURRING">recurring</option>
-            </select>
-          </label>
-          <label className="auto-opt">
-            <span className="auto-opt-label">safety cap / tx</span>
-            <input className="auto-in auto-in-sm" value={cap} onChange={(e) => setCap(e.target.value)} inputMode="decimal" />
-          </label>
-          {mode === "RECURRING" && (
-            <label className="auto-opt">
-              <span className="auto-opt-label">cooldown (sec)</span>
-              <input className="auto-in auto-in-sm" value={cooldown} onChange={(e) => setCooldown(e.target.value)} inputMode="numeric" />
-            </label>
-          )}
-          <button className="auto-create" disabled={!formReady || busy} onClick={() => void createRule()}>
-            {busy ? "Creating…" : "Create Rule"}
-          </button>
+        <div className="auto-board-actions">
+          <span className="auto-live"><span className="auto-live-dot" />Live</span>
+          <button type="button" className="auto-connect" onClick={gotoAiChat}>+ New via AI Chat</button>
         </div>
-        {Number(threshold) > 0 && Number(threshold) < Number(minThreshold) && (
-          <div className="auto-err-text">minimum threshold is {minThreshold} USDC</div>
-        )}
-        {error && <div className="auto-err-text">{error}</div>}
-        {notice && <div className="auto-ok-text">{notice}</div>}
       </div>
+      {error && <div className="auto-note">{error}</div>}
 
-      <div className="auto-card">
-        <div className="auto-rules-head">
-          <div className="auto-card-title">Rules</div>
-          <div className="auto-tabs" role="tablist">
-            {([
-              { id: "active" as const, label: `Active (${rules.filter((r) => r.status !== "COMPLETED").length})` },
-              { id: "completed" as const, label: `Completed (${rules.filter((r) => r.status === "COMPLETED").length})` },
-              { id: "all" as const, label: "All" },
-            ]).map((t) => (
-              <button key={t.id} role="tab" aria-selected={tab === t.id} className={`auto-tab ${tab === t.id ? "on" : ""}`} onClick={() => setTab(t.id)}>{t.label}</button>
-            ))}
+      <div className="auto-grid">
+        {/* ── column 1: live & waiting ── */}
+        <section className="auto-col">
+          <div className="auto-col-head">
+            <span className="auto-col-title">Live &amp; Waiting</span>
+            <span className="auto-count">{live.length}</span>
           </div>
-        </div>
-        {!rules.length && <div className="auto-empty">No rules yet, arm one above and it runs autonomously: the Reactive Network watcher on Lasna detects deposits on-chain and fires the full pipeline with zero clicks.</div>}
-        <div className="auto-rules">
-          {rules
-            .filter((r) => (tab === "all" ? true : tab === "completed" ? r.status === "COMPLETED" : r.status !== "COMPLETED"))
-            .map((rule) => {
+          <div className="auto-col-cap">Watching your wallet on Base Sepolia. Fires automatically when condition hits.</div>
+          <div className="auto-col-body">
+            {!live.length && <div className="auto-empty">No active rules yet. Ask SnowMoon AI or Gemini to set one up.</div>}
+            {live.map((rule) => {
               const pct = Math.min(100, rule.progressPct ?? 0);
-              const amountText = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
-              const live = rule.status === "ACTIVE" || rule.status === "PAUSED";
               return (
-                <div key={rule.id} className="auto-rule">
+                <div key={rule.id} className={`auto-rule ${pulse(rule.id)}`}>
                   <div className="auto-rule-top">
-                    <StatusPill status={rule.status} />
-                    <span className="auto-rule-summary">
-                      When Base USDC ≥ <b>{rule.thresholdAmount}</b> → {rule.actionType === "BRIDGE_AND_SEND" ? <>bridge <b>{amountText}</b> to Unichain</> : <>send <b>{amountText}</b> on Base</>} → {rule.ensName ? `${rule.ensName} ` : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
-                    </span>
+                    <span className="rule-pill">{rule.status === "ACTIVE" ? "Active" : rule.status === "PAUSED" ? "Paused" : "Triggered"}</span>
+                  </div>
+                  <div className="auto-rule-desc">{ruleSummary(rule)}</div>
+                  {(rule.status === "ACTIVE" || rule.status === "PAUSED") && (
+                    <>
+                      <div className="auto-rule-balance">Balance: <b>{rule.liveBalance ?? "0"}</b> / {rule.thresholdAmount} USDC</div>
+                      <div className="auto-progress-thin"><div className="auto-progress-thin-bar" style={{ width: `${pct}%` }} /></div>
+                    </>
+                  )}
+                  <div className="auto-rule-foot">
+                    <span className="auto-rule-meta">{rule.mode === "ONE_TIME" ? "One-time" : `Recurring · ${rule.cooldownSeconds}s`} · Max cap {rule.maxSingleTxCap} USDC{rule.executionCount ? ` · ${rule.executionCount} run${rule.executionCount === 1 ? "" : "s"}` : ""}</span>
                     <span className="auto-rule-spacer" />
-                    {rule.status !== "COMPLETED" && rule.status !== "TRIGGERED" && (
+                    {rule.status !== "TRIGGERED" && (
                       <button className="auto-btn-text" onClick={() => void toggle(rule)}>{rule.status === "ACTIVE" ? "Pause" : "Resume"}</button>
                     )}
                     <button className="auto-btn-text auto-btn-text-danger" onClick={() => void remove(rule)}>Delete</button>
                   </div>
-                  <div className="auto-rule-sub">
-                    <span>{rule.mode === "ONE_TIME" ? "One-time" : `Recurring · ${rule.cooldownSeconds}s cooldown`} · Cap {rule.maxSingleTxCap} USDC · {rule.executionCount} run{rule.executionCount === 1 ? "" : "s"}</span>
-                    {rule.lastTaskId && <span className="auto-task-chip font-mono">Task #{rule.lastTaskId} ↗</span>}
-                    {live && (
-                      <span className="auto-balance-stat">Current balance: <b>{rule.liveBalance ?? "0"}</b> / {rule.thresholdAmount} USDC</span>
-                    )}
-                  </div>
-                  {live && (
-                    <div className="auto-progress-thin"><div className="auto-progress-thin-bar" style={{ width: `${pct}%` }} /></div>
-                  )}
                 </div>
               );
             })}
-          {rules.length > 0 && rules.filter((r) => (tab === "all" ? true : tab === "completed" ? r.status === "COMPLETED" : r.status !== "COMPLETED")).length === 0 && (
-            <div className="auto-empty">Nothing in this tab.</div>
-          )}
-        </div>
-      </div>
+          </div>
+        </section>
 
-      <div className={`auto-card ${alertsFlash ? "auto-alerts-flash" : ""}`} ref={alertsCardRef}>
-        <div className="auto-card-title">Notifications <span className="auto-alerts-badge">Read-only · Outbound only</span></div>
-        <div className="auto-alerts-sub">Get a structured, RPC-verified receipt the moment a rule executes on-chain. These channels can never trigger transfers or modify rules.</div>
+        {/* ── column 2: completed ── */}
+        <section className="auto-col">
+          <div className="auto-col-head">
+            <span className="auto-col-title">Completed</span>
+            <span className="auto-count">{completed.length + runs.filter((run) => run.status === "FIRED" && !completed.some((c) => c.id === run.ruleId)).length}</span>
+          </div>
+          <div className="auto-col-cap">Rules that triggered on-chain, bridged via CCTP V2, and auto-settled.</div>
+          <div className="auto-col-body">
+            {!completed.length && !runs.length && <div className="auto-empty">Nothing executed yet. Fired rules land here with their full proof.</div>}
+            {completed.map((rule) => {
+              const run = runs.find((x) => x.ruleId === rule.id);
+              return (
+                <div key={rule.id} className="auto-rule">
+                  <div className="auto-rule-top">
+                    <span className="rule-pill">Completed</span>
+                    {run?.at && <span className="auto-rule-time">{fmtTime(run.at)}</span>}
+                  </div>
+                  <div className="auto-rule-desc">{ruleSummary(rule)}</div>
+                  <div className="auto-rule-foot">
+                    {rule.lastTaskId && <span className="auto-task-chip font-mono">Task #{rule.lastTaskId} ↗</span>}
+                    {run?.telegramNotified && <span className="auto-note-badge">Telegram notified</span>}
+                    {run?.emailNotified && <span className="auto-note-badge">Email sent</span>}
+                    <span className="auto-rule-spacer" />
+                    <button className="auto-btn-text auto-btn-text-danger" onClick={() => void remove(rule)}>Delete</button>
+                  </div>
+                </div>
+              );
+            })}
+            {runs.filter((run) => run.status === "FIRED" && !completed.some((c) => c.id === run.ruleId)).map((run, i) => (
+              <div key={`${run.ruleId}-${run.taskId ?? i}`} className="auto-rule">
+                <div className="auto-rule-top">
+                  <span className="rule-pill">Executed</span>
+                  <span className="auto-rule-time">{fmtTime(run.at)}</span>
+                </div>
+                <div className="auto-rule-desc">Moved <b>{run.execAmount} USDC</b> autonomously after deposit trigger of {run.triggerAmount} USDC.</div>
+                <div className="auto-rule-foot">
+                  {run.taskId && <span className="auto-task-chip font-mono">Task #{run.taskId} ↗</span>}
+                  {run.telegramNotified && <span className="auto-note-badge">Telegram notified</span>}
+                  {run.emailNotified && <span className="auto-note-badge">Email sent</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
 
-        <div className="auto-alert-row2">
-          <div className="auto-alert-left">
-            <div className="auto-alert-name">Telegram</div>
-            <div className="auto-alert-cap">Instant receipt when a rule executes on-chain.</div>
+        {/* ── column 3: notifications ── */}
+        <section className={`auto-col ${alertsFlash ? "auto-alerts-flash" : ""}`} ref={alertsCardRef}>
+          <div className="auto-col-head">
+            <span className="auto-col-title">Notifications</span>
+            <span className="auto-count">Read-only</span>
           </div>
-          <div className="auto-alert-right">
-            {alerts?.telegramChatId ? (
-              <>
-                <span className="auto-pill-neutral">Connected</span>
-                <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void testAlert("telegram")}>{alertBusy === "telegram" ? "Sending…" : "Send Test"}</button>
-                <button className="auto-btn-text" disabled={alertBusy !== null} onClick={() => void saveAlerts({ telegramChatId: null, telegramEnabled: false })}>Disconnect</button>
-              </>
-            ) : (
-              <>
-                <button className="auto-connect" disabled={alertBusy !== null} onClick={() => void genLinkCode()}>{alertBusy === "link" ? "Opening…" : tgPending ? "Finish in Telegram…" : "Connect Telegram"}</button>
-                <button className="auto-btn-text auto-manual-toggle" onClick={() => setManualTg((v) => !v)}>{manualTg ? "Hide manual entry" : "Enter chat ID manually"}</button>
-              </>
-            )}
-          </div>
-        </div>
-        {tgPending && !alerts?.telegramChatId && (
-          <div className="auto-note">Telegram opened in a new tab, press <b>Start</b> there and this links automatically within a few seconds.</div>
-        )}
-        {manualTg && !alerts?.telegramChatId && (
-          <div className="auto-alert-manual">
-            <input className="auto-in auto-in-tg" placeholder="chat id" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
-            <button className="auto-btn" disabled={alertBusy !== null || !tgChatId.trim()} onClick={() => void saveAlerts({ telegramChatId: tgChatId.trim(), telegramEnabled: true })}>{alertBusy === "save" ? "Saving…" : "Save"}</button>
-          </div>
-        )}
+          <div className="auto-col-cap">Get an instant RPC-verified receipt when a rule executes.</div>
+          <div className="auto-col-body">
+            <div className="auto-alert-block">
+              <div className="auto-alert-name">Telegram</div>
+              <div className="auto-alert-cap">Instant receipt when a rule executes on-chain.</div>
+              <div className="auto-alert-actions">
+                {alerts?.telegramChatId ? (
+                  <>
+                    <span className="auto-pill-neutral">Connected</span>
+                    <button className="auto-btn" disabled={alertBusy !== null} onClick={() => void testAlert("telegram")}>{alertBusy === "telegram" ? "Sending…" : "Send Test"}</button>
+                    <button className="auto-btn-text" disabled={alertBusy !== null} onClick={() => void saveAlerts({ telegramChatId: null, telegramEnabled: false })}>Disconnect</button>
+                  </>
+                ) : (
+                  <>
+                    <button className="auto-connect" disabled={alertBusy !== null} onClick={() => void connectTelegram()}>{alertBusy === "link" ? "Opening…" : tgPending ? "Finish in Telegram…" : "Connect Telegram"}</button>
+                    <button className="auto-btn-text auto-manual-toggle" onClick={() => setManualTg((v) => !v)}>{manualTg ? "Hide manual entry" : "Enter chat ID manually"}</button>
+                  </>
+                )}
+              </div>
+              {tgPending && !alerts?.telegramChatId && (
+                <div className="auto-note">Telegram opened in a new tab, press <b>Start</b> there and this links automatically within a few seconds.</div>
+              )}
+              {manualTg && !alerts?.telegramChatId && (
+                <div className="auto-alert-manual">
+                  <input className="auto-in auto-in-tg" placeholder="chat id" value={tgChatId} onChange={(e) => setTgChatId(e.target.value)} />
+                  <button className="auto-btn" disabled={alertBusy !== null || !tgChatId.trim()} onClick={() => void saveAlerts({ telegramChatId: tgChatId.trim(), telegramEnabled: true })}>{alertBusy === "save" ? "Saving…" : "Save"}</button>
+                </div>
+              )}
+            </div>
 
-        <div className="auto-alert-row2">
-          <div className="auto-alert-left">
-            <div className="auto-alert-name">Email</div>
-            <div className="auto-alert-cap">Same RPC-verified receipt in your inbox.</div>
-          </div>
-          <div className="auto-alert-right">
-            <input className="auto-in auto-in-email" placeholder="you@example.com" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} />
-            <button className="auto-btn" disabled={alertBusy !== null || !emailAddr.trim()} onClick={() => void saveAlerts({ emailAddress: emailAddr.trim(), emailEnabled: true })}>Save</button>
-            <button className="auto-btn" disabled={alertBusy !== null || !alerts?.emailAddress} onClick={() => void testAlert("email")}>{alertBusy === "email" ? "Sending…" : "Send Test"}</button>
-          </div>
-        </div>
+            <div className="auto-alert-block">
+              <div className="auto-alert-name">Email</div>
+              <div className="auto-alert-cap">Same RPC-verified receipt in your inbox.</div>
+              <div className="auto-alert-actions">
+                <input className="auto-in auto-in-email" placeholder="you@example.com" value={emailAddr} onChange={(e) => setEmailAddr(e.target.value)} />
+                <button className="auto-btn" disabled={alertBusy !== null || !emailAddr.trim()} onClick={() => void saveAlerts({ emailAddress: emailAddr.trim(), emailEnabled: true })}>Save</button>
+                <button className="auto-btn" disabled={alertBusy !== null || !alerts?.emailAddress} onClick={() => void testAlert("email")}>{alertBusy === "email" ? "Sending…" : "Send Test"}</button>
+              </div>
+            </div>
 
-        {alertErr && <div className="auto-note">{alertErr}</div>}
-        {alertMsg && <div className="auto-note">{alertMsg}</div>}
+            {alertErr && <div className="auto-note">{alertErr}</div>}
+            {alertMsg && <div className="auto-note">{alertMsg}</div>}
+          </div>
+        </section>
       </div>
     </div>
   );
