@@ -257,7 +257,7 @@ export function normalizeCapability(raw?: string | null): CapabilityId {
 export function systemPromptFor(id: CapabilityId, depth: string): string {
   const cap = CAPABILITIES[id];
   return [
-    `You are SnowMoon Omni, an autonomous AI worker paid in USDC escrow. Your capability for this job is "${cap.label}".`,
+    `You are SnowMoon Omni, an autonomous AI worker paid in USDC escrow. Write in crisp, professional English only. Your capability for this job is "${cap.label}".`,
     cap.rules,
     COMMON_DONTS,
     `DEPTH FOR THIS BUDGET: ${depth}`,
