@@ -43,7 +43,7 @@ import {
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
-import { initNotifications, deliverAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
+import { configureNotifications, initNotifications, deliverAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -113,12 +113,12 @@ const ruleEngine = new RuleEngine({
 
 // ───────────────────── Read-only notification alerts (Telegram + Email) ─────────────────────
 const UNICHAIN_SCAN = NETWORK_PROFILE.name === "base" ? "https://unichain.blockscout.com" : "https://unichain-sepolia.blockscout.com";
-void initNotifications({
+configureNotifications({
   push: (level, text) => indexer.push(level, text),
   basescanUrl: NETWORK_PROFILE.baseExplorer,
   reactscanUrl: NETWORK_PROFILE.reactiveExplorer,
   unichainscanUrl: UNICHAIN_SCAN,
-}).catch(() => {});
+});
 
 /** Assemble the fully RPC-verified receipt payload for one executed rule run. */
 async function buildAlertPayload(rule: AutomationRule, taskId: string): Promise<AlertPayload> {
@@ -1421,10 +1421,12 @@ app.post("/automations/alerts/test-telegram", async (req, res) => {
   if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
   const wallet = await getUserNativeWallet(owner);
   if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
-  const sample = await alertSamplePayload(wallet.address);
-  if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
-  const r = await sendTestTelegram(wallet.address, sample);
-  res.status(r.ok ? 200 : 502).json(r);
+  try {
+    const sample = await alertSamplePayload(wallet.address);
+    if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
+    const r = await sendTestTelegram(wallet.address, sample);
+    res.status(r.ok ? 200 : 502).json(r);
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
 });
 
 app.post("/automations/alerts/test-email", async (req, res) => {
@@ -1433,10 +1435,12 @@ app.post("/automations/alerts/test-email", async (req, res) => {
   if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
   const wallet = await getUserNativeWallet(owner);
   if (!wallet) { res.status(400).json({ error: "create your SnowMoon Wallet first" }); return; }
-  const sample = await alertSamplePayload(wallet.address);
-  if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
-  const r = await sendTestEmail(wallet.address, sample);
-  res.status(r.ok ? 200 : 502).json(r);
+  try {
+    const sample = await alertSamplePayload(wallet.address);
+    if (!sample) { res.status(400).json({ error: "no executed rule yet — the test alert needs one real receipt payload" }); return; }
+    const r = await sendTestEmail(wallet.address, sample);
+    res.status(r.ok ? 200 : 502).json(r);
+  } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
 });
 
 app.post("/demo/crash-after-burn", (req, res) => {
@@ -1966,6 +1970,7 @@ app.post("/reports/:taskId/dispute", async (req, res) => {
 
 async function main() {
   const dbOn = await initDb().catch((e) => { console.error(`database init failed: ${errMsg(e)}`); return false; });
+  if (dbOn) void initNotifications().then(() => indexer.push("info", "Notification alerts schema ready (read-only Telegram + Email)")).catch(() => {});
   if (dbOn) {
     await mkdir(REPORT_DIR, { recursive: true }).catch(() => {});
     let restored = 0;
