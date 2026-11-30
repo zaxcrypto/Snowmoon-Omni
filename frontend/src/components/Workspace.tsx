@@ -1045,7 +1045,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                       ? "Set up your Circle Agent Wallet first…"
                       : walletGate === "signin"
                         ? "Sign in once with your wallet to start…"
-                      : empty ? "Ask SnowMoon to bridge, automate, or audit — or type / for commands..." : "Reply or refine…"
+                      : empty ? "Ask SnowMoon to bridge, automate, or audit, or type / for commands..." : "Reply or refine…"
                 }
                 aria-label="Task prompt"
               />
