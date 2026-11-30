@@ -94,7 +94,8 @@ async function lookupKey(token: string): Promise<McpKeyRecord | null> {
   const raw = await kvGet(`mcp:key:${sha256Hex(token)}`).catch(() => null);
   if (!raw) return null;
   try {
-    const rec = JSON.parse(raw) as McpKeyRecord;
+    const rec = JSON.parse(raw) as McpKeyRecord & { revoked?: boolean };
+    if (rec.revoked || typeof rec.owner !== "string" || !rec.owner) return null;
     if (rec.lastUsedAt === undefined || Date.now() - Date.parse(rec.lastUsedAt) > 60_000) {
       rec.lastUsedAt = new Date().toISOString();
       await kvSet(`mcp:key:${sha256Hex(token)}`, JSON.stringify(rec)).catch(() => {});
