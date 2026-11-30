@@ -53,6 +53,23 @@ export function TransferExecutionSummary({ spec, proof, checkpoint, onClose }: {
           <span>{row.hash ? <a className="mono tx-link" href={`${row.base}/tx/${row.hash}`} target="_blank" rel="noreferrer">{row.hash}</a> : <span className="text-muted">{row.detail ?? "Pending verification"}</span>}</span>
         </li>)}
       </ol>
+      {!!proof?.loops?.filter((l) => l.latency).length && (
+        <div className="mt-4">
+          <h3 className="text-sm font-semibold text-ink">3-Hop Reactive Proof · measured latencies</h3>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {proof.loops.filter((l) => l.latency).map((l, i) => (
+              <span key={i} className="inline-flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-[11px] text-muted">
+                <span className="font-semibold text-ink-2">{l.kind === "autoRelease" ? "Auto-Settlement" : "Failover"}</span>
+                <span className="num">origin→react {l.latency!.originToReactSec}s</span>
+                <span aria-hidden>·</span>
+                <span className="num">react→callback {l.latency!.reactToCallbackSec}s</span>
+                <span aria-hidden>·</span>
+                <span className="num">total {l.latency!.totalReactiveLoopSec}s</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {!!proof?.mcp?.length && <div className="mt-4"><h3 className="text-sm font-semibold text-ink">Reactive MCP traces</h3>{proof.mcp.map((trace, index) => <pre key={index} className="mt-2 whitespace-pre-wrap break-all rounded-lg border border-line p-3 text-xs text-muted">{JSON.stringify(trace, null, 2)}</pre>)}</div>}
     </div>
   );
