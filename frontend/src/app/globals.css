@@ -1366,3 +1366,10 @@ table.ledger { table-layout: fixed; width: 100%; }
 table.ledger td { overflow-wrap: anywhere; }
 table.ledger th:first-child { width: 40%; }
 @media (min-width: 760px) { .auto-col { height: calc(100vh - 235px); min-height: 480px; } }
+table.ledger th:nth-child(1) { width: 33%; }
+table.ledger th:nth-child(2) { width: 14%; }
+table.ledger th:nth-child(3) { width: 12%; }
+table.ledger th:nth-child(4) { width: 25%; }
+table.ledger th:nth-child(5) { width: 16%; }
+table.ledger td:nth-child(4) > div, table.ledger td:nth-child(4) > span { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
+table.ledger td:nth-child(5) { overflow: visible; }
