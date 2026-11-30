@@ -13,6 +13,7 @@ import { circleSetupMessage, useCircleUserWallet, useTx, useUsdc } from "@/lib/h
 import { useNetwork } from "@/lib/network-provider";
 import { McpModal } from "./McpModal";
 import { Icon } from "./Icons";
+import { UsdcLogo, EthLogo, ReactLogo, BaseLogo, UnichainLogo } from "./BrandLogos";
 
 function Wordmark() {
   // SnowMoon wordmark, ported from the reference repo.
@@ -258,20 +259,15 @@ const trimDecimals = (raw: string, decimals: number): string => {
 };
 
 function ChainLetter({ c }: { c: "B" | "U" | "L" }) {
-  return <span className="cw-chain-letter">{c}</span>;
+  if (c === "B") return <span className="cw-chain-badge"><BaseLogo size={14} /></span>;
+  if (c === "U") return <span className="cw-chain-badge"><UnichainLogo size={14} /></span>;
+  return <span className="cw-chain-badge"><ReactLogo size={14} /></span>;
 }
 
 function TokenBadge({ kind }: { kind: "usdc" | "eth" | "react" }) {
-  if (kind === "usdc") return <span className="cw-badge cw-badge-usdc">$</span>;
-  if (kind === "react") return <span className="cw-badge cw-badge-react">R</span>;
-  return (
-    <span className="cw-badge cw-badge-eth">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
-        <path d="M12 2 5.5 12.2 12 16l6.5-3.8L12 2Z" fill="currentColor" opacity="0.9"/>
-        <path d="M12 17.4 5.5 13.6 12 22l6.5-8.4-6.5 3.8Z" fill="currentColor" opacity="0.55"/>
-      </svg>
-    </span>
-  );
+  if (kind === "usdc") return <span className="cw-badge"><UsdcLogo size={36} /></span>;
+  if (kind === "react") return <span className="cw-badge"><ReactLogo size={30} /></span>;
+  return <span className="cw-badge"><EthLogo size={36} /></span>;
 }
 
 function AssetRow({ token, chain, primary, secondary, kind, chainLetter, onSend }: {
