@@ -1373,3 +1373,29 @@ table.ledger th:nth-child(4) { width: 25%; }
 table.ledger th:nth-child(5) { width: 16%; }
 table.ledger td:nth-child(4) > div, table.ledger td:nth-child(4) > span { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
 table.ledger td:nth-child(5) { overflow: visible; }
+
+/* ── Glassmorphism unification: all pills/cards use native SnowMoon glass tokens ── */
+.auto-connect, .auto-connect:hover, .auto-connect:disabled,
+.cw-copy-btn, .cw-copy-btn:hover,
+.auto-btn, .auto-btn:hover {
+  background: var(--accent-grad) !important;
+  border: 1px solid var(--accent-btn-border) !important;
+  color: var(--text) !important;
+  box-shadow: var(--accent-btn-shadow) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-radius: 999px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.auto-connect:hover, .cw-copy-btn:hover, .auto-btn:hover { opacity: 0.94; transform: translateY(-0.5px); }
+.auto-connect:disabled, .auto-btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.auto-col {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+:root[data-theme="light"] .auto-col { background: rgba(255, 255, 255, 0.75) !important; border-color: rgba(0, 0, 0, 0.09) !important; }
+:root:not([data-theme="light"]) .auto-col { background: rgba(255, 255, 255, 0.03) !important; border-color: rgba(255, 255, 255, 0.1) !important; }
+.auto-rule { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+:root[data-theme="light"] .auto-rule { background: rgba(255, 255, 255, 0.72) !important; border-color: rgba(0, 0, 0, 0.1) !important; }
+:root:not([data-theme="light"]) .auto-rule { background: rgba(255, 255, 255, 0.04) !important; border-color: rgba(255, 255, 255, 0.1) !important; }
