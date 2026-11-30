@@ -1,4 +1,3 @@
-import { generateGeminiText, loadGeminiConfig } from "./gemini.js";
 
 /**
  * Natural-language automation-rule intent: detects "when X happens, do Y automatically"
@@ -29,9 +28,9 @@ export interface AutomationExtraction {
 }
 
 export async function extractAutomationRule(message: string): Promise<AutomationExtraction | null> {
-  const config = loadGeminiConfig(process.env);
-  config.model = (process.env.GEMINI_FLASH_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
-  if (!config.apiKey) return null;
+  const nearKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
+  if (!nearKey) return null;
+  const nearBase = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
   const system = "You extract autonomous wallet automation rules from user messages for a USDC wallet on Base Sepolia testnet. Return strict JSON only, never prose.";
   const prompt = `Message: """${message.slice(0, 2000)}"""
 
@@ -58,10 +57,25 @@ Rules:
 - ONE_TIME unless the user says recurring, ongoing, or every time.
 - notifyTelegram / notifyEmail true only if the user asks to be notified on that channel.`;
   try {
-    const text = await generateGeminiText(config, [
-      { role: "system", content: system },
-      { role: "user", content: prompt },
-    ], 900, true);
+    const res = await fetch(`${nearBase}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
+      body: JSON.stringify({
+        model: process.env.AUTOMATION_EXTRACT_MODEL || "google/gemini-2.5-flash",
+        temperature: 0,
+        max_tokens: 900,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: prompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const text = (data.choices?.[0]?.message?.content ?? "").trim();
+    if (!text) return null;
     const parsed = JSON.parse(text.replace(/```json|```/g, "").trim()) as AutomationExtraction;
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
