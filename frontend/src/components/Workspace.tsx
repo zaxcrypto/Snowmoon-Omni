@@ -1,7 +1,8 @@
 "use client";
 
 import { useConnectModal } from "@rainbow-me/rainbowkit";
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
@@ -373,7 +374,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
   const [slashIdx, setSlashIdx] = useState(0);
-  const slashDismissed = useRef<string | null>(null);
+  const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
+  const [palettePos, setPalettePos] = useState<{ left: number; width: number; bottom: number } | null>(null);
   const [capPicked, setCapPicked] = useState(false);
   const [budgetPicked, setBudgetPicked] = useState(false);
   const [customBudgetOpen, setCustomBudgetOpen] = useState(false);
@@ -469,19 +471,34 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     setText(v);
     setNotice("");
     const frag = slashFragment(v);
-    if (frag !== null && slashDismissed.current !== frag) setSlashIdx(0);
-    if (frag !== null && slashDismissed.current !== null && slashDismissed.current !== frag) slashDismissed.current = null;
+    if (frag !== null && slashDismissed !== frag) setSlashIdx(0);
+    if (frag !== null && slashDismissed !== null && slashDismissed !== frag) setSlashDismissed(null);
   }
 
   const slashFrag = slashFragment(text);
-  const slashOpen = slashFrag !== null && slashDismissed.current !== slashFrag;
+  const slashOpen = slashFrag !== null && slashDismissed !== slashFrag;
+
+  useLayoutEffect(() => {
+    if (!slashOpen) { setPalettePos(null); return; }
+    const update = () => {
+      const el = pop.ref.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      setPalettePos({ left: r.left, width: r.width, bottom: window.innerHeight - r.top + 8 });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => { window.removeEventListener("resize", update); window.removeEventListener("scroll", update, true); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slashOpen, slashFrag]);
   const slashFiltered = SLASH_COMMANDS.filter((c) => c.id.startsWith((slashFrag ?? "").toLowerCase()));
 
   function pickSlash(id: SlashId) {
     const cmd = SLASH_COMMANDS.find((c) => c.id === id)!;
     setText((t) => t.replace(/(?:^|\s)\/[a-z]*$/, (m) => `${m.startsWith(" ") ? " " : ""}${cmd.label} `));
     if (cmd.capability) { setCapability(cmd.capability as CapabilityId); setCapPicked(true); }
-    slashDismissed.current = null;
+    setSlashDismissed(null);
     textarea.current?.focus();
   }
 
@@ -842,7 +859,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
       if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashFiltered.length); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashFiltered.length) % slashFiltered.length); return; }
       if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); pickSlash(slashFiltered[Math.min(slashIdx, slashFiltered.length - 1)]!.id); return; }
-      if (e.key === "Escape") { e.preventDefault(); slashDismissed.current = slashFrag; return; }
+      if (e.key === "Escape") { e.preventDefault(); setSlashDismissed(slashFrag); return; }
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
   }
@@ -938,8 +955,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                 ))}
               </div>
             )}
-            {slashOpen && slashFiltered.length > 0 && (
-              <div className="slash-palette" role="listbox" aria-label="Slash commands">
+            {slashOpen && slashFiltered.length > 0 && palettePos && createPortal(
+              <div
+                className="slash-palette"
+                role="listbox"
+                aria-label="Slash commands"
+                style={{ position: "fixed", left: palettePos.left, width: palettePos.width, bottom: palettePos.bottom, zIndex: 55 }}
+              >
                 {slashFiltered.map((c, i) => (
                   <button
                     key={c.id}
@@ -954,7 +976,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     <span className="slash-desc">{c.desc}</span>
                   </button>
                 ))}
-              </div>
+              </div>,
+              document.body,
             )}
             <textarea
               ref={textarea}
@@ -992,6 +1015,27 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     ].map((q) => (
                       <button key={q} role="menuitem" className="menu-item" onClick={() => { setText(q); pop.setOpen(null); textarea.current?.focus(); }}>
                         <Icon name="chevron" size={13} /> <span className="text-left">{q}</span>
+                      </button>
+                    ))}
+                    <div className="mt-1 border-t border-line px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Commands</div>
+                    {SLASH_COMMANDS.map((c) => (
+                      <button
+                        key={c.id}
+                        role="menuitem"
+                        className="menu-item"
+                        onClick={() => {
+                          setText((t) => {
+                            const stripped = t.replace(/^\/(bridge|transfer|audit|security|automate|status)\s*/i, "");
+                            return `${c.label} ${stripped}`.trimEnd() + (stripped ? "" : " ");
+                          });
+                          if (c.capability) { setCapability(c.capability as CapabilityId); setCapPicked(true); }
+                          pop.setOpen(null);
+                          textarea.current?.focus();
+                        }}
+                      >
+                        <span className="slash-ico"><Icon name={c.icon} size={13} /></span>
+                        <span className="mono text-[12px] font-semibold">{c.label}</span>
+                        <span className="text-muted-2 text-[11px] truncate">{c.desc}</span>
                       </button>
                     ))}
                     <div className="mt-1 border-t border-line px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Attach</div>
