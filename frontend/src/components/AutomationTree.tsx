@@ -105,6 +105,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
   const [loops, setLoops] = useState<ProofLoop[]>([]);
   const [lockTx, setLockTx] = useState<string | null>(null);
   const [alertsLinked, setAlertsLinked] = useState<{ tg: boolean; email: boolean } | null>(null);
+  const [gone, setGone] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const startRef = useRef(createdAt ?? Date.now());
 
@@ -130,6 +131,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
       }
       const found = (body.rules ?? []).find((x: RuleState) => x.id === ruleId) ?? null;
       setRule(found);
+      if (!found) setGone(true);
       const foundRun = (body.runs ?? []).find((x: RunState) => x.ruleId === ruleId) ?? null;
       setRun(foundRun);
       const taskId = foundRun?.taskId ?? found?.lastTaskId;
@@ -145,11 +147,13 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
     } catch { /* transient */ }
   }, [agentUrl, address, token, ruleId, alertsLinked]);
 
+  const terminal = gone || (rule?.status === "COMPLETED" && (!!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx)));
   useEffect(() => {
     void refresh();
+    if (terminal) return;
     const t = setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [refresh, terminal]);
 
   if (!rule) {
     return (
