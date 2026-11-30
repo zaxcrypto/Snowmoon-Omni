@@ -30,6 +30,7 @@ export interface AutomationExtraction {
 
 export async function extractAutomationRule(message: string): Promise<AutomationExtraction | null> {
   const config = loadGeminiConfig(process.env);
+  config.model = (process.env.GEMINI_FLASH_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim();
   if (!config.apiKey) return null;
   const system = "You extract autonomous wallet automation rules from user messages for a USDC wallet on Base Sepolia testnet. Return strict JSON only, never prose.";
   const prompt = `Message: """${message.slice(0, 2000)}"""
