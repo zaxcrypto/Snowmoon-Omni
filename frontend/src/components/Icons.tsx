@@ -28,6 +28,8 @@ const PATHS: Record<string, string> = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   pin: "M9 4h6l-1 6 4 4H6l4-4-1-6zM12 14v6",
   pencil: "M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17l-1 3zM14.5 6.5l3 3",
+  bolt: "M13 2 3 14h7l-1 8 10-12h-7l1-8z",
+  bell: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9zM13.7 21a2 2 0 0 1-3.4 0",
   plug: "M9 2v6M15 2v6M7 8h10v3a5 5 0 0 1-5 5v8",
   trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
 };

@@ -1135,3 +1135,48 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 .auto-linklike { background: none; border: none; padding: 0; color: #2563eb; font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .auto-linklike:disabled { opacity: 0.45; cursor: not-allowed; }
 .auto-alert-status { margin-top: 10px; font-size: 12px; color: var(--done, #059669); }
+
+/* ── Polymarket-style settings card ─────────────────────────── */
+.rail-menu.settings-card { padding: 0; width: 288px; border-radius: 16px; overflow: hidden; }
+.sm-card-inner { display: flex; flex-direction: column; }
+.sm-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; border-bottom: 1px solid var(--border); }
+.sm-avatar { border-radius: 10px; flex-shrink: 0; }
+.sm-head-text { min-width: 0; flex: 1; }
+.sm-title { font-size: 13.5px; font-weight: 700; color: var(--ink); letter-spacing: -0.01em; }
+.sm-wallet { display: inline-flex; align-items: center; gap: 5px; background: none; border: none; padding: 1px 0; margin-top: 1px; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+.sm-wallet:hover { color: var(--ink); }
+.sm-copied { font-size: 10px; color: var(--done, #059669); }
+.sm-netpill { font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; padding: 3px 8px; border-radius: 999px; flex-shrink: 0; }
+.sm-netpill.testnet { background: rgba(37, 99, 235, 0.12); color: #2563eb; }
+.sm-netpill.mainnet { background: rgba(5, 150, 105, 0.12); color: #059669; }
+.sm-rows { padding: 6px; display: flex; flex-direction: column; }
+.sm-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: none; background: none; border-radius: 10px; cursor: pointer; font-size: 13px; color: var(--ink); text-align: left; }
+.sm-row:hover { background: var(--hover); }
+.sm-row-ico { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0; }
+.sm-ico-bolt { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+.sm-ico-bell { background: rgba(37, 99, 235, 0.12); color: #2563eb; }
+.sm-ico-plug { background: rgba(124, 58, 237, 0.12); color: #7c3aed; }
+.sm-ico-term { background: rgba(100, 116, 139, 0.14); color: var(--muted); }
+.sm-ico-moon { background: rgba(30, 41, 82, 0.14); color: #4f46e5; }
+.sm-ico-net { background: rgba(5, 150, 105, 0.12); color: #059669; }
+.sm-row-label { font-size: 13px; font-weight: 550; color: var(--ink); }
+.sm-row .sm-row-label { flex: 1; }
+.sm-pill { font-size: 10px; font-weight: 700; padding: 2.5px 8px; border-radius: 999px; letter-spacing: 0.02em; }
+.sm-pill-active { background: rgba(5, 150, 105, 0.13); color: #059669; }
+.sm-pill-setup { background: var(--amber-bg, rgba(217, 119, 6, 0.13)); color: var(--amber, #d97706); }
+.sm-toggles { padding: 4px 6px 6px; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+.sm-toggle-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; }
+.sm-toggle-text { flex: 1; display: flex; flex-direction: column; }
+.sm-toggle-sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
+.sm-switch { position: relative; width: 38px; height: 22px; border-radius: 999px; border: 1px solid var(--border); background: var(--hover); cursor: pointer; transition: background 0.18s ease, border-color 0.18s ease; flex-shrink: 0; padding: 0; }
+.sm-switch-knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.25); transition: transform 0.18s ease; }
+.sm-switch.on { background: #2563eb; border-color: #2563eb; }
+.sm-switch.on .sm-switch-knob { transform: translateX(16px); }
+.sm-footer { border-top: 1px solid var(--border); padding: 8px 16px 10px; display: flex; flex-direction: column; gap: 6px; }
+.sm-footlink { background: none; border: none; padding: 0; text-align: left; font-size: 12px; color: var(--muted); cursor: pointer; text-decoration: none; width: fit-content; }
+.sm-footlink:hover { color: var(--ink); }
+.auto-alerts-flash { animation: alertsFlash 2.6s ease; }
+@keyframes alertsFlash {
+  0%, 100% { box-shadow: var(--card-shadow); border-color: var(--card-border); }
+  20%, 60% { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.35), var(--card-shadow); border-color: rgba(37, 99, 235, 0.55); }
+}
