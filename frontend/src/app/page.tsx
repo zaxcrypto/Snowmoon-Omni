@@ -39,6 +39,14 @@ export default function Page() {
     setFocusId(id);
     setDrawer(true);
   };
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const id = (e as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      if (id && /^\d+$/.test(id)) openTask(BigInt(id));
+    };
+    window.addEventListener("snowmoon:open-task", onOpen);
+    return () => window.removeEventListener("snowmoon:open-task", onOpen);
+  });
 
   useEffect(() => {
     setView("new");

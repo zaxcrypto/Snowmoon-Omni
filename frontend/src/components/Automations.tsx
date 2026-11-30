@@ -224,6 +224,10 @@ export function Automations() {
     } catch (e) { setAlertErr(e instanceof Error ? e.message : String(e)); } finally { setAlertBusy(null); }
   };
 
+  const openTask = (id: string) => {
+    window.dispatchEvent(new CustomEvent("snowmoon:open-task", { detail: { taskId: id } }));
+  };
+
   const gotoAiChat = () => {
     try { window.sessionStorage.setItem("snowmoon:pending-prefill", "/automate "); } catch { /* private mode */ }
     window.dispatchEvent(new CustomEvent("snowmoon:goto-chat"));
@@ -309,7 +313,7 @@ export function Automations() {
                   </div>
                   <div className="auto-rule-desc">{ruleSummary(rule)}</div>
                   <div className="auto-rule-foot">
-                    {rule.lastTaskId && <span className="auto-task-chip font-mono">Task #{rule.lastTaskId} ↗</span>}
+                    {rule.lastTaskId && <button type="button" className="auto-task-chip font-mono" onClick={() => openTask(rule.lastTaskId!)}>Task #{rule.lastTaskId} ↗</button>}
                     {run?.telegramNotified && <span className="auto-note-badge">Telegram notified</span>}
                     {run?.emailNotified && <span className="auto-note-badge">Email sent</span>}
                     <span className="auto-rule-spacer" />
@@ -326,7 +330,7 @@ export function Automations() {
                 </div>
                 <div className="auto-rule-desc">Moved <b>{run.execAmount} USDC</b> autonomously after deposit trigger of {run.triggerAmount} USDC.</div>
                 <div className="auto-rule-foot">
-                  {run.taskId && <span className="auto-task-chip font-mono">Task #{run.taskId} ↗</span>}
+                  {run.taskId && <button type="button" className="auto-task-chip font-mono" onClick={() => openTask(run.taskId!)}>Task #{run.taskId} ↗</button>}
                   {run.telegramNotified && <span className="auto-note-badge">Telegram notified</span>}
                   {run.emailNotified && <span className="auto-note-badge">Email sent</span>}
                 </div>
