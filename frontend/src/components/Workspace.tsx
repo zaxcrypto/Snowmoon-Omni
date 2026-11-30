@@ -4,6 +4,7 @@ import { useConnectModal } from "@rainbow-me/rainbowkit";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
+import { AutomationTree, detectArmedRule } from "./AutomationTree";
 import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
@@ -313,6 +314,7 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
+      {detectArmedRule(m.data.reply) && <AutomationTree ruleId={detectArmedRule(m.data.reply)!} />}
       {["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE", "CROSS_CHAIN"].includes(m.data.intent) && (m.data.transfer || m.data.crossChain) && (
         <TransferCard m={m} busy={busy} lockedTask={lockedTask ? lockedTask.taskId : undefined} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
       )}

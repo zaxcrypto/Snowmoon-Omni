@@ -1374,8 +1374,8 @@ app.get("/automations", async (req, res) => {
     if (wallet) {
       balanceRaw = await chain.usdcBalance(wallet.address).catch(() => 0n);
     }
-    const runRows = await dbQuery<{ rule_id: string; task_id: string | null; status: string; exec_amount: string; trigger_amount: string; created_at: string }>(
-      `select r.rule_id, r.task_id, r.status, r.exec_amount, r.trigger_amount, r.created_at
+    const runRows = await dbQuery<{ rule_id: string; task_id: string | null; status: string; exec_amount: string; trigger_amount: string; trigger_tx_hash: string | null; created_at: string }>(
+      `select r.rule_id, r.task_id, r.status, r.exec_amount, r.trigger_amount, r.trigger_tx_hash, r.created_at
        from automation_runs r join automation_rules ar on ar.id = r.rule_id
        where ar.owner_address = $1 order by r.created_at desc limit 25`, [owner.toLowerCase()],
     ).catch(() => []);
@@ -1383,7 +1383,7 @@ app.get("/automations", async (req, res) => {
       `select rule_id, task_id, channel, status from notification_deliveries where owner_wallet = $1 order by created_at desc limit 150`, [wallet.address.toLowerCase()],
     ).catch(() => []) : [];
     const runs = runRows.map((run) => ({
-      ruleId: run.rule_id, taskId: run.task_id, status: run.status, execAmount: run.exec_amount, triggerAmount: run.trigger_amount, at: run.created_at,
+      ruleId: run.rule_id, taskId: run.task_id, status: run.status, execAmount: run.exec_amount, triggerAmount: run.trigger_amount, triggerTxHash: run.trigger_tx_hash, at: run.created_at,
       telegramNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "telegram" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
       emailNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "email" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
     }));

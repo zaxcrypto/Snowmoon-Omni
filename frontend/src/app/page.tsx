@@ -102,11 +102,13 @@ export default function Page() {
             {chatId && <Workspace key={`${profile.id}-${chatId}`} chatId={chatId} onTaskCreated={openTask} onOpenTask={openTask} onExecuted={() => setDrawer(true)} onNewTask={() => setChatId(newChatId())} />}
           </div>
           {view !== "new" && (
-            <div key={profile.id} className="mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7">
-              <div className="mb-5">
-                <h1 className="text-[24px] font-semibold tracking-tight text-ink">{TITLES[view].title}</h1>
-                <p className="mt-1 text-muted">{TITLES[view].sub}</p>
-              </div>
+            <div key={profile.id} className={view === "automations" ? "w-full px-5 pb-4 pt-5 sm:px-6" : "mx-auto max-w-[1280px] px-5 pb-16 pt-6 sm:px-7"}>
+              {view !== "automations" && (
+                <div className="mb-5">
+                  <h1 className="text-[24px] font-semibold tracking-tight text-ink">{TITLES[view].title}</h1>
+                  <p className="mt-1 text-muted">{TITLES[view].sub}</p>
+                </div>
+              )}
               {view === "ledger" && (
                 <div className="space-y-5">
                   <AuditsLedger key={profile.id} onOpenLive={openTask} />
