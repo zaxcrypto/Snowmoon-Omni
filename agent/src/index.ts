@@ -43,7 +43,7 @@ import {
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
-import { configureNotifications, initNotifications, deliverAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
+import { configureNotifications, initNotifications, deliverAlert, deliverTaskAlert, sampleTaskAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
 import { looksLikeAutomation, extractAutomationRule } from "./autointent.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
@@ -546,6 +546,37 @@ async function runCctpJob(role: Role, task: OnchainTask, job: Job, spec: CctpSpe
     before the backend approveWork fallback fires. */
 const REACTIVE_SETTLE_GRACE_SEC = 45;
 
+/** Unified post-settlement receipt: fires for every completed task that was NOT already covered
+    by the automation-rule hook (rule receipts fire at DELIVERY_VERIFIED). */
+async function notifyTaskSettled(task: OnchainTask) {
+  const taskId = task.id.toString();
+  try {
+    const isRuleTask = await dbQuery<{ id: string }>(`select id from automation_runs where task_id = $1 limit 1`, [taskId]).catch(() => []);
+    if (isRuleTask.length) return;
+    const cp = await loadCheckpoint(taskId).catch(() => null);
+    if (!cp || (cp as unknown as { alertSent?: boolean }).alertSent) return;
+    const spec = parseCctpSpec(task.targetCodeOrSpec);
+    const ownerWallet = await getUserNativeWallet(task.client).catch(() => null);
+    if (!ownerWallet) return;
+    const settings = await getSettings(ownerWallet.address).catch(() => null);
+    if (!settings || (!settings.telegramChatId && !settings.emailAddress)) return;
+    const proof = indexer.proof(task.id);
+    const settleLoop = (proof.loops ?? []).find((l) => l.kind === "autoRelease") ?? proof.loops?.[proof.loops.length - 1];
+    const lat = settleLoop ? await loopLatency(settleLoop).catch(() => null) : null;
+    const summary = spec
+      ? `${spec.mode === "CROSS_CHAIN_BRIDGE" ? "Bridge" : "Send"} ${spec.amount ?? "?"} USDC${spec.mode === "CROSS_CHAIN_BRIDGE" ? ` · Base Sepolia → Unichain Sepolia` : ""} → ${spec.recipient ? `${spec.recipient.slice(0, 8)}…${spec.recipient.slice(-4)}` : "recipient"}`
+      : `Task #${taskId}`;
+    await deliverTaskAlert(ownerWallet.address, {
+      taskId,
+      summary,
+      latencySec: lat?.totalReactiveLoopSec,
+      links: { deliveryTx: cp.delivery?.tx, settlementTx: settleLoop?.callbackTx ?? cp.settle?.tx },
+    });
+    (cp as unknown as { alertSent?: boolean }).alertSent = true;
+    await saveCheckpoint(cp);
+  } catch { /* receipts are best-effort, never affect settlement */ }
+}
+
 async function autoSettleTransfer(task: OnchainTask, role: Role) {
   if (!CCTP_ENABLED || task.budget !== 10_000n) return;
   const spec = parseCctpSpec(task.targetCodeOrSpec);
@@ -585,6 +616,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
         }
         if (cbTx) indexer.noteSettlement(task.id, cbTx);
         indexer.push("ok", `#${taskId} Watchdog fee 0.01 USDC settled via Reactive Callback (trustless, no backend action) — execution complete`);
+        void notifyTaskSettled(task);
         maybeSchedulePostSettleRevive(taskId, cp);
         return;
       }
@@ -595,6 +627,7 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
           cp.settle = { ...cp.settle, verified: true, at: new Date().toISOString() };
           await saveCheckpoint(cp);
         }
+        void notifyTaskSettled(task);
         maybeSchedulePostSettleRevive(taskId, cp);
         return;
       }
@@ -1519,6 +1552,28 @@ app.post("/demo/crash-after-burn", (req, res) => {
     : "Workforce control disarmed: mid-bridge crash simulation off");
   res.json(statusBody());
 });
+async function testTelegramFor(owner: Address): Promise<string> {
+  const wallet = await getUserNativeWallet(owner);
+  if (!wallet) return "Create your SnowMoon Wallet first (connect in the SnowMoon Omni app).";
+  const settings = await getSettings(wallet.address).catch(() => null);
+  if (!settings?.telegramChatId || !settings.telegramEnabled) {
+    const link = createLinkCode(wallet.address).deepLink;
+    return `Telegram is not linked for this wallet yet. Open this 1-click link and press Start in Telegram: ${link}`;
+  }
+  if (!telegramConfigured()) return "The backend TELEGRAM_BOT_TOKEN is not configured — ask the operator to set it.";
+  const sample = await alertSamplePayload(wallet.address);
+  if (sample) {
+    const r = await sendTestTelegram(wallet.address, sample);
+    return r.ok
+      ? `Test receipt sent to your linked Telegram — a sample RPC-verified receipt for task #${sample.taskId}.`
+      : `Telegram send failed: ${r.error ?? "unknown error"}`;
+  }
+  const r = await deliverTaskAlert(wallet.address, sampleTaskAlert("demo"));
+  return r.telegram === "sent"
+    ? "Test receipt sent to your linked Telegram (synthetic sample — no executed rule receipts available yet)."
+    : `Telegram send failed or skipped (${r.telegram}).`;
+}
+
 const mcpDeps = {
   enabled: CCTP_ENABLED,
   rcNet: RNK_NETWORK,
@@ -1544,6 +1599,7 @@ const mcpDeps = {
     toggle: (id: string, owner: Address, paused: boolean) => ruleEngine.setRulePaused(id, owner, paused),
     remove: (id: string, owner: Address) => ruleEngine.deleteRule(id, owner),
   },
+  testTelegram: testTelegramFor,
   notifyNote: async (owner: Address): Promise<string> => {
     const nw = await getUserNativeWallet(owner);
     if (!nw) return "";

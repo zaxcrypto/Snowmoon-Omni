@@ -50,6 +50,7 @@ export interface McpDeps {
   sessionOwner: (req: express.Request) => Promise<Address | null>;
   userWalletResponse: (owner: Address) => Promise<unknown>;
   notifyNote?: (owner: Address) => Promise<string>;
+  testTelegram?: (owner: Address) => Promise<string>;
   rules?: {
     create: (owner: Address, params: Record<string, unknown>) => Promise<{ ok: true; rule: Record<string, unknown> } | { ok: false; error: string }>;
     list: (owner: Address) => Promise<Record<string, unknown>[]>;
@@ -594,6 +595,15 @@ export function mountMcp(deps: McpDeps) {
         if (spent + parseUnits(budget, 6) > parseUnits(key.dailyUsdc, 6)) return fail(`Daily cap of ${key.dailyUsdc} USDC would be exceeded.`);
         return await runLocked(extra, { kind: "audit", target, budget, label: `Audit ${target.slice(0, 80)}`, owner: owner.toLowerCase(), exp: Date.now() }, wallet, req, () => resRef.gone);
       } catch (e) { return fail(`Audit failed: ${errMsg(e).slice(0, 300)}`); }
+    });
+
+    server.registerTool("test_telegram_notification", {
+      description: "Send a test SnowMoon receipt to the Telegram account linked to this wallet. If Telegram is not linked yet, returns a 1-click connect link for @SnowMoonOmni_bot.",
+      inputSchema: {},
+    }, async () => {
+      if (!deps.testTelegram) return fail("telegram test tool unavailable on this backend");
+      const msg = await deps.testTelegram(owner);
+      return text(msg);
     });
 
     server.registerTool("create_automation_rule", {
