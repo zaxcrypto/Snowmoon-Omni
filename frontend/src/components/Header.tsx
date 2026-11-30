@@ -257,32 +257,42 @@ const trimDecimals = (raw: string, decimals: number): string => {
   return n.toFixed(decimals);
 };
 
-function AssetRow({ token, chain, chainBadge, primary, secondary, eth = false, onWithdraw }: {
-  token: string; chain: string; chainBadge: string; primary: string; secondary: string; eth?: boolean; onWithdraw?: () => void;
+function ChainLetter({ c }: { c: "B" | "U" | "L" }) {
+  return <span className="cw-chain-letter">{c}</span>;
+}
+
+function TokenBadge({ kind }: { kind: "usdc" | "eth" | "react" }) {
+  if (kind === "usdc") return <span className="cw-badge cw-badge-usdc">$</span>;
+  if (kind === "react") return <span className="cw-badge cw-badge-react">R</span>;
+  return (
+    <span className="cw-badge cw-badge-eth">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
+        <path d="M12 2 5.5 12.2 12 16l6.5-3.8L12 2Z" fill="currentColor" opacity="0.9"/>
+        <path d="M12 17.4 5.5 13.6 12 22l6.5-8.4-6.5 3.8Z" fill="currentColor" opacity="0.55"/>
+      </svg>
+    </span>
+  );
+}
+
+function AssetRow({ token, chain, primary, secondary, kind, chainLetter, onSend }: {
+  token: string; chain: string; primary: string; secondary: string; kind: "usdc" | "eth" | "react"; chainLetter: "B" | "U" | "L"; onSend?: () => void;
 }) {
   return (
-    <div className="cw-asset-row">
+    <button type="button" className="cw-row" onClick={onSend} title={onSend ? "Send this asset" : undefined}>
       <span className="cw-token-wrap">
-        {eth
-          ? <span className="cw-eth-chip"><img src={`/badges/${token}.svg`} alt="" width={20} height={20} /></span>
-          : <img className="cw-token-logo" src={`/badges/${token}.svg`} alt="" width={36} height={36} />}
-        <img className="cw-chain-badge" src={`/badges/${chainBadge}`} alt={chain} width={14} height={14} />
+        <TokenBadge kind={kind} />
+        <ChainLetter c={chainLetter} />
       </span>
       <span className="cw-asset-names">
-        <span className="cw-asset-name">{token === "usdc" ? "USDC" : "ETH"}</span>
-        <span className="cw-asset-sub">{token === "usdc" ? "USDC" : "ETH"} on {chain}</span>
+        <span className="cw-asset-name">{token}</span>
+        <span className="cw-asset-sub">{chain}</span>
       </span>
       <span className="cw-asset-vals">
         <span className="cw-asset-primary">{primary}</span>
         <span className="cw-asset-secondary">{secondary}</span>
       </span>
-      {onWithdraw && (
-        <button className="cw-withdraw-btn" title="Withdraw everything to your connected wallet" onClick={onWithdraw}>
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-          Withdraw
-        </button>
-      )}
-    </div>
+      {onSend && <span className="cw-send-hint">Send ↗</span>}
+    </button>
   );
 }
 
@@ -293,12 +303,14 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
   owner?: string;
   onDisconnect: () => void;
 }) {
-  const withdraw = (asset: "usdc" | "eth" | "react", chainLabel: string) => () => {
+  const sendPrompt = (asset: "usdc" | "eth" | "react", chainLabel: string) => () => {
     if (!owner) return;
     const chainWord = chainLabel.toLowerCase().startsWith("base") ? "base" : chainLabel.toLowerCase().startsWith("reactive") ? "on reactive lasna" : "unichain";
     const prompt = asset === "react"
       ? `send all react to ${owner}`
       : `send all ${asset} on ${chainWord} to ${owner}`;
+    try { window.sessionStorage.setItem("snowmoon:pending-prefill", prompt); } catch { /* private mode */ }
+    window.dispatchEvent(new CustomEvent("snowmoon:goto-chat"));
     window.dispatchEvent(new CustomEvent("snowmoon:prefill-prompt", { detail: { prompt } }));
   };
   const [copied, setCopied] = useState(false);
@@ -310,56 +322,46 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
     if (copyTimer.current) clearTimeout(copyTimer.current);
     copyTimer.current = setTimeout(() => setCopied(false), 1600);
   };
+  const total = (parseFloat(balances["base-sepolia"].usdc || "0") + parseFloat(balances["unichain-sepolia"].usdc || "0")).toFixed(2);
   return (
     <div id="circle-wallet-popover" className="popover header-wallet-popover cw-popover" role="dialog" aria-label="Circle wallet">
       <div className="cw-header">
         <img src="/favicon.svg" alt="" width={22} height={22} className="cw-circle-logo" />
         <span className="cw-title">SnowMoon Wallet</span>
-        <span className="cw-addr mono">{shortAddr(address)}</span>
+        <button className="cw-addr mono" onClick={copyAddress} title="Copy address">{shortAddr(address)}</button>
+      </div>
+      <div className="cw-total">
+        <span className="cw-total-label">Total balance</span>
+        <span className="cw-total-val">${total} <span className="cw-total-unit">USDC</span></span>
       </div>
       <div className="cw-assets">
-        <AssetRow token="usdc" chain="Base Sepolia" chainBadge="base.svg"
+        <AssetRow token="USDC" chain="Base Sepolia" kind="usdc" chainLetter="B"
           primary={`$${trimDecimals(balances["base-sepolia"].usdc, 2)}`}
           secondary={`${trimDecimals(balances["base-sepolia"].usdc, 4)} USDC`}
-          onWithdraw={owner ? withdraw("usdc", "Base Sepolia") : undefined} />
-        <AssetRow token="eth" chain="Base Sepolia" chainBadge="base.svg" eth
+          onSend={owner ? sendPrompt("usdc", "Base Sepolia") : undefined} />
+        <AssetRow token="ETH" chain="Base Sepolia" kind="eth" chainLetter="B"
           primary={`${trimDecimals(balances["base-sepolia"].eth, 4)} ETH`}
           secondary="Gas"
-          onWithdraw={owner ? withdraw("eth", "Base Sepolia") : undefined} />
-        <AssetRow token="usdc" chain="Unichain Sepolia" chainBadge="unichain.png"
+          onSend={owner ? sendPrompt("eth", "Base Sepolia") : undefined} />
+        <AssetRow token="USDC" chain="Unichain Sepolia" kind="usdc" chainLetter="U"
           primary={`$${trimDecimals(balances["unichain-sepolia"].usdc, 2)}`}
           secondary={`${trimDecimals(balances["unichain-sepolia"].usdc, 4)} USDC`}
-          onWithdraw={owner ? withdraw("usdc", "Unichain Sepolia") : undefined} />
-        <AssetRow token="eth" chain="Unichain Sepolia" chainBadge="unichain.png" eth
+          onSend={owner ? sendPrompt("usdc", "Unichain Sepolia") : undefined} />
+        <AssetRow token="ETH" chain="Unichain Sepolia" kind="eth" chainLetter="U"
           primary={`${trimDecimals(balances["unichain-sepolia"].eth, 4)} ETH`}
           secondary="Gas"
-          onWithdraw={owner ? withdraw("eth", "Unichain Sepolia") : undefined} />
+          onSend={owner ? sendPrompt("eth", "Unichain Sepolia") : undefined} />
         {lreact !== undefined && (
-          <div className="cw-asset-row">
-            <span className="cw-token-wrap">
-              <span className="cw-eth-chip"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M13 2 4.5 13.5H11L9.5 22 19.5 9.5H12.5L13 2Z" fill="#ef4444" opacity="0.85"/></svg></span>
-            </span>
-            <span className="cw-asset-names">
-              <span className="cw-asset-name">lREACT</span>
-              <span className="cw-asset-sub">lREACT on Reactive Lasna</span>
-            </span>
-            <span className="cw-asset-vals">
-              <span className="cw-asset-primary">{trimDecimals(lreact, 4)} lREACT</span>
-              <span className="cw-asset-secondary">Gas</span>
-            </span>
-            {owner && (
-              <button className="cw-withdraw-btn" title="Withdraw everything to your connected wallet" onClick={withdraw("react", "Reactive Lasna")}>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
-                Withdraw
-              </button>
-            )}
-          </div>
+          <AssetRow token="lREACT" chain="Reactive Lasna" kind="react" chainLetter="L"
+            primary={`${trimDecimals(lreact, 4)} lREACT`}
+            secondary="Gas"
+            onSend={owner ? sendPrompt("react", "Reactive Lasna") : undefined} />
         )}
       </div>
       <div className="cw-copy-wrap">
         <button className="cw-copy-btn" onClick={copyAddress}>
           <Icon name={copied ? "check" : "copy"} size={13} />
-          {copied ? "Copied!" : "Copy Wallet Address"}
+          {copied ? "Copied ✓" : "Copy Wallet Address"}
         </button>
       </div>
       <div className="cw-secondary">

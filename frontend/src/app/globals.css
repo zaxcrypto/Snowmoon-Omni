@@ -1319,3 +1319,35 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 .tree-mark { display: inline-block; font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.5px 7px; margin: 0 1px; vertical-align: 0.5px; background: transparent; }
 .tree-link { color: var(--text); font-family: var(--font-mono), monospace; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
 .tree-link:hover { opacity: 0.7; }
+
+/* ── Wallet popover: monochrome Coinbase/Linear redesign ── */
+.cw-circle-logo { filter: grayscale(1) contrast(1.05); }
+.cw-assets { display: flex; flex-direction: column; }
+.cw-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 11px 6px; border: 0; background: none; cursor: pointer; text-align: left; border-top: 1px solid var(--border); position: relative; transition: background 0.12s ease; }
+.cw-row:first-child { border-top: 0; }
+.cw-row:hover { background: var(--hover, rgba(0,0,0,0.03)); border-radius: 10px; }
+.cw-token-wrap { position: relative; flex-shrink: 0; }
+.cw-badge { width: 34px; height: 34px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; }
+.cw-badge-usdc { background: #171717; color: #fff; font-family: var(--font-mono), monospace; }
+.cw-badge-eth { background: rgba(0,0,0,0.06); color: #171717; border: 1px solid rgba(0,0,0,0.1); }
+.cw-badge-react { background: rgba(0,0,0,0.06); color: #171717; border: 1px solid rgba(0,0,0,0.1); font-family: var(--font-mono), monospace; font-size: 14px; }
+:root:not([data-theme="light"]) .cw-badge-usdc { background: #fff; color: #0a0a0a; }
+:root:not([data-theme="light"]) .cw-badge-eth, :root:not([data-theme="light"]) .cw-badge-react { background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.15); }
+.cw-chain-letter { position: absolute; right: -3px; bottom: -3px; width: 15px; height: 15px; border-radius: 999px; background: var(--card-bg, #fff); border: 1px solid var(--border); color: var(--text-2); font-size: 8.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono), monospace; }
+.cw-asset-sub { white-space: nowrap; overflow: visible; text-overflow: unset; }
+.cw-send-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10.5px; font-weight: 650; color: var(--text); background: var(--card-bg, #fff); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; opacity: 0; pointer-events: none; transition: opacity 0.12s ease; }
+.cw-row:hover .cw-send-hint { opacity: 1; }
+.cw-row:hover .cw-asset-vals { opacity: 0; }
+.cw-asset-vals { transition: opacity 0.12s ease; }
+.cw-total { display: flex; align-items: baseline; justify-content: space-between; padding: 2px 6px 10px; }
+.cw-total-label { font-size: 11px; color: var(--muted-2); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+.cw-total-val { font-size: 19px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+.cw-total-unit { font-size: 11px; font-weight: 600; color: var(--muted-2); }
+.cw-addr { border: 0; background: none; cursor: copy; padding: 0; }
+.cw-addr:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cw-copy-btn { background: #171717 !important; color: #fff !important; border: 1px solid #171717 !important; border-radius: 999px !important; }
+.cw-copy-btn:hover { background: #2e2e2e !important; }
+:root:not([data-theme="light"]) .cw-copy-btn { background: #fff !important; color: #0a0a0a !important; border-color: #fff !important; }
+:root:not([data-theme="light"]) .cw-copy-btn:hover { background: #e5e5e5 !important; }
+.cw-secondary-btn { border-radius: 999px !important; }
+.cw-assets { gap: 0; }
