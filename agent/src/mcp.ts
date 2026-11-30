@@ -610,19 +610,22 @@ export function mountMcp(deps: McpDeps) {
     server.registerTool("create_automation_rule", {
       title: "Create an autonomous automation rule",
       description:
-        "Set-it-and-forget-it: arms a persistent rule that fires autonomously when a real USDC deposit lands in the owner's SnowMoon wallet on Base Sepolia. " +
+        "Set-it-and-forget-it: arms a persistent rule that fires autonomously when a real USDC deposit lands in the owner's SnowMoon wallet on the configured source chain (Base Sepolia. " +
         "The Reactive Network watcher on Lasna picks up the deposit on-chain and SnowMoon executes the pipeline with zero manual clicks — " +
         "protected by CRON failover, the AI recovery model and trustless auto-settlement. Never moves funds at creation time.",
       inputSchema: {
         triggerType: z.enum(["BALANCE_ABOVE", "INCOMING_TRANSFER_ABOVE"]).describe("BALANCE_ABOVE: fire when the wallet balance passes the threshold; INCOMING_TRANSFER_ABOVE: fire when a single deposit is at least the threshold."),
         thresholdAmount: z.string().describe("USDC decimal string, minimum 0.5 — e.g. \"50\" for production, down to \"0.5\" for testing."),
-        actionType: z.enum(["BRIDGE_AND_SEND", "DIRECT_TRANSFER"]).describe("BRIDGE_AND_SEND: CCTP V2 bridge Base Sepolia → Unichain Sepolia then deliver; DIRECT_TRANSFER: same-chain send on Base Sepolia."),
+        actionType: z.enum(["BRIDGE_AND_SEND", "DIRECT_TRANSFER"]).describe("BRIDGE_AND_SEND: CCTP V2 bridge from the source chain to the other chain (Base ↔ Unichain) then deliver; DIRECT_TRANSFER: same-chain send on Base Sepolia."),
         amountMode: z.enum(["EXCESS_ABOVE_THRESHOLD", "FIXED_AMOUNT", "FULL_BALANCE"]).describe("How much to move when the rule fires."),
         fixedAmount: z.string().optional().describe("Required for FIXED_AMOUNT — decimal string, e.g. \"0.15\"."),
         recipientInput: z.string().describe("0x… address OR a real ENS name (e.g. vitalik.eth) — resolved live on Ethereum mainnet; creation fails cleanly if it does not resolve."),
         mode: z.enum(["ONE_TIME", "RECURRING"]).describe("ONE_TIME completes after one successful run; RECURRING keeps firing with the cooldown."),
         cooldownSeconds: z.number().optional().describe("Minimum seconds between runs (min 60, default 3600)."),
         maxSingleTxCap: z.string().optional().describe("Safety cap per execution in USDC (default \"1\")."),
+        sourceChain: z.enum(["base-sepolia", "unichain-sepolia"]).optional().describe("Chain whose USDC deposits/balance the rule watches (default base-sepolia). BRIDGE_AND_SEND delivers on the other chain — unichain-sepolia source bridges back to Base Sepolia."),
+        notifyTelegram: z.boolean().optional().describe("Send the Telegram receipt for this rule's executions (default true) — set false to silence this rule without disconnecting Telegram globally."),
+        notifyEmail: z.boolean().optional().describe("Send the email receipt for this rule's executions (default true)."),
       },
     }, async (args) => {
       try {
@@ -631,7 +634,7 @@ export function mountMcp(deps: McpDeps) {
         if (!result.ok) return fail(`**Rule rejected** — ${result.error}`);
         const r = result.rule as Record<string, unknown>;
         return text(`### Automation rule armed \u2014 ${r.id}\n` +
-          `- When: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on Base Sepolia\n` +
+          `- When: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on ${(args as { sourceChain?: string }).sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia"}\n` +
           `- Then: ${args.actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} ${args.amountMode === "FIXED_AMOUNT" ? `**${args.fixedAmount} USDC**` : args.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above threshold"} ${args.actionType === "BRIDGE_AND_SEND" ? "to Unichain Sepolia" : "on Base Sepolia"} for \`${r.resolvedRecipient}\`${r.ensName ? ` (ENS: ${r.ensName})` : ""}\n` +
           `- Mode: ${args.mode} · cap ${args.maxSingleTxCap ?? "1"} USDC/tx · cooldown ${args.cooldownSeconds ?? 3600}s\n` +
           `- Status: **ACTIVE** — the Lasna watcher subscription is armed on-chain; the rule survives redeploys and fires autonomously days or weeks later.` +

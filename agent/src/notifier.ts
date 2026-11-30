@@ -314,13 +314,13 @@ export async function deliverAlert(p: AlertPayload): Promise<{ telegram: string;
   const result = { telegram: "skipped", email: "skipped" };
   if (!settings) return result;
 
-  if (settings.telegramEnabled && settings.telegramChatId) {
+  if (settings.telegramEnabled && settings.telegramChatId && p.rule.notifyTelegram !== false) {
     const r = await telegramSend(settings.telegramChatId, telegramMessage(p)).catch((e) => ({ ok: false, error: String(e).slice(0, 120) }));
     result.telegram = r.ok ? "sent" : "failed";
     await logDelivery(p.rule.ownerWallet, p.rule.id, p.taskId, "telegram", result.telegram, r.error);
     if (!r.ok) deps.push("warn", `Telegram alert for rule ${p.rule.id} failed (${r.error ?? "unknown"}) — rule execution unaffected`);
   }
-  if (settings.emailEnabled && settings.emailAddress) {
+  if (settings.emailEnabled && settings.emailAddress && p.rule.notifyEmail !== false) {
     const r = await emailSend(settings.emailAddress, `SnowMoon rule executed — task #${p.taskId}`, emailHtml(p), emailText(p))
       .catch((e) => ({ ok: false, error: String(e).slice(0, 120) }));
     result.email = r.ok ? "sent" : "failed";

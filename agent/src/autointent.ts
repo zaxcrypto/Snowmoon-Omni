@@ -22,6 +22,7 @@ export interface AutomationExtraction {
   fixedAmount?: string | null;
   recipientInput?: string;
   mode?: "ONE_TIME" | "RECURRING";
+  sourceChain?: "base-sepolia" | "unichain-sepolia";
   notifyTelegram?: boolean;
   notifyEmail?: boolean;
   missing?: string[];
@@ -44,6 +45,7 @@ Extract into this exact JSON shape:
   "fixedAmount": decimal string or null,
   "recipientInput": destination 0x address or ENS name exactly as written,
   "mode": "ONE_TIME" or "RECURRING",
+  "sourceChain": "base-sepolia" or "unichain-sepolia",
   "notifyTelegram": boolean,
   "notifyEmail": boolean,
   "missing": array listing any of ["thresholdAmount","fixedAmount","recipientInput"] genuinely absent from the message
@@ -55,7 +57,9 @@ Rules:
 - BRIDGE_AND_SEND moves funds cross-chain to Unichain Sepolia and delivers to the recipient; DIRECT_TRANSFER sends same-chain on Base Sepolia. Default BRIDGE_AND_SEND when "bridge" is mentioned, DIRECT_TRANSFER for plain same-chain sends.
 - If a specific amount to move is stated, use FIXED_AMOUNT with that amount in fixedAmount. "Everything" or "all" means FULL_BALANCE. "The excess" or "whatever is above" means EXCESS_ABOVE_THRESHOLD.
 - ONE_TIME unless the user says recurring, ongoing, or every time.
-- notifyTelegram / notifyEmail true only if the user asks to be notified on that channel.`;
+- sourceChain: the chain whose USDC balance/deposits the rule watches. Default "base-sepolia" unless the user explicitly names Unichain as the source (e.g. "when my Unichain USDC reaches...", "bridge from Unichain to Base").
+- BRIDGE_AND_SEND bridges in the direction implied by the source chain: base-sepolia source delivers on Unichain Sepolia, unichain-sepolia source delivers on Base Sepolia.
+- notifyTelegram / notifyEmail: true by default; false ONLY when the user explicitly opts out for this rule (e.g. "no telegram notifications", "don't notify me").`;
   try {
     const res = await fetch(`${nearBase}/chat/completions`, {
       method: "POST",
