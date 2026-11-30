@@ -147,7 +147,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
 
   useEffect(() => {
     void refresh();
-    const t = setInterval(() => void refresh(), 3000);
+    const t = setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
     return () => clearInterval(t);
   }, [refresh]);
 

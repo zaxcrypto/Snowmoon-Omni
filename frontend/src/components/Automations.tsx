@@ -121,14 +121,16 @@ export function Automations() {
   // poll for telegram deep-link completion
   useEffect(() => {
     if (!tgPending) return;
-    const t = setInterval(() => void loadAlerts(), 4000);
+    const t = setInterval(() => { if (!document.hidden) void loadAlerts(); }, 4000);
     const stop = setTimeout(() => setTgPending(false), 180000);
     return () => { clearInterval(t); clearTimeout(stop); };
   }, [tgPending, loadAlerts]);
   useEffect(() => { if (alerts?.telegramChatId) setTgPending(false); }, [alerts]);
 
+  const inFlight = useRef(false);
   const refresh = useCallback(async () => {
-    if (!address || !token) return;
+    if (!address || !token || inFlight.current) return;
+    inFlight.current = true;
     try {
       const r = await fetch(`${agentUrl}/automations`, { headers: { authorization: `Bearer ${token}` } });
       const body = await r.json();
@@ -146,13 +148,20 @@ export function Automations() {
         setRules(list);
         setRuns(body.runs ?? []);
       }
-    } catch { /* transient */ }
+    } catch { /* transient */ } finally { inFlight.current = false; }
   }, [agentUrl, address, token]);
 
+  const hasActive = rules.some((r) => r.status === "ACTIVE");
   useEffect(() => {
     void refresh();
-    const t = setInterval(() => void refresh(), 3000);
+    if (!hasActive) return;
+    const t = setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
     return () => clearInterval(t);
+  }, [refresh, hasActive]);
+  useEffect(() => {
+    const onVisible = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [refresh]);
 
   // instant re-fetch when a chat/MCP action completes anywhere in the app

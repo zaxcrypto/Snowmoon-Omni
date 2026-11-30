@@ -25,8 +25,8 @@ export const wagmiConfig = createConfig({
   chains: [base, baseSepolia],
   connectors,
   transports: {
-    [base.id]: fallback([http("/api/rpc?network=mainnet"), http(PROFILES.mainnet.baseRpc)]),
-    [baseSepolia.id]: fallback([http("/api/rpc?network=testnet"), http(PROFILES.testnet.baseRpc)]),
+    [base.id]: fallback([http(PROFILES.mainnet.baseRpc)]),
+    [baseSepolia.id]: fallback([http(PROFILES.testnet.baseRpc)]),
   },
   // Plain eth_call per read, so the app also works against a local Anvil fork without Multicall3.
   batch: { multicall: false },
