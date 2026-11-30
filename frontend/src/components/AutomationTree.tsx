@@ -103,6 +103,8 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
   const [run, setRun] = useState<RunState | null>(null);
   const [cp, setCp] = useState<Checkpoint | null>(null);
   const [loops, setLoops] = useState<ProofLoop[]>([]);
+  const [lockTx, setLockTx] = useState<string | null>(null);
+  const [alertsLinked, setAlertsLinked] = useState<{ tg: boolean; email: boolean } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const startRef = useRef(createdAt ?? Date.now());
 
@@ -120,6 +122,12 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
       const r = await fetch(`${agentUrl}/automations`, { headers: { authorization: `Bearer ${token}` } });
       const body = await r.json();
       if (!r.ok) return;
+      if (alertsLinked === null) {
+        fetch(`${agentUrl}/automations/alerts`, { headers: { authorization: `Bearer ${token}` } })
+          .then((x) => x.json())
+          .then((b) => setAlertsLinked({ tg: !!(b.settings?.telegramChatId && b.settings?.telegramEnabled), email: !!(b.settings?.emailAddress && b.settings?.emailEnabled) }))
+          .catch(() => undefined);
+      }
       const found = (body.rules ?? []).find((x: RuleState) => x.id === ruleId) ?? null;
       setRule(found);
       const foundRun = (body.runs ?? []).find((x: RunState) => x.ruleId === ruleId) ?? null;
@@ -132,9 +140,10 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
         ]);
         if (c?.checkpoint) setCp(c.checkpoint);
         if (p?.loops) setLoops(p.loops);
+        if (p?.createdTx) setLockTx(p.createdTx);
       }
     } catch { /* transient */ }
-  }, [agentUrl, address, token, ruleId]);
+  }, [agentUrl, address, token, ruleId, alertsLinked]);
 
   useEffect(() => {
     void refresh();
@@ -178,7 +187,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
             {run && <> · <span className="font-mono">{run.triggerAmount} USDC</span></>}
           </>
         ) : (
-          <>Waiting for <b>{rule.thresholdAmount} USDC</b> {rule.triggerType === "BALANCE_ABOVE" ? "balance" : "deposit"} on <Mark>Base Sepolia</Mark>
+          <>{rule.triggerType === "BALANCE_ABOVE" ? <>Waiting for balance to pass <b>{rule.thresholdAmount} USDC</b></> : <>Waiting for a deposit of <b>{rule.thresholdAmount} USDC</b></>} on <Mark>Base Sepolia</Mark>
             <span className="tree-timer">{fmtElapsed(elapsed)}</span>
           </>
         )}
@@ -204,7 +213,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
         <>
           <SubRow status={stageStatus("ESCROW_LOCKED")}>
             ENS resolution + escrow lock on <Mark>Base Sepolia</Mark>
-            {cp?.approve?.tx && <> · <a className="tree-link" href={baseTx(cp.approve.tx)} target="_blank" rel="noreferrer">{short(cp.approve.tx)} ↗</a></>}
+            {lockTx && <> · <a className="tree-link" href={baseTx(lockTx)} target="_blank" rel="noreferrer">{short(lockTx)} ↗</a></>}
           </SubRow>
           <SubRow status={bridgeStatus}>
             <Mark>CCTP V2</Mark> bridge
@@ -228,7 +237,8 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
 
       <Row last status={!fired ? "pending" : run && (run.telegramNotified || run.emailNotified) ? "done" : delivered ? "done" : "pending"}>
         Alerts: <Mark>Telegram</Mark> @SnowMoonOmni_bot &amp; <Mark>Email</Mark>
-        {!fired && <> receipt armed</>}
+        {!fired && alertsLinked && (alertsLinked.tg || alertsLinked.email) && <> · {[alertsLinked.tg && "Telegram", alertsLinked.email && "Email"].filter(Boolean).join(" & ")} receipt armed</>}
+        {!fired && (!alertsLinked || (!alertsLinked.tg && !alertsLinked.email)) && <> · not linked yet, connect in Automations → Notifications</>}
         {fired && run && (run.telegramNotified || run.emailNotified) && (
           <> · {run.telegramNotified ? "Telegram receipt sent" : ""}{run.telegramNotified && run.emailNotified ? " · " : ""}{run.emailNotified ? "Email sent" : ""}</>
         )}

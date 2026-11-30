@@ -556,7 +556,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
         ]
       : [{ k: "Capability", v: `${capabilityById(spec.capability).label} · ${(profile.tiers[task.tier] ?? profile.tiers[0]).label}` }]),
     { k: "Verification", v: verification },
-    { k: "Delivery hash", v: preview.data ? `${preview.data.sha256.slice(0, 8)}…${preview.data.sha256.slice(-6)}` : expected ? `${expected.slice(0, 8)}…${expected.slice(-6)}` : "—" },
+    { k: "Report SHA-256", v: preview.data ? `${preview.data.sha256.slice(0, 8)}…${preview.data.sha256.slice(-6)}` : expected ? `${expected.slice(0, 8)}…${expected.slice(-6)}` : "—" },
   ];
   const reject = async () => {
     setBusy(true);
@@ -603,7 +603,7 @@ function Expanded({ task, proof, onSheet, onOpenLive }: { task: Task; proof?: Pr
                 </div>
               ) : m.k === "Recipient" && cctp ? (
                 <div className="text-xs text-ink-2"><AddrLink addr={cctp.recipient} base={profile.basescanUrl} /></div>
-              ) : m.k === "Delivery hash" && m.v !== "—" ? (
+              ) : m.k === "Report SHA-256" && m.v !== "—" ? (
                 <div className="flex items-center gap-1 text-xs text-ink-2">
                   <span className="mono text-[11.5px]" title={preview.data?.sha256 ?? expected ?? ""}>{m.v}</span>
                   <CopyBtn value={preview.data?.sha256 ?? expected ?? m.v} />
