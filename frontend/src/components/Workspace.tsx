@@ -100,10 +100,26 @@ const ACCEPT = ATTACHMENT_ACCEPT;
 const MAX_FILE_BYTES = 200_000;
 const MAX_FILES = 4;
 const BUDGET_VALIDATION_NOTE = "Choose a USDC budget.";
+
+const SLASH_COMMANDS = [
+  { id: "bridge", label: "/bridge", desc: "Cross-chain USDC bridge — Base Sepolia ⇄ Unichain Sepolia via CCTP V2", icon: "shuffle", capability: null },
+  { id: "transfer", label: "/transfer", desc: "Direct same-chain send — USDC, ETH, or lREACT", icon: "send", capability: null },
+  { id: "audit", label: "/audit", desc: "Smart contract & GitHub repository audit", icon: "shield", capability: "security-audit" },
+  { id: "security", label: "/security", desc: "Deep contract & Reactive subscription security analysis", icon: "search", capability: "analysis" },
+  { id: "automate", label: "/automate", desc: "Create a Set-It-and-Forget-It wallet rule", icon: "bolt", capability: null },
+  { id: "status", label: "/status", desc: "Live wallet balances, watchdog health, or task status", icon: "pulse", capability: null },
+] as const;
+type SlashId = (typeof SLASH_COMMANDS)[number]["id"];
+
+/** The trailing `/fragment` being typed at the end of the input, if any. */
+function slashFragment(text: string): string | null {
+  const m = /(?:^|\s)\/([a-z]*)$/.exec(text);
+  return m ? m[1]! : null;
+}
 let nextId = 1;
 
 function usePopover() {
-  const [open, setOpen] = useState<null | "cap" | "budget" | "settings">(null);
+  const [open, setOpen] = useState<null | "cap" | "budget" | "settings" | "plus">(null);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -356,6 +372,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   const [text, setText] = useState("");
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const [capability, setCapability] = useState<CapabilityId>("security-audit");
+  const [slashIdx, setSlashIdx] = useState(0);
+  const slashDismissed = useRef<string | null>(null);
   const [capPicked, setCapPicked] = useState(false);
   const [budgetPicked, setBudgetPicked] = useState(false);
   const [customBudgetOpen, setCustomBudgetOpen] = useState(false);
@@ -450,9 +468,21 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   function onTextChange(v: string) {
     setText(v);
     setNotice("");
-    const at = /(^|\s)@([\w-]*)$/.exec(v);
-    if (at) { setCapFilter(at[2] ?? ""); pop.setOpen("cap"); }
-    else if (pop.open === "cap" && capFilter) { setCapFilter(""); pop.setOpen(null); }
+    const frag = slashFragment(v);
+    if (frag !== null && slashDismissed.current !== frag) setSlashIdx(0);
+    if (frag !== null && slashDismissed.current !== null && slashDismissed.current !== frag) slashDismissed.current = null;
+  }
+
+  const slashFrag = slashFragment(text);
+  const slashOpen = slashFrag !== null && slashDismissed.current !== slashFrag;
+  const slashFiltered = SLASH_COMMANDS.filter((c) => c.id.startsWith((slashFrag ?? "").toLowerCase()));
+
+  function pickSlash(id: SlashId) {
+    const cmd = SLASH_COMMANDS.find((c) => c.id === id)!;
+    setText((t) => t.replace(/(?:^|\s)\/[a-z]*$/, (m) => `${m.startsWith(" ") ? " " : ""}${cmd.label} `));
+    if (cmd.capability) { setCapability(cmd.capability as CapabilityId); setCapPicked(true); }
+    slashDismissed.current = null;
+    textarea.current?.focus();
   }
 
   function pickCapability(id: CapabilityId) {
@@ -707,7 +737,13 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   async function submit() {
     if (busy) return;
     if (walletGate) { openWalletGate(); return; }
-    const prompt = text.trim();
+    let prompt = text.trim();
+    const slashHit = /^\/(bridge|transfer|audit|security|automate|status)\s*/i.exec(prompt);
+    if (slashHit) {
+      const cmd = SLASH_COMMANDS.find((c) => c.id === slashHit[1]!.toLowerCase());
+      if (cmd?.capability) setCapability(cmd.capability as CapabilityId);
+      prompt = prompt.slice(slashHit[0].length).trim() || (slashHit[1]!.toLowerCase() === "status" ? "Show my wallet balances, watchdog health and recent task status" : slashHit[1]!.toLowerCase() === "automate" ? "I want to create an automation rule" : prompt.slice(slashHit[0].length).trim());
+    }
     if (!prompt && !files.length) return;
     if (liveTask) { showToast(stopHandled ? `Task #${liveTask.id} is being finished by the Backup Agent. You can send a new task once it is delivered.` : `Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
     const promptBudget = explicitPromptBudget(prompt);
@@ -802,6 +838,12 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashOpen && slashFiltered.length) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashIdx((i) => (i + 1) % slashFiltered.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashIdx((i) => (i - 1 + slashFiltered.length) % slashFiltered.length); return; }
+      if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); pickSlash(slashFiltered[Math.min(slashIdx, slashFiltered.length - 1)]!.id); return; }
+      if (e.key === "Escape") { e.preventDefault(); slashDismissed.current = slashFrag; return; }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); }
   }
 
@@ -896,6 +938,24 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                 ))}
               </div>
             )}
+            {slashOpen && slashFiltered.length > 0 && (
+              <div className="slash-palette" role="listbox" aria-label="Slash commands">
+                {slashFiltered.map((c, i) => (
+                  <button
+                    key={c.id}
+                    role="option"
+                    aria-selected={i === slashIdx}
+                    className={`slash-item ${i === slashIdx ? "active" : ""}`}
+                    onMouseEnter={() => setSlashIdx(i)}
+                    onMouseDown={(e) => { e.preventDefault(); pickSlash(c.id); }}
+                  >
+                    <span className="slash-ico"><Icon name={c.icon} size={14} /></span>
+                    <span className="slash-label mono">{c.label}</span>
+                    <span className="slash-desc">{c.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               ref={textarea}
               rows={1}
@@ -912,97 +972,37 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     ? "Set up your Circle Agent Wallet first…"
                     : walletGate === "signin"
                       ? "Sign in once with your wallet to start…"
-                    : empty ? "Ask SnowMoon to audit, review or research anything…" : "Reply or refine…"
+                    : empty ? "Ask SnowMoon to bridge, automate, or audit — or type / for commands..." : "Reply or refine…"
               }
               aria-label="Task prompt"
             />
             {notice && <div className="mt-1 text-[11px] text-neg" role="alert">{notice}</div>}
             <div className="composer-bar">
               <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
-              <button className="icon-btn" title="Attach .sol .rs .ts .js .py .md files" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="plus" size={18} /></button>
-              <div className="composer-tray !p-0">
-                <div className="relative">
-                  <button className="tray-btn" aria-haspopup="menu" aria-expanded={pop.open === "cap"} onClick={() => { setCapFilter(""); pop.setOpen(pop.open === "cap" ? null : "cap"); }}>
-                    <Icon name={capPicked ? cap.icon : "dots"} size={14} /> {capPicked ? cap.label : "Select Job Type"}
-                  </button>
-                  {pop.open === "cap" && (
-                    <div className={`popover ${empty ? "popover-down" : ""}`} role="menu">
-                      <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Capability{capFilter ? ` · @${capFilter}` : ""}</div>
-                      {caps.map((c) => (
-                        <button key={c.id} role="menuitemradio" aria-checked={c.id === capability} className={`menu-item ${capPicked && c.id === capability ? "active" : ""}`} onClick={() => pickCapability(c.id)}>
-                          <Icon name={c.icon} size={15} /> <span>{c.label}</span>
-                        </button>
-                      ))}
-                      {!caps.length && <div className="px-2.5 py-2 text-xs text-muted">No capability matches “{capFilter}”.</div>}
-                    </div>
-                  )}
-                </div>
-                <div className="relative">
-                  <button className="tray-btn" aria-expanded={pop.open === "settings"} onClick={() => pop.setOpen(pop.open === "settings" ? null : "settings")}>
-                    <Icon name="gear" size={14} /> Worker Routing
-                  </button>
-                  {pop.open === "settings" && (
-                    <div className={`popover ${empty ? "popover-down" : ""} !min-w-[320px] p-3`}>
-                      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Worker routing</div>
-                      <label className="label">Primary worker</label>
-                      <div className="field mono !text-xs flex items-center justify-between gap-2" title={primary}>
-                        <span className="truncate">{primary || "—"}</span>
-                        {primary && <button type="button" className="addr-copy" onClick={() => copyAddr(primary)} aria-label="Copy primary worker address" title="Copy address"><Icon name={copiedAddr === primary ? "check" : "copy"} size={12} /></button>}
-                      </div>
-                      <label className="label mt-2.5">Backup worker</label>
-                      <div className="field mono !text-xs flex items-center justify-between gap-2" title={backup || "empty = refund on failure"}>
-                        <span className="truncate">{backup || "empty = refund on failure"}</span>
-                        {backup && <button type="button" className="addr-copy" onClick={() => copyAddr(backup)} aria-label="Copy backup worker address" title="Copy address"><Icon name={copiedAddr === backup ? "check" : "copy"} size={12} /></button>}
-                      </div>
-                      <p className="mt-2 text-[11px] text-muted-2">Railway Primary &amp; Backup wallets · read-only</p>
-                    </div>
-                  )}
-                </div>
+              <div className="relative">
+                <button className="icon-btn" title="Quick prompts & attachments" aria-label="Quick prompts and attachments" aria-expanded={pop.open === "plus"} onClick={() => pop.setOpen(pop.open === "plus" ? null : "plus")}><Icon name="plus" size={18} /></button>
+                {pop.open === "plus" && (
+                  <div className={`popover ${empty ? "popover-down" : ""} !min-w-[290px] p-2`} role="menu">
+                    <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Try a prompt</div>
+                    {[
+                      "Bridge 0.15 USDC from Base Sepolia to 0xzax.eth on Unichain",
+                      "Send 0.0005 ETH to 0x9f3b42Db25b116FB1c3E1E33c4A94dAE7683FfF9",
+                      "Audit the SnowVault sample contract",
+                      "When my balance passes 50 USDC, bridge the excess to Unichain",
+                    ].map((q) => (
+                      <button key={q} role="menuitem" className="menu-item" onClick={() => { setText(q); pop.setOpen(null); textarea.current?.focus(); }}>
+                        <Icon name="chevron" size={13} /> <span className="text-left">{q}</span>
+                      </button>
+                    ))}
+                    <div className="mt-1 border-t border-line px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Attach</div>
+                    <button role="menuitem" className="menu-item" onClick={() => { pop.setOpen(null); fileInput.current?.click(); }}>
+                      <Icon name="clip" size={14} /> <span>Attach .sol .rs .ts .js .py .md files</span>
+                    </button>
+                    <div className="px-2.5 py-1.5 text-[11px] text-muted-2">or type <span className="mono">/</span> for commands</div>
+                  </div>
+                )}
               </div>
               <div className="ml-auto flex items-center gap-1.5">
-                <div className="relative">
-                  <button className="ghost-btn" aria-haspopup="menu" aria-expanded={pop.open === "budget"} onClick={() => pop.setOpen(pop.open === "budget" ? null : "budget")} title={profile.id === "testnet" ? `${budget || "Amount"} USDC · ${TIMER_PRESETS[preset].label}` : `${tier.label} · ${tier.model} · ${TIMER_PRESETS[preset].label}`}>
-                    <Icon name="dots" size={13} /> {budgetPicked && budget ? profile.id === "testnet" ? `${budget} USDC` : `${budget} USDC · ${tier.label.split(" ")[0]}` : "Amount"} <Icon name="chevron" size={12} />
-                  </button>
-                  {pop.open === "budget" && (
-                    <div className={`popover popover-right ${empty ? "popover-down" : ""} !min-w-[270px] p-3`}>
-                      <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-2">{profile.id === "testnet" ? "Budget" : "Budget → NEAR AI model"}</div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {budgets.map((b) => {
-                          const t = profile.tiers[profile.tierIndexForBudget(Number(b.v))];
-                          return profile.id === "testnet" ? (
-                            <button key={b.v} className={`pill ${budget === b.v ? "pill-on" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setCustomBudgetOpen(false); setNotice(""); }}>{b.label}</button>
-                          ) : (
-                            <button key={b.v} className={`menu-item ${budget === b.v ? "active" : ""}`} onClick={() => { setBudget(b.v); setBudgetPicked(true); setNotice(""); }}>
-                              <span className="flex-1 text-left">{b.label}</span><span className="mono text-[11px] text-muted-2">{t.model}</span>
-                            </button>
-                          );
-                        })}
-                        {profile.id === "testnet" && (
-                          <button className={`pill !px-2.5 ${customBudgetOpen ? "pill-on" : ""}`} onClick={() => setCustomBudgetOpen((open) => !open)} title="Custom amount" aria-label="Custom USDC budget">
-                            <Icon name="pencil" size={12} /> Custom
-                          </button>
-                        )}
-                      </div>
-                      {profile.id === "testnet" ? (
-                        <div className={`overflow-hidden transition-all duration-200 ${customBudgetOpen ? "mt-2 max-h-12 opacity-100" : "max-h-0 opacity-0"}`}>
-                          <input className="field num !w-full !rounded-full !px-3 !py-1.5 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" placeholder="Amount in USDC" />
-                        </div>
-                      ) : <label className="mt-2 flex items-center gap-2 px-2.5 text-xs text-muted">
-                        Custom
-                        <input className="field num !w-24 !rounded-full !px-3 !py-1 !text-xs" inputMode="decimal" value={budget} onChange={(e) => { setBudget(e.target.value.trim()); setBudgetPicked(true); setNotice(""); }} aria-label="Custom USDC budget" />
-                        USDC
-                      </label>}
-                      <div className="mb-1.5 mt-3 text-[11px] font-semibold uppercase tracking-wide text-muted-2">Timers</div>
-                      <div className="flex gap-1.5 px-1">
-                        {(Object.keys(TIMER_PRESETS) as TimerPreset[]).map((k) => (
-                          <button key={k} className={`pill ${preset === k ? "pill-on" : ""}`} onClick={() => setPreset(k)}>{TIMER_PRESETS[k].label}</button>
-                        ))}
-                      </div>
-                      <p className="mt-2 px-1 text-[11px] text-muted-2">{TIMER_PRESETS[preset].detail}</p>
-                    </div>
-                  )}
-                </div>
                 {(thinking || (!!liveTask && !stopHandled)) ? (
                   <button
                     className="send-btn stop-btn"
