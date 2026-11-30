@@ -34,6 +34,16 @@ export default function Page() {
   const setChatId = (id: string) => setChat({ net: profile.id, id });
   const queryClient = useQueryClient();
   const { data } = useTasks();
+  useEffect(() => {
+    const el = document.querySelector<HTMLElement>(".topbar");
+    if (!el) return;
+    const apply = () => document.documentElement.style.setProperty("--topbar-h", `${el.getBoundingClientRect().height}px`);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const openTask = (id: bigint) => {
     window.localStorage.setItem(`snowmoon:pinned:${profile.id}`, id.toString());
     setFocusId(id);

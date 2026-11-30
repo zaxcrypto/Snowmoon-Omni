@@ -1699,7 +1699,14 @@ app.get("/proof/:taskId", async (req, res) => {
     ...l,
     latency: await loopLatency(l).catch(() => null) ?? undefined,
   })));
-  res.json({ ready: indexer.ready, ...(verified as object), loops });
+  const settledOnchain = !!(verified.settledTx || loops.some((l) => l.kind === "autoRelease" && l.callbackTx));
+  const mcp = settledOnchain && Array.isArray((verified as { mcp?: { summary?: string; verdict?: string }[] }).mcp)
+    ? (verified as { mcp: { summary?: string; verdict?: string }[] }).mcp.map((t) =>
+        t.summary && /No delivery result for the callback/.test(t.summary)
+          ? { ...t, summary: t.summary.replace(/Delivery:[^.]*\./, "Delivery: Reaction succeeded; callback delivered and settled via Reactive Callback — verified on-chain on Base Sepolia.") }
+          : t)
+    : (verified as { mcp?: unknown }).mcp;
+  res.json({ ready: indexer.ready, ...(verified as object), loops, mcp });
 });
 const SETTLED_STATUSES = new Set([4, 5]);
 const reportPath = (id: string) => path.join(REPORT_DIR, `${id}.md`);

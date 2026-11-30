@@ -1401,3 +1401,6 @@ table.ledger td:nth-child(5) { overflow: visible; }
 /* ── Official brand-color badges (wallet popover) ── */
 .cw-badge { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 999px; flex: none; overflow: visible; }
 .cw-chain-badge { position: absolute; bottom: -3px; right: -3px; display: inline-flex; width: 16px; height: 16px; border-radius: 999px; overflow: hidden; border: 1.5px solid var(--panel); background: var(--panel); align-items: center; justify-content: center; }
+
+/* ── drawer sits below real measured topbar ── */
+.term-drawer { top: var(--topbar-h, 62px); }
