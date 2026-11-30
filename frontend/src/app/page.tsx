@@ -16,7 +16,7 @@ import { newChatId } from "@/lib/chats";
 import { useNetwork } from "@/lib/network-provider";
 
 const TITLES: Record<Exclude<View, "new">, { title: string; sub: string }> = {
-  automations: { title: "Automations", sub: "Set it and forget it — persistent rules the Reactive Network fires autonomously when your USDC balance crosses a threshold." },
+  automations: { title: "Automations", sub: "Set it and forget it, persistent rules the Reactive Network fires autonomously." },
   ledger: { title: "Tasks & Escrow Ledger", sub: "Every on-chain task: active worker, failover, USDC, state, deliverable and 3-Tx proof." },
   float: { title: "Float Pool", sub: "Working capital for agents: Reactive-approved advances against escrowed budgets, repaid to the pool first at settlement." },
   workforce: { title: "Workforce & Reactive Health", sub: "Worker wallets, kill switch, contract addresses and gas reserves for the Reactive failover loop." },
@@ -52,6 +52,12 @@ export default function Page() {
   useEffect(() => {
     if (chatId) window.localStorage.setItem(`snowmoon:activeChat:${profile.id}`, chatId);
   }, [chatId, profile.id]);
+
+  useEffect(() => {
+    const onGoto = () => setView("new");
+    window.addEventListener("snowmoon:goto-chat", onGoto);
+    return () => window.removeEventListener("snowmoon:goto-chat", onGoto);
+  }, []);
 
   useEffect(() => {
     const saved = window.localStorage.getItem(`snowmoon:pinned:${profile.id}`);

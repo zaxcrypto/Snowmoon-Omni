@@ -1251,3 +1251,36 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 .auto-note { margin-top: 8px; font-size: 12px; color: var(--muted); }
 .auto-alert-manual { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .auto-manual-toggle { font-weight: 500; font-size: 11.5px; }
+
+/* ── automations 3-column taskboard ────────────────────────── */
+.auto-board { width: 100%; }
+.auto-board-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.auto-board-title { font-size: 17px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+.auto-board-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; max-width: 560px; }
+.auto-board-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.auto-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.auto-live-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--text); animation: autoLivePulse 2s ease-in-out infinite; }
+@keyframes autoLivePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+.auto-grid { display: grid; grid-template-columns: 1fr; gap: 18px; width: 100%; align-items: start; }
+@media (min-width: 1024px) { .auto-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; } }
+.auto-col { background: var(--panel, #fff); border: 1px solid var(--border); border-radius: 16px; padding: 16px; min-height: 240px; transition: box-shadow 0.4s ease, border-color 0.4s ease; }
+:root:not([data-theme="light"]) .auto-col { background: rgba(255, 255, 255, 0.03); }
+.auto-col-head { display: flex; align-items: center; gap: 8px; }
+.auto-col-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.auto-count { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--hover); color: var(--text-2); }
+.auto-col-cap { font-size: 11.5px; color: var(--muted); margin-top: 4px; margin-bottom: 14px; line-height: 1.45; }
+.auto-col-body { display: flex; flex-direction: column; gap: 12px; }
+.auto-rule { border: 1px solid var(--border); border-radius: 12px; padding: 12px 13px; background: var(--panel, #fff); }
+:root:not([data-theme="light"]) .auto-rule { background: rgba(255, 255, 255, 0.02); }
+.auto-rule-desc { font-size: 12.5px; color: var(--text); line-height: 1.55; margin-top: 7px; }
+.auto-rule-balance { font-size: 11.5px; font-family: ui-monospace, monospace; color: var(--text-2); margin-top: 9px; }
+.auto-rule-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+.auto-rule-meta { font-size: 11px; color: var(--muted); }
+.auto-rule-time { font-size: 10.5px; color: var(--muted); margin-left: auto; }
+.auto-rule-spacer { flex: 1; }
+.auto-note-badge { font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--hover); color: var(--text-2); }
+.auto-alert-block { border-top: 1px solid var(--border); padding: 13px 0 4px; }
+.auto-alert-block:first-child { border-top: none; padding-top: 0; }
+.auto-alert-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+@keyframes autoCardPulse { 0% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.25); } 100% { box-shadow: 0 0 0 10px rgba(0, 0, 0, 0); } }
+.auto-card-pulse { animation: autoCardPulse 1.1s ease-out 3; border-color: var(--text); }

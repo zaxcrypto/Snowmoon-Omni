@@ -49,6 +49,7 @@ export interface McpDeps {
   proofFor?: (id: bigint) => { loops: { kind: string; originTx?: string; reactiveTx?: string; callbackTx?: string }[] };
   sessionOwner: (req: express.Request) => Promise<Address | null>;
   userWalletResponse: (owner: Address) => Promise<unknown>;
+  notifyNote?: (owner: Address) => Promise<string>;
   rules?: {
     create: (owner: Address, params: Record<string, unknown>) => Promise<{ ok: true; rule: Record<string, unknown> } | { ok: false; error: string }>;
     list: (owner: Address) => Promise<Record<string, unknown>[]>;
@@ -622,7 +623,8 @@ export function mountMcp(deps: McpDeps) {
           `- When: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on Base Sepolia\n` +
           `- Then: ${args.actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} ${args.amountMode === "FIXED_AMOUNT" ? `**${args.fixedAmount} USDC**` : args.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above threshold"} ${args.actionType === "BRIDGE_AND_SEND" ? "to Unichain Sepolia" : "on Base Sepolia"} for \`${r.resolvedRecipient}\`${r.ensName ? ` (ENS: ${r.ensName})` : ""}\n` +
           `- Mode: ${args.mode} · cap ${args.maxSingleTxCap ?? "1"} USDC/tx · cooldown ${args.cooldownSeconds ?? 3600}s\n` +
-          `- Status: **ACTIVE** — the Lasna watcher subscription is armed on-chain; the rule survives redeploys and fires autonomously days or weeks later.`);
+          `- Status: **ACTIVE** — the Lasna watcher subscription is armed on-chain; the rule survives redeploys and fires autonomously days or weeks later.` +
+          (deps.notifyNote ? await deps.notifyNote(owner) : ""));
       } catch (e) { return fail(`Rule creation failed: ${errMsg(e).slice(0, 240)}`); }
     });
 
