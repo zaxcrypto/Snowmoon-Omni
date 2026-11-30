@@ -163,7 +163,7 @@ let pollingStarted = false;
 export function createLinkCode(ownerWallet: string): { code: string; deepLink: string } {
   const code = randomBytes(4).toString("hex").toUpperCase();
   pendingCodes.set(code, { ownerWallet: ownerWallet.toLowerCase(), expiresAt: Date.now() + 10 * 60_000 });
-  return { code, deepLink: `https://t.me/SnowMoonOmniBot?start=${code}` };
+  return { code, deepLink: `https://t.me/SnowMoonOmni_bot?start=${code}` };
 }
 
 function startTelegramPolling(): void {
