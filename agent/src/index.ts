@@ -106,7 +106,7 @@ const ruleEngine = new RuleEngine({
   usdcAddress: (process.env.USDC_ADDRESS || NETWORK_PROFILE.defaultUsdc) as Address,
   agents: chain.addresses,
   timers: { heartbeat: 30, execution: 1800, review: 15 },
-  lockTask: (owner, wallet, params, lockId) => circleLockTask(owner, wallet, params, lockId),
+  lockTask: (owner, wallet, params, lockId, opts) => circleLockTask(owner, wallet, params, lockId, opts),
   walletForOwner: (owner) => getUserNativeWallet(owner),
   spawnExecution: (taskId) => void consider(taskId).catch((e) => log("system", `rule-triggered exec spawn failed: ${errMsg(e)}`)),
   loadCheckpoint: (taskId) => loadCheckpoint(taskId),
@@ -1132,7 +1132,7 @@ export type CircleLockResult =
   | { ok: false; status: number; body: Record<string, unknown> };
 /** Locks `amount` of Base Sepolia USDC in escrow and creates the task from the owner's Circle wallet.
     Idempotent per `lockId` and per transfer spec; one lock per owner at a time. Shared by /circle/exec and /mcp. */
-export async function circleLockTask(owner: Address, wallet: NativeWallet, params: CircleLockParams, lockId: string): Promise<CircleLockResult> {
+export async function circleLockTask(owner: Address, wallet: NativeWallet, params: CircleLockParams, lockId: string, opts?: { automation?: boolean }): Promise<CircleLockResult> {
   const primary = typeof params.primary === "string" && isAddress(params.primary) ? getAddress(params.primary) : null;
   const backup = typeof params.backup === "string" && isAddress(params.backup) ? getAddress(params.backup) : zeroAddress;
   const amount = typeof params.amount === "string" && /^\d+$/.test(params.amount) ? BigInt(params.amount) : 0n;
@@ -1186,7 +1186,7 @@ export async function circleLockTask(owner: Address, wallet: NativeWallet, param
             && Number(priorTask.executionDeadline) * 1000 > Date.now();
         }
         const active = aliveOnchain && !delivered;
-        if (active || (delivered && Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS)) {
+        if (active || (!opts?.automation && delivered && Date.now() - at < IDENTICAL_TRANSFER_WINDOW_MS)) {
           return { ok: false, status: 409, body: {
             error: active
               ? `The same transfer is already running as task #${priorId}. It was not sent again.`

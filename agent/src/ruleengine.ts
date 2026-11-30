@@ -104,6 +104,7 @@ export interface RuleEngineDeps {
     wallet: NativeWallet,
     params: Record<string, unknown>,
     lockId: string,
+    opts?: { automation?: boolean },
   ) => Promise<
     | { ok: true; taskId: string; txs: { approve: string; create: string }; duplicate?: boolean }
     | { ok: false; status: number; body: Record<string, unknown> }
@@ -421,7 +422,7 @@ export class RuleEngine {
         execution: String(this.deps.timers.execution),
         review: String(this.deps.timers.review),
         target,
-      }, lockId);
+      }, lockId, { automation: true });
       if (!result.ok) throw new Error(String(result.body.error ?? "lock failed").slice(0, 200));
 
       await dbExec(`update automation_runs set status = $1, task_id = $2 where id = $3`, ["FIRED", result.taskId, runId]);
