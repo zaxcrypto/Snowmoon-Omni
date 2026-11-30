@@ -1466,3 +1466,6 @@ table.ledger td:nth-child(5) { overflow: visible; }
 .xt-mark { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px 1px 4px; margin: 0 1px; vertical-align: 1px; background: transparent; }
 .xt-link { color: var(--text); font-family: var(--font-mono), monospace; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
 .xt-link:hover { opacity: 0.7; }
+||||||| parent of 47c3745 (Use exact user-provided official USDC logo asset everywhere + constrain chain corner badges)
+
+.cw-chain-badge svg, .cw-chain-badge img { width: 14px !important; height: 14px !important; display: block; }

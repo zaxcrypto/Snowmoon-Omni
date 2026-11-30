@@ -6,7 +6,7 @@
 export function UsdcLogo({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
     <img
-      src="/icons/usdc.svg"
+      src="/icons/usdc.png"
       width={size}
       height={size}
       alt="USDC"
