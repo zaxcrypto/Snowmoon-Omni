@@ -147,10 +147,6 @@ export function Rail({
 
   return (
     <nav className={`rail ${chatMenu || confirm ? "is-held" : ""}`} aria-label="Primary navigation">
-      <div className="rail-logo" aria-hidden>
-        <Icon name="moon" size={18} />
-        <span className="rail-label font-semibold tracking-tight">SnowMoon Omni</span>
-      </div>
       {ITEMS.map((it) => (
         <button
           key={it.id}
@@ -292,37 +288,31 @@ function SettingsCard({
 
       <div className="sm-rows">
         <button type="button" className="sm-row" onClick={onOpenAutomations}>
-          <span className="sm-row-ico sm-ico-bolt"><Icon name="bolt" size={15} /></span>
           <span className="sm-row-label">Automations</span>
           {rulesCount !== null && rulesCount > 0 && <span className="sm-pill sm-pill-active">{rulesCount} Active</span>}
         </button>
         <button type="button" className="sm-row" onClick={onOpenAlerts}>
-          <span className="sm-row-ico sm-ico-bell"><Icon name="bell" size={15} /></span>
           <span className="sm-row-label">Telegram & Email Alerts</span>
           {alertsLinked !== null && (
             <span className={`sm-pill ${alertsLinked ? "sm-pill-active" : "sm-pill-setup"}`}>{alertsLinked ? "Connected" : "Setup"}</span>
           )}
         </button>
         <button type="button" className="sm-row" onClick={onOpenMcp}>
-          <span className="sm-row-ico sm-ico-plug"><Icon name="plug" size={15} /></span>
           <span className="sm-row-label">Connect AI (MCP)</span>
         </button>
         <button type="button" className="sm-row" onClick={onToggleTerminal} aria-pressed={terminalOpen}>
-          <span className="sm-row-ico sm-ico-term"><Icon name="terminal" size={15} /></span>
           <span className="sm-row-label">Live Terminal</span>
         </button>
       </div>
 
       <div className="sm-toggles">
         <div className="sm-toggle-row">
-          <span className="sm-row-ico sm-ico-moon"><Icon name="moon" size={15} /></span>
           <span className="sm-toggle-text">
             <span className="sm-row-label">Dark mode</span>
           </span>
           <ToggleSwitch on={theme === "dark"} onChange={toggleTheme} label="Dark mode" />
         </div>
         <div className="sm-toggle-row">
-          <span className="sm-row-ico sm-ico-net"><Icon name="pulse" size={15} /></span>
           <span className="sm-toggle-text">
             <span className="sm-row-label">Testnet mode</span>
             <span className="sm-toggle-sub">Base Sepolia · Reactive Lasna 5318007</span>
