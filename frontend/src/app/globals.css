@@ -1284,3 +1284,38 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 .auto-alert-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
 @keyframes autoCardPulse { 0% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0.25); } 100% { box-shadow: 0 0 0 10px rgba(0, 0, 0, 0); } }
 .auto-card-pulse { animation: autoCardPulse 1.1s ease-out 3; border-color: var(--text); }
+
+/* ── Automations board: full-height columns + SnowMoon pill language ── */
+.auto-grid { align-items: stretch; }
+@media (min-width: 1024px) {
+  .auto-col { height: calc(100vh - 170px); min-height: 540px; display: flex; flex-direction: column; }
+  .auto-col-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+}
+.auto-connect { border-radius: 999px; }
+.auto-btn { border-radius: 999px; padding: 5px 13px; }
+.auto-count { border-radius: 999px; }
+:root[data-theme="light"] .auto-col { border-color: rgba(0, 0, 0, 0.09); }
+.auto-board-head { margin-bottom: 16px; }
+
+/* ── Chat live execution tree ── */
+.tree-card { margin-top: 12px; border: 1px solid var(--border); border-radius: 14px; padding: 13px 15px; background: var(--card-bg, transparent); font-size: 12.5px; line-height: 1.5; }
+.tree-head { font-weight: 650; font-size: 12.5px; color: var(--text); margin-bottom: 9px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tree-live { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; color: var(--muted-2); text-transform: uppercase; letter-spacing: 0.05em; }
+.tree-live-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: autoLivePulse 1.6s ease-in-out infinite; }
+.tree-row { display: flex; align-items: flex-start; gap: 7px; padding: 2.5px 0; color: var(--text-2); }
+.tree-row.pending { color: var(--muted-2); }
+.tree-row.done { color: var(--text-2); }
+.tree-subrow { padding-left: 2px; }
+.tree-branch { font-family: var(--font-mono), monospace; color: var(--muted-2); flex-shrink: 0; user-select: none; }
+.tree-text { min-width: 0; overflow-wrap: anywhere; }
+.tree-text b { color: var(--text); font-weight: 650; }
+.tree-ico { flex-shrink: 0; width: 13px; height: 13px; margin-top: 2px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 9px; }
+.tree-ico-done { background: var(--text); color: var(--bg, #fff); font-weight: 700; }
+:root[data-theme="light"] .tree-ico-done { color: #fff; }
+.tree-ico-pending { border: 1.5px solid var(--border); }
+.tree-ico-running { border: 1.5px solid var(--muted-2); border-top-color: transparent; animation: treeSpin 0.9s linear infinite; }
+@keyframes treeSpin { to { transform: rotate(360deg); } }
+.tree-timer { margin-left: 8px; font-family: var(--font-mono), monospace; font-size: 11.5px; color: var(--text); background: var(--panel-2, rgba(0,0,0,0.04)); border-radius: 999px; padding: 1px 8px; }
+.tree-mark { display: inline-block; font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.5px 7px; margin: 0 1px; vertical-align: 0.5px; background: transparent; }
+.tree-link { color: var(--text); font-family: var(--font-mono), monospace; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
+.tree-link:hover { opacity: 0.7; }
