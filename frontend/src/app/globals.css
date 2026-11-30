@@ -629,9 +629,9 @@
   .send-btn { width: 40px; height: 40px; }
   .ghost-btn { font-size: 13px; height: 36px; padding: 0 12px; }
 }
-:root[data-theme="light"] .composer-shell { background: #e3eef0; border-color: #d3e3e6; box-shadow: 0 10px 30px rgba(15, 40, 50, 0.06); }
-:root[data-theme="light"] .composer { background: #ffffff; border-color: #9ccbcf; box-shadow: 0 2px 10px rgba(30, 80, 90, 0.1); }
-:root[data-theme="light"] .composer:focus-within { border-color: #6fb3b9; }
+:root[data-theme="light"] .composer-shell { background: transparent; border-color: transparent; box-shadow: none; }
+:root[data-theme="light"] .composer { background: #ffffff; border-color: rgba(0, 0, 0, 0.07); box-shadow: 0 2px 10px rgba(15, 15, 20, 0.05); }
+:root[data-theme="light"] .composer:focus-within { border-color: rgba(0, 0, 0, 0.16); }
 :root[data-theme="light"] .send-btn { background: #1f1f1f; color: #fff; }
 :root[data-theme="light"] .tray-btn { color: #3f5a5f; }
 :root:not([data-theme="light"]) .composer-shell { background: rgba(38, 52, 102, 0.34); border-color: rgba(138, 164, 255, 0.14); box-shadow: 0 16px 50px rgba(6, 12, 40, 0.45); }
