@@ -1183,7 +1183,7 @@ html.dark .chain-pill-uni, [data-theme="dark"] .chain-pill-uni { background: rgb
 
 /* ── slash command palette ─────────────────────────────────── */
 .slash-palette { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; z-index: 30; background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,0.16), var(--card-shadow); padding: 5px; max-height: 290px; overflow-y: auto; }
-.slash-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: none; background: none; border-radius: 9px; cursor: pointer; text-align: left; }
+.slash-item { display: flex; align-items: baseline; gap: 12px; width: 100%; padding: 9px 12px; border: none; background: none; border-radius: 9px; cursor: pointer; text-align: left; }
 .slash-item.active { background: var(--hover); }
 .slash-ico { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; background: rgba(37,99,235,0.1); color: #2563eb; flex-shrink: 0; }
 .slash-label { font-size: 12.5px; font-weight: 700; color: var(--ink); flex-shrink: 0; }
