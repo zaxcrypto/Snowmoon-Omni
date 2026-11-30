@@ -16,11 +16,11 @@ export function detectArmedRule(reply: string): string | null {
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const baseTx = (h: string) => `https://sepolia.basescan.org/tx/${h}`;
 const uniTx = (h: string) => `https://unichain-sepolia.blockscout.com/tx/${h}`;
-const lasnaTx = (h: string) => `https://lasna.reactscan.net/tx/${h}`;
 
 interface RuleState {
   id: string;
   status: string;
+  sourceChain?: "base-sepolia" | "unichain-sepolia";
   thresholdAmount: string;
   triggerType: string;
   fixedAmount?: string;
@@ -57,47 +57,83 @@ interface Checkpoint {
 }
 interface ProofLoop { kind: string; reactiveTx?: string; callbackTx?: string; latency?: { totalReactiveLoopSec?: number } }
 
-type StepStatus = "pending" | "running" | "done" | "error";
-
-function StepIcon({ s }: { s: StepStatus }) {
-  if (s === "done") return <span className="tree-ico tree-ico-done"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5.2 4 7.7 8.5 2.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></span>;
-  if (s === "running") return <span className="tree-ico tree-ico-running" />;
-  if (s === "error") return <span className="tree-ico tree-ico-error">!</span>;
-  return <span className="tree-ico tree-ico-pending" />;
-}
-
-function Mark({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
-  return <span className="tree-mark">{icon}{children}</span>;
-}
-
-function Node({ status, children }: { status: StepStatus; children: React.ReactNode }) {
-  return (
-    <div className={`tree-node ${status}`}>
-      <span className="tree-icowrap"><StepIcon s={status} /></span>
-      <div className="tree-text">{children}</div>
-    </div>
-  );
-}
-
-function Children({ children }: { children: React.ReactNode }) {
-  return <div className="tree-children">{children}</div>;
-}
-
 const brand = {
-  base: <BaseLogo size={12} />,
-  unichain: <UnichainLogo size={12} />,
-  reactive: <ReactLogo size={12} />,
-  circle: <UsdcLogo size={12} />,
-  usdc: <UsdcLogo size={12} />,
-  telegram: <TelegramLogo size={12} />,
-  ens: <EnsLogo size={12} />,
-  email: <EmailLogo size={12} />,
+  base: <BaseLogo size={14} />,
+  unichain: <UnichainLogo size={14} />,
+  reactive: <ReactLogo size={14} />,
+  circle: <UsdcLogo size={14} />,
+  usdc: <UsdcLogo size={14} />,
+  telegram: <TelegramLogo size={14} />,
+  ens: <EnsLogo size={14} />,
+  email: <EmailLogo size={14} />,
 };
 
 function fmtElapsed(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
-  return `${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+  return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+/** Devin-style animated constellation orb — rendered at the active frontier step. */
+function AiOrb() {
+  return (
+    <span className="xt-orb" aria-hidden>
+      <span className="xt-orb-dot xt-orb-dot1" />
+      <span className="xt-orb-dot xt-orb-dot2" />
+      <span className="xt-orb-dot xt-orb-dot3" />
+      <span className="xt-orb-core" />
+    </span>
+  );
+}
+
+function Mark({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
+  return <span className="xt-mark">{icon}{children}</span>;
+}
+
+type StepStatus = "done" | "active" | "error";
+
+interface Step {
+  key: string;
+  status: StepStatus;
+  content: React.ReactNode;
+}
+interface Group {
+  key: string;
+  title: string;
+  steps: Step[];
+}
+
+function StepRow({ step }: { step: Step }) {
+  return (
+    <div className={`xt-step xt-step-${step.status}`}>
+      <span className="xt-step-icon">
+        {step.status === "done" && (
+          <svg width="11" height="11" viewBox="0 0 11 11" fill="none" aria-hidden>
+            <path d="M2 5.8 4.5 8.2 9 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )}
+        {step.status === "active" && <AiOrb />}
+        {step.status === "error" && <span className="xt-err-badge">!</span>}
+      </span>
+      <div className="xt-step-text">{step.content}</div>
+    </div>
+  );
+}
+
+function GroupBlock({ group, open, onToggle }: { group: Group; open: boolean; onToggle: () => void }) {
+  return (
+    <div className="xt-group">
+      <button type="button" className="xt-group-head" onClick={onToggle}>
+        <span className={`xt-chev${open ? " xt-chev-open" : ""}`}>›</span>
+        {group.title}
+      </button>
+      {open && (
+        <div className="xt-group-steps">
+          {group.steps.map((s) => <StepRow key={s.key} step={s} />)}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdAt?: number }) {
@@ -114,15 +150,9 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
   const [alertsLinked, setAlertsLinked] = useState<{ tg: boolean; email: boolean } | null>(null);
   const [gone, setGone] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [headOpen, setHeadOpen] = useState(true);
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
   const startRef = useRef(createdAt ?? Date.now());
-
-  // 1s elapsed timer while the rule is still waiting
-  const waiting = !!rule && !run && rule.status !== "COMPLETED" && rule.status !== "TRIGGERED";
-  useEffect(() => {
-    if (!waiting) return;
-    const t = setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - startRef.current) / 1000))), 1000);
-    return () => clearInterval(t);
-  }, [waiting]);
 
   const refresh = useCallback(async () => {
     if (!address || !token) return;
@@ -154,7 +184,22 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
     } catch { /* transient */ }
   }, [agentUrl, address, token, ruleId, alertsLinked]);
 
-  const terminal = gone || (!!run && (run.status === "ERROR" || run.status === "BLOCKED_CAP")) || (rule?.status === "COMPLETED" && (!!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx)));
+  const stages = new Set((cp?.history ?? []).map((h) => h.stage));
+  const fired = !!run || stages.size > 0 || rule?.status === "COMPLETED" || rule?.status === "TRIGGERED";
+  const delivered = stages.has("DELIVERY_VERIFIED");
+  const settled = !!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx);
+  const notified = !!run && (run.telegramNotified || run.emailNotified);
+  const runError = !!run && (run.status === "ERROR" || run.status === "BLOCKED_CAP");
+  const complete = settled && (rule?.status === "COMPLETED" || notified || delivered);
+  const terminal = gone || runError || complete;
+
+  // live ticking while anything is still in-flight
+  useEffect(() => {
+    if (terminal) return;
+    const t = setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - startRef.current) / 1000))), 1000);
+    return () => clearInterval(t);
+  }, [terminal]);
+
   useEffect(() => {
     void refresh();
     if (terminal) return;
@@ -164,105 +209,168 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
 
   if (!rule) {
     return (
-      <div className="tree-card">
-        <div className="tree-head">Automation Armed · <span className="font-mono">{ruleId.slice(0, 14)}…</span></div>
-        <div className="tree-body"><Node status="running">Registering watcher on Reactive Lasna…</Node></div>
+      <div className="xt-card">
+        <div className="xt-head"><AiOrb /> Arming automation…</div>
       </div>
     );
   }
 
-  const amount = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
-  const stages = new Set((cp?.history ?? []).map((h) => h.stage));
-  const fired = !!run || stages.size > 0 || rule.status === "COMPLETED" || rule.status === "TRIGGERED";
-  const delivered = stages.has("DELIVERY_VERIFIED");
-  const settled = !!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx);
-  const failover = (cp?.history ?? []).some((h) => (h.by ?? "").includes("Backup"));
-  const runError = !!run && (run.status === "ERROR" || run.status === "BLOCKED_CAP");
+  const srcIsUni = rule.sourceChain === "unichain-sepolia";
+  const srcLogo = srcIsUni ? brand.unichain : brand.base;
+  const dstLogo = srcIsUni ? brand.base : brand.unichain;
+  const srcLabel = srcIsUni ? "Unichain Sepolia" : "Base Sepolia";
+  const dstLabel = srcIsUni ? "Base Sepolia" : "Unichain Sepolia";
+  const dstTx = srcIsUni ? baseTx : uniTx;
+  const srcTx = srcIsUni ? uniTx : baseTx;
+  const isBridge = rule.actionType === "BRIDGE_AND_SEND";
+  const execAmount = run?.execAmount && Number(run.execAmount) > 0 ? `${run.execAmount} USDC`
+    : rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
   const settleLoop = loops.find((l) => l.kind === "autoRelease");
+  const failover = (cp?.history ?? []).some((h) => (h.by ?? "").includes("Backup"));
+  const hist = cp?.history ?? [];
+  const completedSec = hist.length >= 2
+    ? Math.max(1, Math.round((Date.parse(hist[hist.length - 1]!.at) - Date.parse(hist[0]!.at)) / 1000))
+    : settleLoop?.latency?.totalReactiveLoopSec ?? null;
 
-  const waitStatus: StepStatus = fired ? "done" : "running";
-  const stageStatus = (stage: string): StepStatus => (stages.has(stage) ? "done" : fired ? "running" : "pending");
-  const bridgeDone = delivered;
-  const bridgeStatus: StepStatus = delivered ? "done" : stages.has("BURN_VERIFIED") || stages.has("ESCROW_LOCKED") ? "running" : fired ? "running" : "pending";
+  // ── Ordered milestones. Progressive streaming: only reached (done) steps render,
+  //    plus exactly one frontier step rendered active — future steps stay hidden. ──
+  interface MS { key: string; group: string; done: boolean; active: boolean; error?: boolean; content: React.ReactNode }
+  const ms: MS[] = [];
+
+  ms.push({
+    key: "deposit", group: "g1", done: fired, active: !fired,
+    content: fired
+      ? <>Deposit detected on <Mark icon={srcLogo}>{srcLabel}</Mark>
+          {run?.triggerTxHash && <> · <a className="xt-link" href={srcTx(run.triggerTxHash)} target="_blank" rel="noreferrer">{short(run.triggerTxHash)} ↗</a></>}
+          {run && Number(run.triggerAmount) > 0 && <> · <span className="font-mono">{run.triggerAmount} USDC</span></>}
+        </>
+      : <>{rule.triggerType === "BALANCE_ABOVE" ? <>Waiting for {srcLabel} balance to pass <b>{rule.thresholdAmount} USDC</b></> : <>Waiting for a deposit of at least <b>{rule.thresholdAmount} USDC</b></>}…</>,
+  });
+  ms.push({
+    key: "watcher", group: "g1", done: fired, active: false,
+    content: <>Verified by <Mark icon={brand.reactive}>Reactive Lasna</Mark> watcher, rule fired autonomously</>,
+  });
+  ms.push({
+    key: "lock", group: "g1", done: stages.has("ESCROW_LOCKED") || !!lockTx || stages.size > 1, active: fired && !stages.has("ESCROW_LOCKED") && !lockTx && stages.size <= 1 && !runError,
+    error: runError && !stages.has("BURN_VERIFIED"),
+    content: <>ENS resolution + escrow lock{rule.ensName ? <> of <Mark icon={brand.ens}>{rule.ensName}</Mark></> : ""}
+      {lockTx && <> · <a className="xt-link" href={baseTx(lockTx)} target="_blank" rel="noreferrer">{short(lockTx)} ↗</a></>}
+    </>,
+  });
+
+  const burnDone = stages.has("BURN_VERIFIED") || !!cp?.burn?.tx;
+  const attestDone = stages.has("ATTESTATION_READY") || stages.has("MINT_VERIFIED") || !!cp?.mint?.tx;
+  const mintDone = stages.has("MINT_VERIFIED") || !!cp?.mint?.tx;
+  if (isBridge) {
+    ms.push({
+      key: "burn", group: "g2", done: burnDone, active: fired && !burnDone && !runError && (stages.has("ESCROW_LOCKED") || !!lockTx),
+      error: runError && !burnDone && (stages.has("ESCROW_LOCKED") || !!lockTx),
+      content: <><Mark icon={brand.circle}>CCTP V2</Mark> bridge burn {execAmount} on <Mark icon={srcLogo}>{srcLabel}</Mark>
+        {cp?.burn?.tx && <> · <a className="xt-link" href={srcTx(cp.burn.tx)} target="_blank" rel="noreferrer">{short(cp.burn.tx)} ↗</a></>}
+      </>,
+    });
+    ms.push({
+      key: "attest", group: "g2", done: attestDone, active: burnDone && !attestDone && !runError,
+      content: attestDone ? <>Circle Iris attestation received</> : <>Waiting for Circle Iris attestation…</>,
+    });
+    ms.push({
+      key: "mint", group: "g2", done: mintDone, active: attestDone && !mintDone && !runError,
+      content: <>Mint on <Mark icon={dstLogo}>{dstLabel}</Mark>
+        {cp?.mint?.tx && <> · <a className="xt-link" href={dstTx(cp.mint.tx)} target="_blank" rel="noreferrer">{short(cp.mint.tx)} ↗</a></>}
+      </>,
+    });
+  } else {
+    ms.push({
+      key: "send", group: "g2", done: delivered, active: fired && !delivered && !runError,
+      content: <>Direct transfer of {execAmount} on <Mark icon={srcLogo}>{srcLabel}</Mark></>,
+    });
+  }
+  ms.push({
+    key: "delivery", group: "g2", done: delivered, active: (isBridge ? mintDone : false) && !delivered && !runError,
+    error: runError && !delivered && burnDone,
+    content: <>Delivery of <b>{execAmount}</b> to {rule.ensName ? <Mark icon={brand.ens}>{rule.ensName}</Mark> : <span className="font-mono">{short(rule.resolvedRecipient)}</span>} on <Mark icon={isBridge ? dstLogo : srcLogo}>{isBridge ? dstLabel : srcLabel}</Mark>
+      {cp?.delivery?.tx && <> · <a className="xt-link" href={(isBridge ? dstTx : srcTx)(cp.delivery.tx)} target="_blank" rel="noreferrer">{short(cp.delivery.tx)} ↗</a></>}
+    </>,
+  });
+
+  ms.push({
+    key: "settle", group: "g3", done: settled, active: delivered && !settled && !runError,
+    content: settled
+      ? <>Auto-settled via <Mark icon={brand.reactive}>Reactive</Mark> callback
+          {cp?.settle?.tx && <> · <a className="xt-link" href={baseTx(cp.settle.tx)} target="_blank" rel="noreferrer">{short(cp.settle.tx)} ↗</a></>}
+          {settleLoop?.latency?.totalReactiveLoopSec != null && <> · {settleLoop.latency.totalReactiveLoopSec}s loop</>}
+        </>
+      : <>Executing Reactive settlement callback…</>,
+  });
+  ms.push({
+    key: "receipt", group: "g3", done: notified, active: settled && !notified && !runError,
+    content: notified
+      ? <>Receipt sent via {run!.telegramNotified ? <Mark icon={brand.telegram}>Telegram</Mark> : null}{run!.telegramNotified && run!.emailNotified ? " " : null}{run!.emailNotified ? <Mark icon={brand.email}>Email</Mark> : null}</>
+      : <>Receipt via <Mark icon={brand.telegram}>Telegram</Mark>{alertsLinked?.email ? <> &amp; <Mark icon={brand.email}>Email</Mark></> : null}</>,
+  });
+
+  // Progressive streaming: walk in order, render done steps, stop after the first active/error frontier.
+  const groups: Group[] = [
+    { key: "g1", title: "Deposit & Escrow Lock", steps: [] },
+    { key: "g2", title: isBridge ? "Circle CCTP V2 Bridge" : "Direct Transfer", steps: [] },
+    { key: "g3", title: "Trustless Settlement & Alert", steps: [] },
+  ];
+  let frontierHit = false;
+  for (const m of ms) {
+    if (frontierHit) break;
+    const g = groups.find((x) => x.key === m.group)!;
+    if (m.done) {
+      g.steps.push({ key: m.key, status: "done", content: m.content });
+    } else if (m.error) {
+      g.steps.push({
+        key: m.key, status: "error",
+        content: <>{m.content}<span className="xt-error">{run!.status === "BLOCKED_CAP" ? "blocked: amount exceeds this rule's safety cap" : (run!.error ?? "execution failed")}</span></>,
+      });
+      frontierHit = true;
+    } else if (m.active) {
+      g.steps.push({ key: m.key, status: "active", content: m.content });
+      frontierHit = true;
+    } else {
+      // not reached and not the designated active frontier: treat as frontier if nothing is done yet beyond it
+      frontierHit = true;
+    }
+  }
+  if (failover) {
+    groups[1]!.steps.push({
+      key: "failover", status: "done",
+      content: <>Heartbeat failover — <Mark icon={brand.reactive}>Reactive</Mark> watchdog reassigned to the Backup Agent mid-flight, zero double-burn</>,
+    });
+  }
+  const visibleGroups = groups.filter((g) => g.steps.length > 0);
+
+  const titleAction = isBridge ? `Executing Cross-Chain Bridge` : `Executing Direct Transfer`;
+  const headLabel = complete
+    ? `Completed${completedSec != null ? ` in ${fmtElapsed(completedSec)}` : ""}`
+    : runError ? "Execution failed"
+    : `${fired ? titleAction : "Automation armed"} · ${fmtElapsed(elapsed)}`;
 
   return (
-    <div className="tree-card">
-      <div className="tree-head">
-        Automation {fired ? "Executed" : "Armed"}{" · "}Rule <span className="font-mono">{rule.id.slice(0, 14)}…</span>
-        {!fired && <span className="tree-live"><span className="tree-live-dot" />live</span>}
-      </div>
-      <div className="tree-body">
-
-      <Node status={waitStatus}>
-        {fired ? (
-          <>Deposit detected on <Mark icon={brand.base}>Base Sepolia</Mark>
-            {run?.triggerTxHash && <> · <a className="tree-link" href={baseTx(run.triggerTxHash)} target="_blank" rel="noreferrer">{short(run.triggerTxHash)} ↗</a></>}
-            {run && <> · <span className="font-mono">{run.triggerAmount} USDC</span></>}
-          </>
-        ) : (
-          <>{rule.triggerType === "BALANCE_ABOVE" ? <>Waiting for balance to pass <b>{rule.thresholdAmount} USDC</b></> : <>Waiting for a deposit of <b>{rule.thresholdAmount} USDC</b></>} on <Mark icon={brand.base}>Base Sepolia</Mark>
-            <span className="tree-timer">{fmtElapsed(elapsed)}</span>
-          </>
-        )}
-      </Node>
-      {!fired && (
-        <Children>
-          <Node status="running">
-            <Mark icon={brand.reactive}>Reactive Lasna</Mark> watcher (5318007) monitoring Base <Mark icon={brand.usdc}>USDC</Mark> Transfer events…
-          </Node>
-        </Children>
-      )}
-      {fired && (
-        <Children>
-          <Node status="done">
-            <Mark icon={brand.reactive}>Reactive Lasna</Mark> watcher caught the transfer, rule fired autonomously
-          </Node>
-        </Children>
-      )}
-
-      <Node status={runError ? "error" : delivered ? "done" : fired ? "running" : "pending"}>
-        Target: {rule.actionType === "BRIDGE_AND_SEND" ? "Bridge" : "Send"} <b>{amount}</b>
-        {rule.actionType === "BRIDGE_AND_SEND" && <> to <Mark icon={brand.unichain}>Unichain Sepolia</Mark></>}
-        {" → "}{rule.ensName ? <><Mark icon={brand.ens}>{rule.ensName}</Mark>{" "}</> : null}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
-        {runError && <span className="tree-error">{run.status === "BLOCKED_CAP" ? "blocked: amount exceeds this rule's safety cap" : (run.error ?? "execution failed")}</span>}
-      </Node>
-
-      {fired && !runError && (
-        <Children>
-          <Node status={stageStatus("ESCROW_LOCKED")}>
-            ENS resolution + escrow lock on <Mark icon={brand.base}>Base Sepolia</Mark>
-            {lockTx && <> · <a className="tree-link" href={baseTx(lockTx)} target="_blank" rel="noreferrer">{short(lockTx)} ↗</a></>}
-          </Node>
-          <Node status={bridgeStatus}>
-            <Mark icon={brand.circle}>CCTP V2</Mark> bridge
-            {cp?.burn?.tx && <> burn <a className="tree-link" href={baseTx(cp.burn.tx)} target="_blank" rel="noreferrer">{short(cp.burn.tx)} ↗</a></>}
-            {stages.has("ATTESTATION_READY") && <> · Circle Iris attested</>}
-            {cp?.mint?.tx && <> · mint <a className="tree-link" href={uniTx(cp.mint.tx)} target="_blank" rel="noreferrer">{short(cp.mint.tx)} ↗</a></>}
-            {cp?.delivery?.tx && <> · delivery <a className="tree-link" href={uniTx(cp.delivery.tx)} target="_blank" rel="noreferrer">{short(cp.delivery.tx)} ↗</a></>}
-          </Node>
-          {failover && (
-            <Node status="done">
-              Heartbeat failover, <Mark icon={brand.reactive}>Reactive</Mark> watchdog reassigned to Backup Agent mid-flight, zero double-burn
-            </Node>
+    <div className="xt-card">
+      <button type="button" className="xt-head" onClick={() => setHeadOpen((v) => !v)}>
+        <span className={`xt-chev${headOpen ? " xt-chev-open" : ""}`}>›</span>
+        <span className="xt-head-label">{headLabel}</span>
+        {!terminal && <span className="xt-live"><span className="xt-live-dot" />live</span>}
+      </button>
+      {headOpen && (
+        <div className="xt-rail">
+          {visibleGroups.map((g) => (
+            <GroupBlock key={g.key} group={g} open={!closed[g.key]} onToggle={() => setClosed((c) => ({ ...c, [g.key]: !c[g.key] }))} />
+          ))}
+          {complete && (
+            <div className="xt-final">
+              <svg width="11" height="11" viewBox="0 0 11 11" fill="none" aria-hidden>
+                <path d="M2 5.8 4.5 8.2 9 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Settled on-chain{completedSec != null ? ` · ${fmtElapsed(completedSec)}` : ""}
+            </div>
           )}
-          <Node status={settled ? "done" : delivered ? "running" : "pending"}>
-            Trustless auto-settlement via <Mark icon={brand.reactive}>Reactive</Mark> callback
-            {cp?.settle?.tx && <> · <a className="tree-link" href={baseTx(cp.settle.tx)} target="_blank" rel="noreferrer">{short(cp.settle.tx)} ↗</a></>}
-            {settleLoop?.latency?.totalReactiveLoopSec != null && <> · {settleLoop.latency.totalReactiveLoopSec}s loop</>}
-          </Node>
-        </Children>
+        </div>
       )}
-
-      <Node status={!fired ? "pending" : run && (run.telegramNotified || run.emailNotified) ? "done" : delivered ? "done" : "pending"}>
-        Alerts: <Mark icon={brand.telegram}>Telegram</Mark> @SnowMoonOmni_bot &amp; <Mark icon={brand.email}>Email</Mark>
-        {!fired && alertsLinked && (alertsLinked.tg || alertsLinked.email) && <> · {[alertsLinked.tg && "Telegram", alertsLinked.email && "Email"].filter(Boolean).join(" & ")} receipt armed</>}
-        {!fired && (!alertsLinked || (!alertsLinked.tg && !alertsLinked.email)) && <> · not linked yet, connect in Automations → Notifications</>}
-        {fired && run && (run.telegramNotified || run.emailNotified) && (
-          <> · {run.telegramNotified ? "Telegram receipt sent" : ""}{run.telegramNotified && run.emailNotified ? " · " : ""}{run.emailNotified ? "Email sent" : ""}</>
-        )}
-        {fired && run && !run.telegramNotified && !run.emailNotified && delivered && <> · link channels in the Notifications column for receipts</>}
-      </Node>
-      </div>
     </div>
   );
 }

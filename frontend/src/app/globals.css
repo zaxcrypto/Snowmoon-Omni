@@ -1423,3 +1423,46 @@ table.ledger td:nth-child(5) { overflow: visible; }
 .tree-mark { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px 1px 5px; margin: 0 1px; vertical-align: 0.5px; background: transparent; }
 .tree-mark svg { flex: none; }
 .tree-timer { margin-left: 8px; font-family: var(--font-mono), monospace; font-size: 11.5px; color: var(--text); background: var(--panel-2, rgba(0,0,0,0.04)); border-radius: 999px; padding: 1px 8px; }
+
+/* ── Devin-style live execution tree (xt-*) ── */
+.xt-card { margin-top: 12px; border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; background: var(--card-bg, transparent); font-size: 12.5px; line-height: 1.5; }
+.xt-head { display: flex; align-items: center; gap: 7px; width: 100%; border: 0; background: none; padding: 0; margin: 0 0 4px; cursor: pointer; text-align: left; font-weight: 650; font-size: 12.5px; color: var(--text); }
+.xt-head-label { display: inline-flex; align-items: center; gap: 7px; }
+.xt-chev { display: inline-block; font-size: 13px; color: var(--muted-2); transform: rotate(0deg); transition: transform 0.15s ease; user-select: none; }
+.xt-chev-open { transform: rotate(90deg); }
+.xt-live { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: var(--muted-2); text-transform: uppercase; letter-spacing: 0.05em; margin-left: 4px; }
+.xt-live-dot { width: 5px; height: 5px; border-radius: 999px; background: currentColor; animation: autoLivePulse 1.6s ease-in-out infinite; }
+
+/* continuous vertical rail from header to bottom active row */
+.xt-rail { border-left: 1px solid var(--border, #E2E8F0); margin-left: 5px; padding-left: 15px; display: flex; flex-direction: column; gap: 2px; padding-top: 4px; padding-bottom: 2px; }
+
+.xt-group { display: flex; flex-direction: column; }
+.xt-group-head { display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 4px 0 2px; margin: 0; cursor: pointer; text-align: left; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted-2); }
+.xt-group-head:hover { color: var(--text); }
+.xt-group-steps { display: flex; flex-direction: column; padding-left: 12px; }
+
+.xt-step { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--text-2); animation: xtIn 0.35s ease both; }
+@keyframes xtIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+.xt-step-icon { flex: none; width: 16px; height: 16px; margin-top: 1px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted-2); }
+.xt-step-done .xt-step-icon { color: var(--text-2); }
+.xt-step-active .xt-step-text { color: var(--text); font-weight: 550; }
+.xt-step-error .xt-step-text { color: #dc2626; }
+.xt-step-text { min-width: 0; overflow-wrap: anywhere; line-height: 1.55; }
+.xt-step-text b { color: var(--text); font-weight: 650; }
+.xt-err-badge { width: 14px; height: 14px; border-radius: 999px; background: #dc2626; color: #fff; font-size: 9.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.xt-error { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 600; color: #dc2626; }
+
+.xt-final { display: flex; align-items: center; gap: 7px; padding: 6px 0 2px 12px; font-size: 12px; font-weight: 600; color: var(--text-2); animation: xtIn 0.35s ease both; }
+
+/* animated constellation orb at the active frontier step */
+.xt-orb { position: relative; width: 15px; height: 15px; display: inline-block; }
+.xt-orb-core { position: absolute; left: 50%; top: 50%; width: 3.5px; height: 3.5px; margin: -1.75px 0 0 -1.75px; border-radius: 999px; background: var(--text); animation: xtCorePulse 1.4s ease-in-out infinite; }
+.xt-orb-dot { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; border-radius: 999px; background: var(--muted-2); animation: xtOrbit 1.6s linear infinite; }
+.xt-orb-dot2 { animation-delay: -0.53s; width: 2.5px; height: 2.5px; }
+.xt-orb-dot3 { animation-delay: -1.06s; width: 2px; height: 2px; }
+@keyframes xtOrbit { from { transform: rotate(0deg) translateX(5.5px) rotate(0deg); } to { transform: rotate(360deg) translateX(5.5px) rotate(-360deg); } }
+@keyframes xtCorePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.55; transform: scale(0.8); } }
+
+.xt-mark { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 650; letter-spacing: 0.02em; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px 1px 4px; margin: 0 1px; vertical-align: 1px; background: transparent; }
+.xt-link { color: var(--text); font-family: var(--font-mono), monospace; font-size: 11px; text-decoration: underline; text-underline-offset: 2px; }
+.xt-link:hover { opacity: 0.7; }
