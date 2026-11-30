@@ -973,7 +973,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     onMouseEnter={() => setSlashIdx(i)}
                     onMouseDown={(e) => { e.preventDefault(); pickSlash(c.id); }}
                   >
-                    <span className="slash-ico"><Icon name={c.icon} size={14} /></span>
                     <span className="slash-label mono">{c.label}</span>
                     <span className="slash-desc">{c.desc}</span>
                   </button>
@@ -1016,7 +1015,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                           textarea.current?.focus();
                         }}
                       >
-                        <span className="slash-ico"><Icon name={c.icon} size={13} /></span>
                         <span className="mono text-[12px] font-semibold">{c.label}</span>
                         <span className="text-muted-2 text-[11px] truncate">{c.desc}</span>
                       </button>
