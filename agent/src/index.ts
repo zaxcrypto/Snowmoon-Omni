@@ -127,8 +127,8 @@ async function buildAlertPayload(rule: AutomationRule, taskId: string): Promise<
   const settleLoop = (proof.loops ?? []).find((l) => l.kind === "autoRelease") ?? proof.loops?.[proof.loops.length - 1];
   const lat = settleLoop ? await loopLatency(settleLoop).catch(() => null) : null;
   const ai = await loadRecovery(taskId).catch(() => null);
-  const runs = await dbQuery<{ lasna_tx_hash: string | null }>(
-    `select lasna_tx_hash from automation_runs where rule_id = $1 and task_id = $2 order by created_at desc limit 1`,
+  const runs = await dbQuery<{ lasna_tx_hash: string | null; exec_amount: string | null }>(
+    `select lasna_tx_hash, exec_amount from automation_runs where rule_id = $1 and task_id = $2 order by created_at desc limit 1`,
     [rule.id, taskId],
   ).catch(() => []);
   const cp = await loadCheckpoint(taskId).catch(() => null);
@@ -137,7 +137,15 @@ async function buildAlertPayload(rule: AutomationRule, taskId: string): Promise<
     taskId,
     latencySec: lat?.totalReactiveLoopSec,
     aiRecovery: ai ? `${ai.action} by ${ai.model} (${ai.decidedBy}, ${ai.latencyMs}ms)` : undefined,
-    amountText: rule.amountMode === "FIXED_AMOUNT" ? (rule.fixedAmount ?? "?") : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess",
+    // Always the actual executed amount (from the run record) — never a mode label like "full balance".
+    amountText: (() => {
+      const exec = runs[0]?.exec_amount;
+      if (exec && Number(exec) > 0) {
+        const n = Math.round(Number(exec) * 1e6) / 1e6;
+        return String(n);
+      }
+      return rule.amountMode === "FIXED_AMOUNT" ? (rule.fixedAmount ?? "?") : "?";
+    })(),
     links: {
       depositTx: rule.lastTriggerTxHash,
       lasnaReactTx: runs[0]?.lasna_tx_hash ?? settleLoop?.reactiveTx,
