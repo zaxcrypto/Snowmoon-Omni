@@ -316,14 +316,14 @@ export class RuleEngine {
       const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
       if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
       const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
-      await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n);
+      await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n, log.transactionHash as Hex | undefined);
     }
     await kvSet("rules:lasna:cursor", to.toString());
   }
 
   // ───────────────────────── Trigger processing ─────────────────────────
 
-  private async processDeposit(wallet: Address, amountRaw: bigint, txHash: Hex, blockNumber: bigint): Promise<void> {
+  private async processDeposit(wallet: Address, amountRaw: bigint, txHash: Hex, blockNumber: bigint, lasnaTx?: Hex): Promise<void> {
     const rows = await dbQuery<RuleRow>(
       `select * from automation_rules where owner_wallet = $1 and status = 'ACTIVE'`, [wallet.toLowerCase()],
     );
@@ -333,19 +333,19 @@ export class RuleEngine {
       const dedupeKey = `${rule.id}:${txHash}`;
       if (this.processing.has(dedupeKey)) continue;
       this.processing.add(dedupeKey);
-      void this.fireRule(rule, amountRaw, txHash, blockNumber)
+      void this.fireRule(rule, amountRaw, txHash, blockNumber, lasnaTx)
         .catch((e) => this.deps.push("warn", `rule ${rule.id} trigger errored: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`))
         .finally(() => this.processing.delete(dedupeKey));
     }
   }
 
-  private async fireRule(rule: AutomationRule, depositRaw: bigint, txHash: Hex, blockNumber: bigint): Promise<void> {
+  private async fireRule(rule: AutomationRule, depositRaw: bigint, txHash: Hex, blockNumber: bigint, lasnaTx?: Hex): Promise<void> {
     // Strict idempotency: the (rule_id, trigger_tx_hash) unique constraint is the single-fire guarantee.
     const runId = `run_${randomBytes(8).toString("hex")}`;
     const inserted = await dbExec(
-      `insert into automation_runs (id, rule_id, trigger_tx_hash, trigger_amount, balance_seen, exec_amount, status)
-       values ($1, $2, $3, $4, $5, $6, $7) on conflict (rule_id, trigger_tx_hash) do nothing`,
-      [runId, rule.id, txHash, formatUnits(depositRaw, 6), "0", "0", "EVALUATING"],
+      `insert into automation_runs (id, rule_id, trigger_tx_hash, trigger_amount, balance_seen, exec_amount, status, lasna_tx_hash)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (rule_id, trigger_tx_hash) do nothing`,
+      [runId, rule.id, txHash, formatUnits(depositRaw, 6), "0", "0", "EVALUATING", lasnaTx ?? null],
     );
     if (!inserted) return; // already fired (or firing) for this exact deposit
 
