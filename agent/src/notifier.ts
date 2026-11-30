@@ -53,8 +53,14 @@ export function emailConfigured(): boolean { return Boolean(RESEND_KEY()); }
 
 let deps: NotifierDeps;
 
-export async function initNotifications(d: NotifierDeps): Promise<void> {
+/** Sync wiring: stores deps and starts the read-only telegram poller (no DB needed). */
+export function configureNotifications(d: NotifierDeps): void {
   deps = d;
+  startTelegramPolling();
+}
+
+/** Schema init — must run after initDb() has created the shared pool. Retries are cheap and idempotent. */
+export async function initNotifications(): Promise<void> {
   await dbExec(`create table if not exists notification_settings (
     owner_wallet text primary key,
     telegram_chat_id text,
@@ -75,7 +81,6 @@ export async function initNotifications(d: NotifierDeps): Promise<void> {
     created_at timestamptz not null default now()
   )`, []).catch(() => 0);
   await dbExec(`alter table automation_runs add column if not exists lasna_tx_hash text`, []).catch(() => 0);
-  startTelegramPolling();
 }
 
 // ───────────────────────────── settings CRUD ─────────────────────────────
