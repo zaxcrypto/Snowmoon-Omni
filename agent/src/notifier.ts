@@ -307,6 +307,76 @@ export async function deliverAlert(p: AlertPayload): Promise<{ telegram: string;
   return result;
 }
 
+
+export interface TaskAlertInfo {
+  taskId: string;
+  summary: string;
+  latencySec?: number;
+  links: AlertLinks;
+}
+
+function taskTelegramMessage(info: TaskAlertInfo): string {
+  const lines = [
+    `⚡ <b>SnowMoon task completed — task #${info.taskId}</b>`,
+    ``,
+    `<b>Execution:</b> ${info.summary}`,
+  ];
+  if (info.latencySec !== undefined) lines.push(`<b>Reactive loop latency:</b> ${info.latencySec}s (real block timestamps)`);
+  lines.push(``, `<b>RPC-verified proof:</b>`);
+  if (info.links.depositTx) lines.push(`• <a href="${baseTx(info.links.depositTx)}">Deposit trigger (Base)</a>`);
+  if (info.links.lasnaReactTx) lines.push(`• <a href="${lasnaTx(info.links.lasnaReactTx)}">Lasna react()</a>`);
+  if (info.links.deliveryTx) lines.push(`• <a href="${uniTx(info.links.deliveryTx)}">Delivery (Unichain)</a>`);
+  if (info.links.settlementTx) lines.push(`• <a href="${baseTx(info.links.settlementTx)}">Trustless settlement (Base)</a>`);
+  lines.push(``, `<i>Read-only receipt — no action needed.</i>`);
+  return lines.join("\n");
+}
+
+function taskEmailText(info: TaskAlertInfo): string {
+  const rows = [
+    `SnowMoon task completed — task #${info.taskId}`,
+    ``,
+    `Execution: ${info.summary}`,
+  ];
+  if (info.latencySec !== undefined) rows.push(`Reactive loop latency: ${info.latencySec}s`);
+  rows.push(``, `RPC-verified proof:`);
+  if (info.links.depositTx) rows.push(`Deposit trigger: ${baseTx(info.links.depositTx)}`);
+  if (info.links.lasnaReactTx) rows.push(`Lasna react(): ${lasnaTx(info.links.lasnaReactTx)}`);
+  if (info.links.deliveryTx) rows.push(`Delivery: ${uniTx(info.links.deliveryTx)}`);
+  if (info.links.settlementTx) rows.push(`Settlement: ${baseTx(info.links.settlementTx)}`);
+  rows.push(``, `Read-only receipt — no action needed.`);
+  return rows.join("\n");
+}
+
+/** Unified post-settlement receipt for ANY completed task — automation rule, web chat, or MCP execution. */
+export async function deliverTaskAlert(ownerWallet: string, info: TaskAlertInfo): Promise<{ telegram: string; email: string }> {
+  const settings = await getSettings(ownerWallet).catch(() => null);
+  const result = { telegram: "skipped", email: "skipped" };
+  if (!settings) return result;
+  if (settings.telegramEnabled && settings.telegramChatId) {
+    const r = await telegramSend(settings.telegramChatId, taskTelegramMessage(info)).catch((e) => ({ ok: false, error: String(e).slice(0, 120) }));
+    result.telegram = r.ok ? "sent" : "failed";
+    await logDelivery(ownerWallet, null, info.taskId, "telegram", result.telegram, r.error);
+    if (!r.ok) deps.push("warn", `Telegram receipt for task #${info.taskId} failed (${r.error ?? "unknown"}) — execution unaffected`);
+  }
+  if (settings.emailEnabled && settings.emailAddress) {
+    const r = await emailSend(settings.emailAddress, `SnowMoon task completed — task #${info.taskId}`, `<pre style="font-family:ui-monospace,monospace;font-size:13px;white-space:pre-wrap">${taskEmailText(info)}</pre>`, taskEmailText(info))
+      .catch((e) => ({ ok: false, error: String(e).slice(0, 120) }));
+    result.email = r.ok ? "sent" : "failed";
+    await logDelivery(ownerWallet, null, info.taskId, "email", result.email, r.error);
+  }
+  return result;
+}
+
+/** One-shot synthetic sample receipt for test tooling. */
+export function sampleTaskAlert(taskId: string): TaskAlertInfo {
+  return {
+    taskId,
+    summary: "Bridge 2 USDC · Base Sepolia → Unichain Sepolia (sample test receipt)",
+    latencySec: 27,
+    links: {},
+  };
+}
+
 /** Test-alert endpoints: same formatting pipeline with the wallet's most recent rule or a sample shell. */
 export async function sendTestTelegram(ownerWallet: string, sample: AlertPayload): Promise<{ ok: boolean; error?: string }> {
   const settings = await getSettings(ownerWallet);
