@@ -136,7 +136,7 @@ function GroupBlock({ group, open, onToggle }: { group: Group; open: boolean; on
   );
 }
 
-export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdAt?: number }) {
+export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: string; createdAt?: number; onTerminal?: (terminal: boolean) => void }) {
   const { profile } = useNetwork();
   const agentUrl = profile.agentUrl;
   const { address } = useAccount();
@@ -206,6 +206,8 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
     const t = setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
     return () => clearInterval(t);
   }, [refresh, terminal]);
+
+  useEffect(() => { onTerminal?.(terminal); }, [terminal, onTerminal]);
 
   if (!rule) {
     return (
@@ -335,11 +337,31 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
       frontierHit = true;
     }
   }
-  if (failover) {
-    groups[1]!.steps.push({
-      key: "failover", status: "done",
-      content: <>Heartbeat failover — <Mark icon={brand.reactive}>Reactive</Mark> watchdog reassigned to the Backup Agent mid-flight, zero double-burn</>,
+  const failoverLoop = loops.find((l) => l.kind === "failover");
+  if (failover || failoverLoop) {
+    const lastStage = hist.length >= 2 ? hist[Math.max(0, hist.length - 2)]!.stage.replace(/_/g, " ").toLowerCase() : "execution";
+    const fo: Group = { key: "gfo", title: "Reactive Failover & Recovery", steps: [] };
+    fo.steps.push({
+      key: "fo-halt", status: "done",
+      content: <>Primary Agent halted — heartbeat stopped at checkpoint <span className="font-mono">{lastStage}</span>, watchdog alert triggered</>,
     });
+    fo.steps.push({
+      key: "fo-react", status: "done",
+      content: <><Mark icon={brand.reactive}>Reactive Lasna</Mark> watchdog detected the missed heartbeat
+        {failoverLoop?.reactiveTx && <> · <a className="xt-link" href={`https://lasna.reactscan.net/tx/${failoverLoop.reactiveTx}`} target="_blank" rel="noreferrer">{short(failoverLoop.reactiveTx)} ↗</a></>}
+      </>,
+    });
+    fo.steps.push({
+      key: "fo-assign", status: "done",
+      content: <>Secondary Agent assigned from checkpoint <span className="font-mono">{lastStage}</span> — resumed seamlessly, zero duplicate burn/lock</>,
+    });
+    fo.steps.push({
+      key: "fo-done", status: delivered ? "done" : "active",
+      content: delivered ? <>Secondary Agent completed execution, zero duplicated on-chain steps</> : <>Secondary Agent finishing execution…</>,
+    });
+    // Insert before the settlement group so the narrative reads in order.
+    const g3idx = groups.findIndex((g) => g.key === "g3");
+    groups.splice(g3idx === -1 ? groups.length : g3idx, 0, fo);
   }
   const visibleGroups = groups.filter((g) => g.steps.length > 0);
 

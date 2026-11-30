@@ -63,6 +63,12 @@ interface Draft { text: string; files: AttachedFile[]; capability: CapabilityId;
 
 interface BudgetValue { value: string; valid: boolean }
 
+// Module-level terminal-state bus: AutomationTree instances (inside AssistantBubble) report rule completion here.
+const ruleTerminalListeners = new Set<(rid: string, terminal: boolean) => void>();
+function emitRuleTerminal(rid: string, terminal: boolean): void {
+  for (const fn of ruleTerminalListeners) fn(rid, terminal);
+}
+
 function isValidBudgetValue(value: string): boolean {
   const amount = Number(value);
   return Number.isFinite(amount) && amount > 0 && /^\d+(\.\d{1,6})?$/.test(value);
@@ -314,7 +320,12 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
-      {detectArmedRule(m.data.reply) && <AutomationTree ruleId={detectArmedRule(m.data.reply)!} />}
+      {detectArmedRule(m.data.reply) && (
+        <AutomationTree
+          ruleId={detectArmedRule(m.data.reply)!}
+          onTerminal={(t) => emitRuleTerminal(detectArmedRule(m.data.reply)!, t)}
+        />
+      )}
       {["DIRECT_TRANSFER", "CROSS_CHAIN_BRIDGE", "CROSS_CHAIN"].includes(m.data.intent) && (m.data.transfer || m.data.crossChain) && (
         <TransferCard m={m} busy={busy} lockedTask={lockedTask ? lockedTask.taskId : undefined} onRecheck={(f) => onCctpRecheck(m.draft, f)} onLock={(fee, f) => onCctpLock(m.draft, fee, f)} />
       )}
@@ -536,14 +547,44 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
     return null;
   }, [thread, chainTasks]);
+  const [ruleTerminal, setRuleTerminal] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    const fn = (rid: string, t: boolean) => setRuleTerminal((s) => (s[rid] === t ? s : { ...s, [rid]: t }));
+    ruleTerminalListeners.add(fn);
+    return () => { ruleTerminalListeners.delete(fn); };
+  }, []);
   const [stopped, setStopped] = useState<Record<string, true>>({});
   const [stopping, setStopping] = useState(false);
   const chatAbort = useRef<AbortController | null>(null);
   const paused = useRef<{ draft: Draft; extra?: { target?: string; chain?: string; budget?: string }; cctp?: CctpFields } | null>(null);
   const stopHandled = !!liveTask && (!!stopped[liveTask.id.toString()] || liveTask.status === 2);
+  // The newest armed automation rule still live (watching or executing) — drives the stop button even before any task exists.
+  const liveRule = useMemo(() => {
+    for (let i = thread.length - 1; i >= 0; i--) {
+      const m = thread[i]!;
+      if (m.role !== "assistant" || !m.data?.reply) continue;
+      const rid = detectArmedRule(m.data.reply);
+      if (rid) return ruleTerminal[rid] ? null : rid;
+    }
+    return null;
+  }, [thread, ruleTerminal]);
+  const stopActive = !!liveRule || (!!liveTask && !stopHandled);
 
   async function stopLive() {
     if (thinking && chatAbort.current) { chatAbort.current.abort(); return; }
+    if (!liveTask && liveRule && !stopping) {
+      setStopping(true);
+      try {
+        const res = await fetch(`${profile.agentUrl}/kill-primary`, { method: "POST" });
+        if (!res.ok) throw new Error(`agent responded ${res.status}`);
+        showToast("Primary Agent halted — Reactive watchdog will fail over to the Backup Agent at the next missed heartbeat");
+      } catch (e) {
+        showToast(`Stop failed: ${errorMessage(e)}`);
+      } finally {
+        setStopping(false);
+      }
+      return;
+    }
     if (!liveTask || stopHandled || stopping) return;
     setStopping(true);
     try {
@@ -1058,7 +1099,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                 aria-label="Task prompt"
               />
               <div className="ml-auto flex items-center gap-1.5">
-                {(thinking || (!!liveTask && !stopHandled)) ? (
+                {(thinking || stopActive) ? (
                   <button
                     className="send-btn stop-btn"
                     disabled={stopping || (!thinking && stopHandled)}
