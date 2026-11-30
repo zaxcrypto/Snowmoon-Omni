@@ -163,7 +163,10 @@ export class RuleEngine {
     const mode = raw.mode === "RECURRING" ? "RECURRING" : "ONE_TIME";
     const thresholdAmount = typeof raw.thresholdAmount === "string" ? raw.thresholdAmount.trim() : "";
     const fixedAmount = typeof raw.fixedAmount === "string" ? raw.fixedAmount.trim() : "";
-    const maxSingleTxCap = typeof raw.maxSingleTxCap === "string" && raw.maxSingleTxCap.trim() ? raw.maxSingleTxCap.trim() : "1";
+    // cap defaults to the requested transfer amount (never below it): a "bridge 25 USDC" rule must be able to move 25 USDC
+    const capFloor = amountMode === "FIXED_AMOUNT" && decimalValid(fixedAmount) ? fixedAmount : thresholdAmount;
+    const providedCap = typeof raw.maxSingleTxCap === "string" && raw.maxSingleTxCap.trim() ? raw.maxSingleTxCap.trim() : "";
+    const maxSingleTxCap = providedCap && decimalValid(providedCap) && Number(providedCap) >= Number(capFloor) ? providedCap : capFloor;
     const cooldownSeconds = typeof raw.cooldownSeconds === "number" && Number.isFinite(raw.cooldownSeconds)
       ? Math.max(60, Math.min(86_400, Math.floor(raw.cooldownSeconds)))
       : 3600;

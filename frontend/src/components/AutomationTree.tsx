@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 import { useNetwork } from "@/lib/network-provider";
+import { BaseLogo, UnichainLogo, ReactLogo, UsdcLogo, TelegramLogo, EnsLogo, EmailLogo } from "./BrandLogos";
 import { useSessionToken } from "@/lib/session";
 
 /** Detects a freshly armed automation rule in an assistant reply so the live tree can mount. */
@@ -37,6 +38,7 @@ interface RunState {
   ruleId: string;
   taskId: string | null;
   status: string;
+  error?: string;
   execAmount: string;
   triggerAmount: string;
   triggerTxHash?: string | null;
@@ -55,37 +57,42 @@ interface Checkpoint {
 }
 interface ProofLoop { kind: string; reactiveTx?: string; callbackTx?: string; latency?: { totalReactiveLoopSec?: number } }
 
-type StepStatus = "pending" | "running" | "done";
+type StepStatus = "pending" | "running" | "done" | "error";
 
 function StepIcon({ s }: { s: StepStatus }) {
-  if (s === "done") return <span className="tree-ico tree-ico-done">✓</span>;
+  if (s === "done") return <span className="tree-ico tree-ico-done"><svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M1.5 5.2 4 7.7 8.5 2.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg></span>;
   if (s === "running") return <span className="tree-ico tree-ico-running" />;
+  if (s === "error") return <span className="tree-ico tree-ico-error">!</span>;
   return <span className="tree-ico tree-ico-pending" />;
 }
 
-function Mark({ children }: { children: React.ReactNode }) {
-  return <span className="tree-mark">{children}</span>;
+function Mark({ icon, children }: { icon?: React.ReactNode; children: React.ReactNode }) {
+  return <span className="tree-mark">{icon}{children}</span>;
 }
 
-function Row({ branch, last, status, children }: { branch?: boolean; last?: boolean; status: StepStatus; children: React.ReactNode }) {
+function Node({ status, children }: { status: StepStatus; children: React.ReactNode }) {
   return (
-    <div className={`tree-row ${status}`}>
-      <span className="tree-branch">{last ? "└─" : "├─"}</span>
-      <StepIcon s={status} />
-      <span className="tree-text">{children}</span>
+    <div className={`tree-node ${status}`}>
+      <span className="tree-icowrap"><StepIcon s={status} /></span>
+      <div className="tree-text">{children}</div>
     </div>
   );
 }
 
-function SubRow({ status, children }: { status: StepStatus; children: React.ReactNode }) {
-  return (
-    <div className={`tree-row tree-subrow ${status}`}>
-      <span className="tree-branch">│&nbsp;&nbsp;└─</span>
-      <StepIcon s={status} />
-      <span className="tree-text">{children}</span>
-    </div>
-  );
+function Children({ children }: { children: React.ReactNode }) {
+  return <div className="tree-children">{children}</div>;
 }
+
+const brand = {
+  base: <BaseLogo size={12} />,
+  unichain: <UnichainLogo size={12} />,
+  reactive: <ReactLogo size={12} />,
+  circle: <UsdcLogo size={12} />,
+  usdc: <UsdcLogo size={12} />,
+  telegram: <TelegramLogo size={12} />,
+  ens: <EnsLogo size={12} />,
+  email: <EmailLogo size={12} />,
+};
 
 function fmtElapsed(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -147,7 +154,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
     } catch { /* transient */ }
   }, [agentUrl, address, token, ruleId, alertsLinked]);
 
-  const terminal = gone || (rule?.status === "COMPLETED" && (!!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx)));
+  const terminal = gone || (!!run && (run.status === "ERROR" || run.status === "BLOCKED_CAP")) || (rule?.status === "COMPLETED" && (!!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx)));
   useEffect(() => {
     void refresh();
     if (terminal) return;
@@ -159,7 +166,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
     return (
       <div className="tree-card">
         <div className="tree-head">Automation Armed · <span className="font-mono">{ruleId.slice(0, 14)}…</span></div>
-        <div className="tree-row running"><span className="tree-branch">└─</span><StepIcon s="running" /><span className="tree-text">Registering watcher on Reactive Lasna…</span></div>
+        <div className="tree-body"><Node status="running">Registering watcher on Reactive Lasna…</Node></div>
       </div>
     );
   }
@@ -170,6 +177,7 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
   const delivered = stages.has("DELIVERY_VERIFIED");
   const settled = !!cp?.settle?.verified || loops.some((l) => l.kind === "autoRelease" && l.callbackTx);
   const failover = (cp?.history ?? []).some((h) => (h.by ?? "").includes("Backup"));
+  const runError = !!run && (run.status === "ERROR" || run.status === "BLOCKED_CAP");
   const settleLoop = loops.find((l) => l.kind === "autoRelease");
 
   const waitStatus: StepStatus = fired ? "done" : "running";
@@ -180,74 +188,81 @@ export function AutomationTree({ ruleId, createdAt }: { ruleId: string; createdA
   return (
     <div className="tree-card">
       <div className="tree-head">
-        Automation {fired ? "Executed" : "Armed"} · <span className="font-mono">Rule {rule.id.slice(0, 14)}…</span>
+        Automation {fired ? "Executed" : "Armed"}{" · "}Rule <span className="font-mono">{rule.id.slice(0, 14)}…</span>
         {!fired && <span className="tree-live"><span className="tree-live-dot" />live</span>}
       </div>
+      <div className="tree-body">
 
-      <Row status={waitStatus}>
+      <Node status={waitStatus}>
         {fired ? (
-          <>Deposit detected on <Mark>Base Sepolia</Mark>
+          <>Deposit detected on <Mark icon={brand.base}>Base Sepolia</Mark>
             {run?.triggerTxHash && <> · <a className="tree-link" href={baseTx(run.triggerTxHash)} target="_blank" rel="noreferrer">{short(run.triggerTxHash)} ↗</a></>}
             {run && <> · <span className="font-mono">{run.triggerAmount} USDC</span></>}
           </>
         ) : (
-          <>{rule.triggerType === "BALANCE_ABOVE" ? <>Waiting for balance to pass <b>{rule.thresholdAmount} USDC</b></> : <>Waiting for a deposit of <b>{rule.thresholdAmount} USDC</b></>} on <Mark>Base Sepolia</Mark>
+          <>{rule.triggerType === "BALANCE_ABOVE" ? <>Waiting for balance to pass <b>{rule.thresholdAmount} USDC</b></> : <>Waiting for a deposit of <b>{rule.thresholdAmount} USDC</b></>} on <Mark icon={brand.base}>Base Sepolia</Mark>
             <span className="tree-timer">{fmtElapsed(elapsed)}</span>
           </>
         )}
-      </Row>
+      </Node>
       {!fired && (
-        <SubRow status="running">
-          <Mark>Reactive Lasna</Mark> watcher (5318007) monitoring Base <Mark>USDC</Mark> Transfer events…
-        </SubRow>
+        <Children>
+          <Node status="running">
+            <Mark icon={brand.reactive}>Reactive Lasna</Mark> watcher (5318007) monitoring Base <Mark icon={brand.usdc}>USDC</Mark> Transfer events…
+          </Node>
+        </Children>
       )}
       {fired && (
-        <SubRow status="done">
-          <Mark>Reactive Lasna</Mark> watcher caught the transfer, rule fired autonomously
-        </SubRow>
+        <Children>
+          <Node status="done">
+            <Mark icon={brand.reactive}>Reactive Lasna</Mark> watcher caught the transfer, rule fired autonomously
+          </Node>
+        </Children>
       )}
 
-      <Row status={delivered ? "done" : fired ? "running" : "pending"}>
+      <Node status={runError ? "error" : delivered ? "done" : fired ? "running" : "pending"}>
         Target: {rule.actionType === "BRIDGE_AND_SEND" ? "Bridge" : "Send"} <b>{amount}</b>
-        {rule.actionType === "BRIDGE_AND_SEND" && <> to <Mark>Unichain Sepolia</Mark></>}
-        {" → "}{rule.ensName ? <b>{rule.ensName} </b> : null}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
-      </Row>
+        {rule.actionType === "BRIDGE_AND_SEND" && <> to <Mark icon={brand.unichain}>Unichain Sepolia</Mark></>}
+        {" → "}{rule.ensName ? <><Mark icon={brand.ens}>{rule.ensName}</Mark>{" "}</> : null}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+        {runError && <span className="tree-error">{run.status === "BLOCKED_CAP" ? "blocked: amount exceeds this rule's safety cap" : (run.error ?? "execution failed")}</span>}
+      </Node>
 
-      {fired && (
-        <>
-          <SubRow status={stageStatus("ESCROW_LOCKED")}>
-            ENS resolution + escrow lock on <Mark>Base Sepolia</Mark>
+      {fired && !runError && (
+        <Children>
+          <Node status={stageStatus("ESCROW_LOCKED")}>
+            ENS resolution + escrow lock on <Mark icon={brand.base}>Base Sepolia</Mark>
             {lockTx && <> · <a className="tree-link" href={baseTx(lockTx)} target="_blank" rel="noreferrer">{short(lockTx)} ↗</a></>}
-          </SubRow>
-          <SubRow status={bridgeStatus}>
-            <Mark>CCTP V2</Mark> bridge
+          </Node>
+          <Node status={bridgeStatus}>
+            <Mark icon={brand.circle}>CCTP V2</Mark> bridge
             {cp?.burn?.tx && <> burn <a className="tree-link" href={baseTx(cp.burn.tx)} target="_blank" rel="noreferrer">{short(cp.burn.tx)} ↗</a></>}
             {stages.has("ATTESTATION_READY") && <> · Circle Iris attested</>}
             {cp?.mint?.tx && <> · mint <a className="tree-link" href={uniTx(cp.mint.tx)} target="_blank" rel="noreferrer">{short(cp.mint.tx)} ↗</a></>}
             {cp?.delivery?.tx && <> · delivery <a className="tree-link" href={uniTx(cp.delivery.tx)} target="_blank" rel="noreferrer">{short(cp.delivery.tx)} ↗</a></>}
-          </SubRow>
+          </Node>
           {failover && (
-            <SubRow status="done">
-              Heartbeat failover, <Mark>Reactive</Mark> watchdog reassigned to Backup Agent mid-flight, zero double-burn
-            </SubRow>
+            <Node status="done">
+              Heartbeat failover, <Mark icon={brand.reactive}>Reactive</Mark> watchdog reassigned to Backup Agent mid-flight, zero double-burn
+            </Node>
           )}
-          <SubRow status={settled ? "done" : delivered ? "running" : "pending"}>
-            Trustless auto-settlement via <Mark>Reactive</Mark> callback
+          <Node status={settled ? "done" : delivered ? "running" : "pending"}>
+            Trustless auto-settlement via <Mark icon={brand.reactive}>Reactive</Mark> callback
             {cp?.settle?.tx && <> · <a className="tree-link" href={baseTx(cp.settle.tx)} target="_blank" rel="noreferrer">{short(cp.settle.tx)} ↗</a></>}
             {settleLoop?.latency?.totalReactiveLoopSec != null && <> · {settleLoop.latency.totalReactiveLoopSec}s loop</>}
-          </SubRow>
-        </>
+          </Node>
+        </Children>
       )}
 
-      <Row last status={!fired ? "pending" : run && (run.telegramNotified || run.emailNotified) ? "done" : delivered ? "done" : "pending"}>
-        Alerts: <Mark>Telegram</Mark> @SnowMoonOmni_bot &amp; <Mark>Email</Mark>
+      <Node status={!fired ? "pending" : run && (run.telegramNotified || run.emailNotified) ? "done" : delivered ? "done" : "pending"}>
+        Alerts: <Mark icon={brand.telegram}>Telegram</Mark> @SnowMoonOmni_bot &amp; <Mark icon={brand.email}>Email</Mark>
         {!fired && alertsLinked && (alertsLinked.tg || alertsLinked.email) && <> · {[alertsLinked.tg && "Telegram", alertsLinked.email && "Email"].filter(Boolean).join(" & ")} receipt armed</>}
         {!fired && (!alertsLinked || (!alertsLinked.tg && !alertsLinked.email)) && <> · not linked yet, connect in Automations → Notifications</>}
         {fired && run && (run.telegramNotified || run.emailNotified) && (
           <> · {run.telegramNotified ? "Telegram receipt sent" : ""}{run.telegramNotified && run.emailNotified ? " · " : ""}{run.emailNotified ? "Email sent" : ""}</>
         )}
         {fired && run && !run.telegramNotified && !run.emailNotified && delivered && <> · link channels in the Notifications column for receipts</>}
-      </Row>
+      </Node>
+      </div>
     </div>
   );
 }
