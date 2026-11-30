@@ -376,6 +376,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   const [slashIdx, setSlashIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
   const [palettePos, setPalettePos] = useState<{ left: number; width: number; bottom: number } | null>(null);
+  const [multiline, setMultiline] = useState(false);
   const [capPicked, setCapPicked] = useState(false);
   const [budgetPicked, setBudgetPicked] = useState(false);
   const [customBudgetOpen, setCustomBudgetOpen] = useState(false);
@@ -445,7 +446,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     const el = textarea.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    setMultiline(el.scrollHeight > 46);
   }, [text]);
   useEffect(() => {
     setBudget("");
@@ -938,7 +940,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
           onMouseDown={(e) => { if (compact && !(e.target as HTMLElement).closest("button")) { e.preventDefault(); textarea.current?.focus(); } }}
         >
           <div
-            className={`composer ${dragging ? "dragging" : ""}`}
+            className={`composer ${dragging ? "dragging" : ""} ${multiline ? "multiline" : ""}`}
             onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
@@ -979,26 +981,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
               </div>,
               document.body,
             )}
-            <textarea
-              ref={textarea}
-              rows={1}
-              value={text}
-              spellCheck={false}
-              readOnly={!!walletGate}
-              onMouseDown={(e) => { if (walletGate) { e.preventDefault(); openWalletGate(); } }}
-              onChange={(e) => onTextChange(e.target.value)}
-              onKeyDown={onKey}
-              placeholder={
-                walletGate === "connect"
-                  ? "Connect your wallet first…"
-                  : walletGate === "setup"
-                    ? "Set up your Circle Agent Wallet first…"
-                    : walletGate === "signin"
-                      ? "Sign in once with your wallet to start…"
-                    : empty ? "Ask SnowMoon to bridge, automate, or audit — or type / for commands..." : "Reply or refine…"
-              }
-              aria-label="Task prompt"
-            />
+
             {notice && <div className="mt-1 text-[11px] text-neg" role="alert">{notice}</div>}
             <div className="composer-bar">
               <input ref={fileInput} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) void addFiles(e.target.files); e.target.value = ""; }} />
@@ -1046,6 +1029,26 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                   </div>
                 )}
               </div>
+              <textarea
+                ref={textarea}
+                rows={1}
+                value={text}
+                spellCheck={false}
+                readOnly={!!walletGate}
+                onMouseDown={(e) => { if (walletGate) { e.preventDefault(); openWalletGate(); } }}
+                onChange={(e) => onTextChange(e.target.value)}
+                onKeyDown={onKey}
+                placeholder={
+                  walletGate === "connect"
+                    ? "Connect your wallet first…"
+                    : walletGate === "setup"
+                      ? "Set up your Circle Agent Wallet first…"
+                      : walletGate === "signin"
+                        ? "Sign in once with your wallet to start…"
+                      : empty ? "Ask SnowMoon to bridge, automate, or audit — or type / for commands..." : "Reply or refine…"
+                }
+                aria-label="Task prompt"
+              />
               <div className="ml-auto flex items-center gap-1.5">
                 {(thinking || (!!liveTask && !stopHandled)) ? (
                   <button
