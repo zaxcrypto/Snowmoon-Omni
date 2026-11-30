@@ -64,3 +64,29 @@ export function UnichainLogo({ size = 16 }: { size?: number }) {
     </svg>
   );
 }
+
+export function TelegramLogo({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-label="Telegram">
+      <path fill="#26A5E4" d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z" />
+    </svg>
+  );
+}
+
+export function EnsLogo({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-label="ENS">
+      <circle cx="12" cy="12" r="12" fill="#0080BC" />
+      <path fill="#FFF" d="M12 4.5c2.6 0 4.9 1.3 6.2 3.3l-2 1.2A5.2 5.2 0 0 0 12 6.9c-1.5 0-2.9.7-3.8 1.7l3.8 2.3c2.9 1.7 4.6 3.6 4.6 5.4 0 1.9-1.9 3.2-4.6 3.2s-4.9-1.3-6.2-3.3l2-1.2a5.2 5.2 0 0 0 4.2 2.1c1.5 0 2.4-.5 2.4-1.3 0-.7-.8-1.4-2.9-2.6-2.9-1.7-4.3-3.2-4.3-5.1C7.2 6 9.3 4.5 12 4.5z" />
+    </svg>
+  );
+}
+
+export function EmailLogo({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" aria-label="Email">
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" stroke="#71717a" strokeWidth="1.8" />
+      <path d="M4 7l8 6 8-6" stroke="#71717a" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
