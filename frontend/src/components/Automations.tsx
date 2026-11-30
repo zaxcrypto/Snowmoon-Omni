@@ -9,6 +9,9 @@ import { ensureSession, useSessionToken } from "@/lib/session";
 interface Rule {
   id: string;
   ownerWallet: string;
+  sourceChain: "base-sepolia" | "unichain-sepolia";
+  notifyTelegram?: boolean;
+  notifyEmail?: boolean;
   triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
   thresholdAmount: string;
   actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
@@ -48,12 +51,15 @@ function fmtTime(iso: string): string {
   } catch { return iso; }
 }
 
+const srcShort = (rule: Rule) => rule.sourceChain === "unichain-sepolia" ? "Unichain" : "Base";
+const dstShort = (rule: Rule) => rule.sourceChain === "unichain-sepolia" ? "Base" : "Unichain";
+
 function ruleSummary(rule: Rule): React.ReactNode {
   const amount = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
   return (
     <>
-      When Base USDC {rule.triggerType === "BALANCE_ABOVE" ? "reaches" : "deposit hits"} <b>{rule.thresholdAmount}</b>
-      {" → "}{rule.actionType === "BRIDGE_AND_SEND" ? <>Bridge <b>{amount}</b> to Unichain</> : <>Send <b>{amount}</b> on Base</>}
+      When {srcShort(rule)} USDC {rule.triggerType === "BALANCE_ABOVE" ? "reaches" : "deposit hits"} <b>{rule.thresholdAmount}</b>
+      {" → "}{rule.actionType === "BRIDGE_AND_SEND" ? <>Bridge <b>{amount}</b> to {dstShort(rule)}</> : <>Send <b>{amount}</b> on {srcShort(rule)}</>}
       {" → "}{rule.ensName ? <b>{rule.ensName} </b> : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
     </>
   );
@@ -272,7 +278,7 @@ export function Automations() {
             <span className="auto-col-title">Live &amp; Waiting</span>
             <span className="auto-count">{live.length}</span>
           </div>
-          <div className="auto-col-cap">Watching your wallet on Base Sepolia. Fires automatically when condition hits.</div>
+          <div className="auto-col-cap">Watching your wallet on Base and Unichain Sepolia. Fires automatically when condition hits.</div>
           <div className="auto-col-body">
             {!live.length && <div className="auto-empty">No active rules yet. Ask SnowMoon AI or Gemini to set one up.</div>}
             {live.map((rule) => {

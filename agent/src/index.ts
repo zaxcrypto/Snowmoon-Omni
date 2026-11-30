@@ -42,7 +42,7 @@ import {
 } from "./cctp.js";
 import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
-import { RuleEngine, ruleWithLiveState, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
+import { RuleEngine, ruleWithLiveState, usdcBalanceForChain, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
 import { configureNotifications, initNotifications, deliverAlert, deliverTaskAlert, sampleTaskAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
 import { looksLikeAutomation, extractAutomationRule } from "./autointent.js";
 import { resolveRecipient } from "./ens.js";
@@ -920,6 +920,9 @@ const chatHandler: express.RequestHandler = async (req, res) => {
             return;
           }
           const result = await ruleEngine.createRule(owner, {
+            sourceChain: ext.sourceChain ?? "base-sepolia",
+            notifyTelegram: ext.notifyTelegram !== false,
+            notifyEmail: ext.notifyEmail !== false,
             triggerType: ext.triggerType ?? "BALANCE_ABOVE",
             thresholdAmount: ext.thresholdAmount,
             actionType: ext.actionType ?? "BRIDGE_AND_SEND",
@@ -948,7 +951,8 @@ const chatHandler: express.RequestHandler = async (req, res) => {
             }
           }
           const amt = r.amountMode === "FIXED_AMOUNT" ? `**${r.fixedAmount} USDC**` : r.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above the threshold";
-          const reply = `Rule **${r.id}** armed and watching on-chain. When your Base Sepolia USDC ${r.triggerType === "BALANCE_ABOVE" ? `balance passes **${r.thresholdAmount}**` : `receives a deposit of at least **${r.thresholdAmount}**`}, I will ${r.actionType === "BRIDGE_AND_SEND" ? `bridge ${amt} to Unichain Sepolia` : `send ${amt} on Base Sepolia`} and deliver to ${r.ensName ? `**${r.ensName}** (\`${r.resolvedRecipient}\`)` : `\`${r.resolvedRecipient}\``}.\n\n${r.mode === "ONE_TIME" ? "One-time" : "Recurring"} rule, safety cap ${r.maxSingleTxCap} USDC per execution. The Reactive watcher subscription on Lasna is live, it fires autonomously with zero clicks, and it is now on your Automations board under **Live & Waiting**.${notifyBlock}`;
+          const srcLabel = r.sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
+          const reply = `Rule **${r.id}** armed and watching on-chain. When your ${srcLabel} USDC ${r.triggerType === "BALANCE_ABOVE" ? `balance passes **${r.thresholdAmount}**` : `receives a deposit of at least **${r.thresholdAmount}**`}, I will ${r.actionType === "BRIDGE_AND_SEND" ? `bridge ${amt} to Unichain Sepolia` : `send ${amt} on Base Sepolia`} and deliver to ${r.ensName ? `**${r.ensName}** (\`${r.resolvedRecipient}\`)` : `\`${r.resolvedRecipient}\``}.\n\n${r.mode === "ONE_TIME" ? "One-time" : "Recurring"} rule, safety cap ${r.maxSingleTxCap} USDC per execution. The Reactive watcher subscription on Lasna is live, it fires autonomously with zero clicks, and it is now on your Automations board under **Live & Waiting**.${notifyBlock}`;
           indexer.push("ok", `Chat route · AUTOMATION_RULE armed ${r.id} via natural-language chat`);
           res.json({ intent: "CONVERSATION", reply, router: routerTag });
           return;
@@ -1403,10 +1407,8 @@ app.get("/automations", async (req, res) => {
   try {
     const rules = await ruleEngine.listRules(owner);
     const wallet = await getUserNativeWallet(owner);
-    let balanceRaw = 0n;
-    if (wallet) {
-      balanceRaw = await chain.usdcBalance(wallet.address).catch(() => 0n);
-    }
+    const balanceOf = async (r: AutomationRule): Promise<bigint> =>
+      wallet ? await usdcBalanceForChain(r.sourceChain, wallet.address).catch(() => 0n) : 0n;
     const runRows = await dbQuery<{ rule_id: string; task_id: string | null; status: string; error: string | null; exec_amount: string; trigger_amount: string; trigger_tx_hash: string | null; created_at: string }>(
       `select r.rule_id, r.task_id, r.status, r.error, r.exec_amount, r.trigger_amount, r.trigger_tx_hash, r.created_at
        from automation_runs r join automation_rules ar on ar.id = r.rule_id
@@ -1420,7 +1422,7 @@ app.get("/automations", async (req, res) => {
       telegramNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "telegram" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
       emailNotified: delivs.some((d) => d.rule_id === run.rule_id && d.channel === "email" && d.status === "sent" && String(d.task_id ?? "") === String(run.task_id ?? "")),
     }));
-    res.json({ rules: await Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw))), runs, minThreshold: MIN_THRESHOLD_USDC });
+    res.json({ rules: await Promise.all(rules.map(async (r) => ruleWithLiveState(r, await balanceOf(r)))), runs, minThreshold: MIN_THRESHOLD_USDC });
   } catch (e) { res.status(502).json({ error: errMsg(e).slice(0, 200) }); }
 });
 
@@ -1593,8 +1595,7 @@ const mcpDeps = {
     list: async (owner: Address) => {
       const rules = await ruleEngine.listRules(owner);
       const wallet = await getUserNativeWallet(owner);
-      const balanceRaw = wallet ? await chain.usdcBalance(wallet.address).catch(() => 0n) : 0n;
-      return Promise.all(rules.map((r) => ruleWithLiveState(r, balanceRaw)));
+      return Promise.all(rules.map(async (r) => ruleWithLiveState(r, wallet ? await usdcBalanceForChain(r.sourceChain, wallet.address).catch(() => 0n) : 0n)));
     },
     toggle: (id: string, owner: Address, paused: boolean) => ruleEngine.setRulePaused(id, owner, paused),
     remove: (id: string, owner: Address) => ruleEngine.deleteRule(id, owner),

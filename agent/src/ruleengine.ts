@@ -19,7 +19,26 @@ import type { NativeWallet } from "./nativewallet.js";
  */
 
 export const RULE_WATCHER_ADDRESS = (process.env.RULE_WATCHER_ADDRESS || "0xfb4a932AcA48BA48e0E2ff6650d9360E68C92f48") as Address;
-const WATCHER_DEPLOY_BLOCK = BigInt(process.env.RULE_WATCHER_DEPLOY_BLOCK || "9431999");
+
+/** Per-origin-chain watcher deployments on Lasna — one SnowMoonRuleWatcher instance per watched chain. */
+export interface ChainWatcher { address: Address; deployBlock: bigint; label: string; usdc: Address; rpc: string }
+export const CHAIN_WATCHERS: Record<string, ChainWatcher> = {
+  "base-sepolia": {
+    address: RULE_WATCHER_ADDRESS,
+    deployBlock: BigInt(process.env.RULE_WATCHER_DEPLOY_BLOCK || "9431999"),
+    label: "Base Sepolia",
+    usdc: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    rpc: process.env.BASE_SEPOLIA_RPC || "https://sepolia.base.org",
+  },
+  "unichain-sepolia": {
+    address: (process.env.RULE_WATCHER_ADDRESS_UNI || "0x1907b016ea746141735aacbe4a21a4ad4c730c43") as Address,
+    deployBlock: BigInt(process.env.RULE_WATCHER_UNI_DEPLOY_BLOCK || "0"),
+    label: "Unichain Sepolia",
+    usdc: "0x31d0220469e10c4E71834a79b1f276d740d3768F",
+    rpc: process.env.UNICHAIN_SEPOLIA_RPC || "https://sepolia.unichain.org",
+  },
+};
+const SOURCE_CHAINS = Object.keys(CHAIN_WATCHERS);
 const WATCHDOG_FEE_RAW = 10_000n; // 0.01 USDC escrow budget
 const CCTP_FEE_MARGIN_RAW = 5_000n; // 0.005 USDC headroom for the CCTP fast-finality fee
 export const MIN_THRESHOLD_USDC = "0.5";
@@ -48,6 +67,8 @@ export interface AutomationRule {
   mode: "ONE_TIME" | "RECURRING";
   cooldownSeconds: number;
   maxSingleTxCap: string;
+  notifyTelegram: boolean;
+  notifyEmail: boolean;
   status: "ACTIVE" | "PAUSED" | "TRIGGERED" | "COMPLETED";
   lastTriggeredAt?: string;
   lastTriggerTxHash?: string;
@@ -61,6 +82,7 @@ interface RuleRow {
   trigger_type: string; threshold_amount: string; action_type: string; amount_mode: string; fixed_amount: string | null;
   recipient_input: string; resolved_recipient: string; ens_name: string | null; mode: string;
   cooldown_seconds: number; max_single_tx_cap: string; status: string;
+  notify_telegram?: boolean; notify_email?: boolean;
   last_triggered_at: Date | null; last_trigger_tx_hash: string | null; last_task_id: string | null;
   execution_count: number; created_at: Date;
 }
@@ -83,6 +105,8 @@ function rowToRule(r: RuleRow): AutomationRule {
     mode: r.mode as AutomationRule["mode"],
     cooldownSeconds: r.cooldown_seconds,
     maxSingleTxCap: r.max_single_tx_cap,
+    notifyTelegram: r.notify_telegram !== false,
+    notifyEmail: r.notify_email !== false,
     status: r.status as AutomationRule["status"],
     ...(r.last_triggered_at ? { lastTriggeredAt: new Date(r.last_triggered_at).toISOString() } : {}),
     ...(r.last_trigger_tx_hash ? { lastTriggerTxHash: r.last_trigger_tx_hash } : {}),
@@ -157,6 +181,14 @@ export class RuleEngine {
     const wallet = await this.deps.walletForOwner(owner);
     if (!wallet) return { ok: false, error: "create your SnowMoon Wallet first" };
 
+    const sourceChainRaw = typeof raw.sourceChain === "string" ? raw.sourceChain.trim() : "";
+    if (sourceChainRaw && !SOURCE_CHAINS.includes(sourceChainRaw)) {
+      return { ok: false, error: `sourceChain must be one of: ${SOURCE_CHAINS.join(", ")}` };
+    }
+    const sourceChain = SOURCE_CHAINS.includes(sourceChainRaw) ? sourceChainRaw : "base-sepolia";
+    const notifyTelegram = raw.notifyTelegram !== false;
+    const notifyEmail = raw.notifyEmail !== false;
+    const watcher = CHAIN_WATCHERS[sourceChain]!;
     const triggerType = raw.triggerType === "INCOMING_TRANSFER_ABOVE" ? "INCOMING_TRANSFER_ABOVE" : "BALANCE_ABOVE";
     const actionType = raw.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" : "BRIDGE_AND_SEND";
     const amountMode = raw.amountMode === "FULL_BALANCE" ? "FULL_BALANCE" : raw.amountMode === "FIXED_AMOUNT" ? "FIXED_AMOUNT" : "EXCESS_ABOVE_THRESHOLD";
@@ -193,19 +225,20 @@ export class RuleEngine {
          max_single_tx_cap, status)
        values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
-        id, wallet.address.toLowerCase(), owner.toLowerCase(), "base-sepolia", "USDC", triggerType, thresholdAmount,
+        id, wallet.address.toLowerCase(), owner.toLowerCase(), sourceChain, "USDC", triggerType, thresholdAmount,
         actionType, amountMode, fixedAmount || null, recipientInput, resolved.address.toLowerCase(), resolved.ensName ?? null,
         mode, cooldownSeconds, maxSingleTxCap, "ACTIVE",
       ],
     );
+    await dbExec(`update automation_rules set notify_telegram = $1, notify_email = $2 where id = $3`, [notifyTelegram, notifyEmail, id]);
     const rule: AutomationRule = {
-      id, ownerWallet: wallet.address, ownerAddress: owner, sourceChain: "base-sepolia", asset: "USDC",
+      id, ownerWallet: wallet.address, ownerAddress: owner, sourceChain, asset: "USDC",
       triggerType, thresholdAmount, actionType, amountMode, ...(fixedAmount ? { fixedAmount } : {}),
       recipientInput, resolvedRecipient: resolved.address, ...(resolved.ensName ? { ensName: resolved.ensName } : {}),
-      mode, cooldownSeconds, maxSingleTxCap, status: "ACTIVE", executionCount: 0, createdAt: new Date().toISOString(),
+      mode, cooldownSeconds, maxSingleTxCap, notifyTelegram, notifyEmail, status: "ACTIVE", executionCount: 0, createdAt: new Date().toISOString(),
     };
-    this.deps.push("ok", `Automation rule ${id} armed: when ${wallet.address.slice(0, 8)}… Base Sepolia USDC passes ${thresholdAmount} → ${actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} to ${resolved.ensName ?? resolved.address.slice(0, 10) + "…"} (${mode === "ONE_TIME" ? "one-time" : "recurring"}, cap ${maxSingleTxCap} USDC)`);
-    void this.ensureWatched(wallet.address).catch(() => {});
+    this.deps.push("ok", `Automation rule ${id} armed: when ${wallet.address.slice(0, 8)}… ${watcher.label} USDC passes ${thresholdAmount} → ${actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} to ${resolved.ensName ?? resolved.address.slice(0, 10) + "…"} (${mode === "ONE_TIME" ? "one-time" : "recurring"}, cap ${maxSingleTxCap} USDC)`);
+    void this.ensureWatched(wallet.address, sourceChain).catch(() => {});
     return { ok: true, rule };
   }
 
@@ -242,16 +275,18 @@ export class RuleEngine {
   // ─────────────────────── Watcher subscription care ───────────────────────
 
   /** Ensure the Lasna watcher contract subscribes to deposits into `wallet` (idempotent). */
-  async ensureWatched(wallet: Address): Promise<void> {
+  async ensureWatched(wallet: Address, chainKey = "base-sepolia"): Promise<void> {
     if (!this.adminWallet || !this.adminAccount) return;
+    const watcher = CHAIN_WATCHERS[chainKey];
+    if (!watcher) return;
     try {
       const isWatched = await this.lasnaClient.readContract({
-        address: RULE_WATCHER_ADDRESS, abi: watcherAbi, functionName: "watched", args: [wallet],
+        address: watcher.address, abi: watcherAbi, functionName: "watched", args: [wallet],
       }) as boolean;
       if (isWatched) return;
       const hash = await this.adminWallet.writeContract({
         account: this.adminAccount,
-        address: RULE_WATCHER_ADDRESS,
+        address: watcher.address,
         abi: watcherAbi,
         functionName: "watchWallet",
         args: [wallet],
@@ -261,7 +296,7 @@ export class RuleEngine {
       });
       const receipt = await this.lasnaClient.waitForTransactionReceipt({ hash, timeout: 60_000 });
       if (receipt.status === "success") {
-        this.deps.push("reactive", `Rule watcher on Lasna now subscribed to Base Sepolia USDC deposits into ${wallet.slice(0, 8)}…${wallet.slice(-4)} (tx ${hash}) — Reactive Network will pick up every incoming transfer autonomously`);
+        this.deps.push("reactive", `Rule watcher on Lasna now subscribed to ${watcher.label} USDC deposits into ${wallet.slice(0, 8)}…${wallet.slice(-4)} (tx ${hash}) — Reactive Network will pick up every incoming transfer autonomously`);
       } else {
         this.deps.push("warn", `Rule watcher watchWallet tx ${hash} reverted on Lasna — rule triggers will not fire until it succeeds`);
       }
@@ -295,9 +330,9 @@ export class RuleEngine {
     if (!this.adminWallet || Date.now() - this.lastWatchSweep < 60_000) return;
     this.lastWatchSweep = Date.now();
     try {
-      const rows = await dbQuery<{ owner_wallet: string }>(`select distinct owner_wallet from automation_rules where status in ('ACTIVE','PAUSED')`);
+      const rows = await dbQuery<{ owner_wallet: string; source_chain: string }>(`select distinct owner_wallet, source_chain from automation_rules where status in ('ACTIVE','PAUSED')`);
       for (const row of rows) {
-        await this.ensureWatched(row.owner_wallet as Address).catch(() => {});
+        await this.ensureWatched(row.owner_wallet as Address, row.source_chain).catch(() => {});
       }
     } catch { /* next sweep retries */ }
   }
@@ -305,31 +340,35 @@ export class RuleEngine {
   private async scanOnce(): Promise<void> {
     void this.sweepWatched().catch(() => {});
     const latest = await this.lasnaClient.getBlockNumber();
-    const cursorRaw = await kvGet("rules:lasna:cursor");
-    const cursor = cursorRaw ? BigInt(cursorRaw) : WATCHER_DEPLOY_BLOCK;
-    if (latest <= cursor) return;
-    const to = cursor + 4_999n < latest ? cursor + 4_999n : latest;
-    const logs = await this.lasnaClient.getContractEvents({
-      address: RULE_WATCHER_ADDRESS,
-      abi: watcherAbi,
-      eventName: "DepositSeen",
-      fromBlock: cursor + 1n,
-      toBlock: to,
-    });
-    for (const log of logs) {
-      const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
-      if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
-      const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
-      await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n, log.transactionHash as Hex | undefined);
+    for (const [chainKey, watcher] of Object.entries(CHAIN_WATCHERS)) {
+      const cursorKey = `rules:lasna:cursor:${chainKey}`;
+      const cursorRaw = await kvGet(cursorKey);
+      // A brand-new watcher has no history before its deployment — start at the tip when no deploy block is known.
+      const cursor = cursorRaw ? BigInt(cursorRaw) : (watcher.deployBlock > 0n ? watcher.deployBlock : latest);
+      if (latest <= cursor) continue;
+      const to = cursor + 4_999n < latest ? cursor + 4_999n : latest;
+      const logs = await this.lasnaClient.getContractEvents({
+        address: watcher.address,
+        abi: watcherAbi,
+        eventName: "DepositSeen",
+        fromBlock: cursor + 1n,
+        toBlock: to,
+      });
+      for (const log of logs) {
+        const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
+        if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
+        const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
+        await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n, log.transactionHash as Hex | undefined, chainKey);
+      }
+      await kvSet(cursorKey, to.toString());
     }
-    await kvSet("rules:lasna:cursor", to.toString());
   }
 
   // ───────────────────────── Trigger processing ─────────────────────────
 
-  private async processDeposit(wallet: Address, amountRaw: bigint, txHash: Hex, blockNumber: bigint, lasnaTx?: Hex): Promise<void> {
+  private async processDeposit(wallet: Address, amountRaw: bigint, txHash: Hex, blockNumber: bigint, lasnaTx?: Hex, chainKey = "base-sepolia"): Promise<void> {
     const rows = await dbQuery<RuleRow>(
-      `select * from automation_rules where owner_wallet = $1 and status = 'ACTIVE'`, [wallet.toLowerCase()],
+      `select * from automation_rules where owner_wallet = $1 and status = 'ACTIVE' and source_chain = $2`, [wallet.toLowerCase(), chainKey],
     );
     if (!rows.length) return;
     for (const row of rows) {
@@ -341,6 +380,19 @@ export class RuleEngine {
         .catch((e) => this.deps.push("warn", `rule ${rule.id} trigger errored: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`))
         .finally(() => this.processing.delete(dedupeKey));
     }
+  }
+
+  private readonly chainClients = new Map<string, ReturnType<typeof createPublicClient>>();
+
+  private chainClient(chainKey: string) {
+    let c = this.chainClients.get(chainKey);
+    if (!c) {
+      const w = CHAIN_WATCHERS[chainKey];
+      if (!w) return this.baseClient;
+      c = createPublicClient({ transport: http(w.rpc, { retryCount: 2, timeout: 15_000 }) });
+      this.chainClients.set(chainKey, c);
+    }
+    return c;
   }
 
   private async fireRule(rule: AutomationRule, depositRaw: bigint, txHash: Hex, blockNumber: bigint, lasnaTx?: Hex): Promise<void> {
@@ -355,8 +407,9 @@ export class RuleEngine {
 
     try {
       // Real on-chain balance check — never trust the event amount alone.
-      const balanceRaw = await this.baseClient.readContract({
-        address: this.deps.usdcAddress, abi: erc20BalanceAbi, functionName: "balanceOf", args: [rule.ownerWallet],
+      const watcher = CHAIN_WATCHERS[rule.sourceChain] ?? CHAIN_WATCHERS["base-sepolia"]!;
+      const balanceRaw = await this.chainClient(rule.sourceChain).readContract({
+        address: watcher.usdc, abi: erc20BalanceAbi, functionName: "balanceOf", args: [rule.ownerWallet],
       }) as bigint;
       const thresholdRaw = parseUnits(rule.thresholdAmount, 6);
 
@@ -402,7 +455,7 @@ export class RuleEngine {
       await dbExec(`update automation_runs set balance_seen = $1, exec_amount = $2, status = $3 where id = $4`,
         [formatUnits(balanceRaw, 6), execAmount, "FIRING", runId]);
       this.deps.push("reactive",
-        `Reactive rule trigger: deposit ${formatUnits(depositRaw, 6)} USDC into ${rule.ownerWallet.slice(0, 8)}… (Base tx ${txHash.slice(0, 14)}… block ${blockNumber}) picked up on Lasna → rule ${rule.id} firing autonomously: ${rule.actionType === "BRIDGE_AND_SEND" ? `bridge ${execAmount} USDC to Unichain Sepolia` : `transfer ${execAmount} USDC`} for ${rule.ensName ?? rule.resolvedRecipient.slice(0, 10) + "…"}`);
+        `Reactive rule trigger: deposit ${formatUnits(depositRaw, 6)} USDC into ${rule.ownerWallet.slice(0, 8)}… (${watcher.label} tx ${txHash.slice(0, 14)}… block ${blockNumber}) picked up on Lasna → rule ${rule.id} firing autonomously: ${rule.actionType === "BRIDGE_AND_SEND" ? `bridge ${execAmount} USDC to Unichain Sepolia` : `transfer ${execAmount} USDC`} for ${rule.ensName ?? rule.resolvedRecipient.slice(0, 10) + "…"}`);
 
       const owner = rule.ownerAddress;
       const wallet = await this.deps.walletForOwner(owner);
@@ -410,8 +463,8 @@ export class RuleEngine {
       const spec = {
         v: 1 as const,
         mode: rule.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" as const : "CROSS_CHAIN_BRIDGE" as const,
-        src: "base-sepolia" as const,
-        dst: (rule.actionType === "DIRECT_TRANSFER" ? "base-sepolia" : "unichain-sepolia") as "base-sepolia" | "unichain-sepolia",
+        src: rule.sourceChain as "base-sepolia" | "unichain-sepolia",
+        dst: (rule.actionType === "DIRECT_TRANSFER" ? rule.sourceChain : rule.sourceChain === "base-sepolia" ? "unichain-sepolia" : "base-sepolia") as "base-sepolia" | "unichain-sepolia",
         amount: execAmount,
         recipient: rule.resolvedRecipient,
       };
@@ -457,6 +510,18 @@ export class RuleEngine {
       }
     }
   }
+}
+
+const balanceClients = new Map<string, ReturnType<typeof createPublicClient>>();
+/** Live USDC balance of `address` on any rule-supported source chain (base or unichain). */
+export async function usdcBalanceForChain(chainKey: string, address: Address): Promise<bigint> {
+  const w = CHAIN_WATCHERS[chainKey] ?? CHAIN_WATCHERS["base-sepolia"]!;
+  let c = balanceClients.get(w.label);
+  if (!c) {
+    c = createPublicClient({ transport: http(w.rpc, { retryCount: 2, timeout: 15_000 }) });
+    balanceClients.set(w.label, c);
+  }
+  return c.readContract({ address: w.usdc, abi: erc20BalanceAbi, functionName: "balanceOf", args: [address] }) as Promise<bigint>;
 }
 
 /** Public shape returned to UI/MCP with live balance context. */
