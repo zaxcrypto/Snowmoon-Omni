@@ -32,7 +32,7 @@ export const CHAIN_WATCHERS: Record<string, ChainWatcher> = {
   },
   "unichain-sepolia": {
     address: (process.env.RULE_WATCHER_ADDRESS_UNI || "0x1907b016ea746141735aacbe4a21a4ad4c730c43") as Address,
-    deployBlock: BigInt(process.env.RULE_WATCHER_UNI_DEPLOY_BLOCK || "0"),
+    deployBlock: BigInt(process.env.RULE_WATCHER_UNI_DEPLOY_BLOCK || "9609300"),
     label: "Unichain Sepolia",
     usdc: "0x31d0220469e10c4E71834a79b1f276d740d3768F",
     rpc: process.env.UNICHAIN_SEPOLIA_RPC || "https://sepolia.unichain.org",
@@ -341,26 +341,34 @@ export class RuleEngine {
     void this.sweepWatched().catch(() => {});
     const latest = await this.lasnaClient.getBlockNumber();
     for (const [chainKey, watcher] of Object.entries(CHAIN_WATCHERS)) {
-      const cursorKey = `rules:lasna:cursor:${chainKey}`;
-      const cursorRaw = await kvGet(cursorKey);
-      // A brand-new watcher has no history before its deployment — start at the tip when no deploy block is known.
-      const cursor = cursorRaw ? BigInt(cursorRaw) : (watcher.deployBlock > 0n ? watcher.deployBlock : latest);
-      if (latest <= cursor) continue;
-      const to = cursor + 4_999n < latest ? cursor + 4_999n : latest;
-      const logs = await this.lasnaClient.getContractEvents({
-        address: watcher.address,
-        abi: watcherAbi,
-        eventName: "DepositSeen",
-        fromBlock: cursor + 1n,
-        toBlock: to,
-      });
-      for (const log of logs) {
-        const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
-        if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
-        const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
-        await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n, log.transactionHash as Hex | undefined, chainKey);
+      // Per-chain fault isolation: one chain's scan failure must never starve the others.
+      try {
+        const cursorKey = `rules:lasna:cursor:${chainKey}`;
+        const cursorRaw = await kvGet(cursorKey);
+        // A brand-new watcher has no history before its deployment — start at the tip when no deploy block is known.
+        const cursor = cursorRaw ? BigInt(cursorRaw) : (watcher.deployBlock > 0n ? watcher.deployBlock : latest);
+        if (latest <= cursor) {
+          if (!cursorRaw) await kvSet(cursorKey, cursor.toString()).catch(() => {});
+          continue;
+        }
+        const to = cursor + 4_999n < latest ? cursor + 4_999n : latest;
+        const logs = await this.lasnaClient.getContractEvents({
+          address: watcher.address,
+          abi: watcherAbi,
+          eventName: "DepositSeen",
+          fromBlock: cursor + 1n,
+          toBlock: to,
+        });
+        for (const log of logs) {
+          const args = log.args as { wallet?: Address; amount?: bigint; originTxHash?: bigint; originBlockNumber?: bigint };
+          if (!args.wallet || args.amount === undefined || args.originTxHash === undefined) continue;
+          const txHash = `0x${args.originTxHash.toString(16).padStart(64, "0")}` as Hex;
+          await this.processDeposit(args.wallet, args.amount, txHash, args.originBlockNumber ?? 0n, log.transactionHash as Hex | undefined, chainKey);
+        }
+        await kvSet(cursorKey, to.toString());
+      } catch (e) {
+        this.deps.push("warn", `rules scan (${chainKey}) error: ${(e instanceof Error ? e.message : String(e)).slice(0, 140)}`);
       }
-      await kvSet(cursorKey, to.toString());
     }
   }
 
