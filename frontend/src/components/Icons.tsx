@@ -43,3 +43,6 @@ export function Icon({ name, size = 16, className = "" }: { name: IconName | str
     </svg>
   );
 }
+
+// Canonical brand tokens — single source of truth for USDC/ETH/chain marks across the app.
+export { UsdcLogo, EthLogo, ReactLogo, BaseLogo, UnichainLogo } from "./BrandLogos";
