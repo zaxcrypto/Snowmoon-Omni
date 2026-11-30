@@ -93,6 +93,26 @@ export function Automations() {
 
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
 
+  // Settings → "Telegram & Email Alerts" lands here: scroll + flash the alerts card.
+  const alertsCardRef = useRef<HTMLDivElement>(null);
+  const [alertsFlash, setAlertsFlash] = useState(false);
+  useEffect(() => {
+    const focus = () => {
+      alertsCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setAlertsFlash(true);
+      setTimeout(() => setAlertsFlash(false), 2600);
+    };
+    let pending = false;
+    try {
+      pending = window.sessionStorage.getItem("snowmoon:pending-alerts-focus") === "1";
+      if (pending) window.sessionStorage.removeItem("snowmoon:pending-alerts-focus");
+    } catch { /* private mode */ }
+    if (pending) setTimeout(focus, 250);
+    const onEvent = () => setTimeout(focus, 250);
+    window.addEventListener("snowmoon:open-alerts", onEvent);
+    return () => window.removeEventListener("snowmoon:open-alerts", onEvent);
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!address || !token) return;
     setLoading(true);
@@ -324,7 +344,7 @@ export function Automations() {
         </div>
       </div>
 
-      <div className="auto-card">
+      <div className={`auto-card ${alertsFlash ? "auto-alerts-flash" : ""}`} ref={alertsCardRef}>
         <div className="auto-card-title">Alerts <span className="auto-alerts-badge">read-only · outbound only</span></div>
         <div className="auto-alerts-sub">Get a structured, RPC-verified receipt the moment a rule executes on-chain. These channels can never trigger transfers or modify rules — notifications only.</div>
 

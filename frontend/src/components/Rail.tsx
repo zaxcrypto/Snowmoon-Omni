@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icons";
 import { deleteChat, pinChat, useChatList, type ChatSummary } from "@/lib/chats";
-import { useAgentStatus } from "@/lib/hooks";
+import { useAgentStatus, useCircleUserWallet } from "@/lib/hooks";
+import { useAccount } from "wagmi";
+import { useSessionToken } from "@/lib/session";
 import { useNetwork } from "@/lib/network-provider";
 import { useTheme } from "@/lib/theme";
 
@@ -33,9 +35,45 @@ export function Rail({
   const { profile, setNetwork } = useNetwork();
   const { theme, toggle } = useTheme();
   const { data: agent } = useAgentStatus();
+  const { address } = useAccount();
+  const { data: circle } = useCircleUserWallet();
+  const sessionToken = useSessionToken(profile.agentUrl, address);
+  const [menu, setMenu] = useState(false);
+  const [rulesCount, setRulesCount] = useState<number | null>(null);
+  const [alertsLinked, setAlertsLinked] = useState<boolean | null>(null);
+
+  // Live counts for the settings menu pills — fetched when the menu opens.
+  useEffect(() => {
+    if (!menu || !sessionToken || profile.id !== "testnet") return;
+    let dead = false;
+    const load = async () => {
+      try {
+        const r = await fetch(`${profile.agentUrl}/automations`, { headers: { authorization: `Bearer ${sessionToken}` } });
+        const b = await r.json();
+        if (!dead && r.ok) setRulesCount((b.rules ?? []).filter((x: { status: string }) => x.status === "ACTIVE").length);
+      } catch { /* pills stay hidden */ }
+      try {
+        const r = await fetch(`${profile.agentUrl}/automations/alerts`, { headers: { authorization: `Bearer ${sessionToken}` } });
+        const b = await r.json();
+        if (!dead && r.ok) setAlertsLinked(Boolean(b.settings?.telegramEnabled || b.settings?.emailEnabled));
+      } catch { /* pills stay hidden */ }
+    };
+    void load();
+    return () => { dead = true; };
+  }, [menu, sessionToken, profile.id, profile.agentUrl]);
+
+  const openAlerts = () => {
+    try { window.sessionStorage.setItem("snowmoon:pending-alerts-focus", "1"); } catch { /* private mode */ }
+    window.dispatchEvent(new CustomEvent("snowmoon:open-alerts"));
+    onSelect("automations");
+    setMenu(false);
+  };
+  const openMcp = () => {
+    window.dispatchEvent(new CustomEvent("snowmoon:open-mcp", { detail: { client: "gemini" } }));
+    setMenu(false);
+  };
   const running = agent?.activeTasks?.length ?? 0;
   const chats = useChatList(profile.id);
-  const [menu, setMenu] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const [chatMenu, setChatMenu] = useState<{ chat: ChatSummary; x: number; y: number } | null>(null);
   const [confirm, setConfirm] = useState<ChatSummary | null>(null);
@@ -146,28 +184,22 @@ export function Rail({
             <span className="rail-label">Settings · {profile.id === "mainnet" ? "Mainnet" : "Testnet"}</span>
           </button>
           {menu && (
-            <div className="rail-menu" role="menu">
-              <div className="rail-menu-row">
-                <span>Network</span>
-                <span className="rail-seg">
-                  {(["mainnet", "testnet"] as const).map((n) => (
-                    <button key={n} type="button" className={profile.id === n ? "on" : ""} aria-pressed={profile.id === n} onClick={() => setNetwork(n)}>
-                      {n === "mainnet" ? "Mainnet" : "Testnet"}
-                    </button>
-                  ))}
-                </span>
-              </div>
-              <div className="rail-menu-sub">{profile.baseLabel} · {profile.reactiveLabel}</div>
-              <div className="rail-menu-row">
-                <span>Theme</span>
-                <span className="rail-seg">
-                  {(["dark", "light"] as const).map((t) => (
-                    <button key={t} type="button" className={theme === t ? "on" : ""} aria-pressed={theme === t} onClick={() => theme !== t && toggle()}>
-                      {t === "dark" ? "Dark" : "Light"}
-                    </button>
-                  ))}
-                </span>
-              </div>
+            <div className="rail-menu settings-card" role="menu">
+              <SettingsCard
+                profile={profile}
+                setNetwork={(n) => setNetwork(n)}
+                theme={theme}
+                toggleTheme={toggle}
+                walletAddress={circle?.wallet?.address ?? address}
+                rulesCount={rulesCount}
+                alertsLinked={alertsLinked}
+                onOpenAutomations={() => { onSelect("automations"); setMenu(false); }}
+                onOpenAlerts={openAlerts}
+                onOpenMcp={openMcp}
+                onToggleTerminal={() => { onToggleTerminal(); setMenu(false); }}
+                terminalOpen={terminalOpen}
+                onOpenWorkforce={() => { onSelect("workforce"); setMenu(false); }}
+              />
             </div>
           )}
         </div>
@@ -201,5 +233,109 @@ export function Rail({
         document.body,
       )}
     </nav>
+  );
+}
+
+
+// ─────────────────────────── Polymarket-style settings card ───────────────────────────
+
+function ToggleSwitch({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} className={`sm-switch ${on ? "on" : ""}`} onClick={(e) => { e.stopPropagation(); onChange(); }}>
+      <span className="sm-switch-knob" />
+    </button>
+  );
+}
+
+function SettingsCard({
+  profile, setNetwork, theme, toggleTheme, walletAddress, rulesCount, alertsLinked,
+  onOpenAutomations, onOpenAlerts, onOpenMcp, onToggleTerminal, terminalOpen, onOpenWorkforce,
+}: {
+  profile: ReturnType<typeof useNetwork>["profile"];
+  setNetwork: (n: "mainnet" | "testnet") => void;
+  theme: string;
+  toggleTheme: () => void;
+  walletAddress?: string;
+  rulesCount: number | null;
+  alertsLinked: boolean | null;
+  onOpenAutomations: () => void;
+  onOpenAlerts: () => void;
+  onOpenMcp: () => void;
+  onToggleTerminal: () => void;
+  terminalOpen: boolean;
+  onOpenWorkforce: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const short = (a?: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—");
+  const copy = () => {
+    if (!walletAddress) return;
+    void navigator.clipboard.writeText(walletAddress).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1400);
+    });
+  };
+  const testnet = profile.id === "testnet";
+  return (
+    <div className="sm-card-inner">
+      <div className="sm-head">
+        <img src="/favicon.svg" alt="" width={34} height={34} className="sm-avatar" />
+        <div className="sm-head-text">
+          <div className="sm-title">SnowMoon Omni</div>
+          <button type="button" className="sm-wallet" onClick={copy} title={walletAddress ? "copy wallet address" : undefined}>
+            <span className="font-mono">{short(walletAddress)}</span>
+            <Icon name={copied ? "check" : "copy"} size={11} />
+            {copied && <span className="sm-copied">copied</span>}
+          </button>
+        </div>
+        <span className={`sm-netpill ${testnet ? "testnet" : "mainnet"}`}>{testnet ? `Testnet · ${profile.baseChain.id}` : "Mainnet"}</span>
+      </div>
+
+      <div className="sm-rows">
+        <button type="button" className="sm-row" onClick={onOpenAutomations}>
+          <span className="sm-row-ico sm-ico-bolt"><Icon name="bolt" size={15} /></span>
+          <span className="sm-row-label">Automations</span>
+          {rulesCount !== null && rulesCount > 0 && <span className="sm-pill sm-pill-active">{rulesCount} Active</span>}
+        </button>
+        <button type="button" className="sm-row" onClick={onOpenAlerts}>
+          <span className="sm-row-ico sm-ico-bell"><Icon name="bell" size={15} /></span>
+          <span className="sm-row-label">Telegram & Email Alerts</span>
+          {alertsLinked !== null && (
+            <span className={`sm-pill ${alertsLinked ? "sm-pill-active" : "sm-pill-setup"}`}>{alertsLinked ? "Connected" : "Setup"}</span>
+          )}
+        </button>
+        <button type="button" className="sm-row" onClick={onOpenMcp}>
+          <span className="sm-row-ico sm-ico-plug"><Icon name="plug" size={15} /></span>
+          <span className="sm-row-label">Connect AI (MCP)</span>
+        </button>
+        <button type="button" className="sm-row" onClick={onToggleTerminal} aria-pressed={terminalOpen}>
+          <span className="sm-row-ico sm-ico-term"><Icon name="terminal" size={15} /></span>
+          <span className="sm-row-label">Live Terminal</span>
+        </button>
+      </div>
+
+      <div className="sm-toggles">
+        <div className="sm-toggle-row">
+          <span className="sm-row-ico sm-ico-moon"><Icon name="moon" size={15} /></span>
+          <span className="sm-toggle-text">
+            <span className="sm-row-label">Dark mode</span>
+          </span>
+          <ToggleSwitch on={theme === "dark"} onChange={toggleTheme} label="Dark mode" />
+        </div>
+        <div className="sm-toggle-row">
+          <span className="sm-row-ico sm-ico-net"><Icon name="pulse" size={15} /></span>
+          <span className="sm-toggle-text">
+            <span className="sm-row-label">Testnet mode</span>
+            <span className="sm-toggle-sub">Base Sepolia · Reactive Lasna 5318007</span>
+          </span>
+          <ToggleSwitch on={testnet} onChange={() => setNetwork(testnet ? "mainnet" : "testnet")} label="Testnet mode" />
+        </div>
+      </div>
+
+      <div className="sm-footer">
+        <button type="button" className="sm-footlink" onClick={onOpenWorkforce}>Workforce & Health</button>
+        <a className="sm-footlink" href={profile.reactscanUrl} target="_blank" rel="noopener noreferrer">Reactive Explorer ↗</a>
+        <a className="sm-footlink" href="https://github.com/zaxcrypto/Snowmoon-Omni" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
+      </div>
+    </div>
   );
 }
