@@ -1364,3 +1364,5 @@ button.auto-task-chip:hover { opacity: 0.7; }
 .hopsub, .hoprow-hops { flex-wrap: wrap; min-width: 0; row-gap: 8px; }
 table.ledger { table-layout: fixed; width: 100%; }
 table.ledger td { overflow-wrap: anywhere; }
+table.ledger th:first-child { width: 40%; }
+@media (min-width: 760px) { .auto-col { height: calc(100vh - 235px); min-height: 480px; } }
