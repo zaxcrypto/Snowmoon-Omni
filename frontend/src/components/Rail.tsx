@@ -17,7 +17,6 @@ const ITEMS: { id: View; label: string; icon: string }[] = [
   { id: "ledger", label: "Tasks & Escrow Ledger", icon: "ledger" },
   { id: "automations", label: "Automations", icon: "pulse" },
   { id: "workforce", label: "Workforce & Reactive Health", icon: "pulse" },
-  { id: "float", label: "Float Pool", icon: "coins" },
 ];
 
 export function Rail({
