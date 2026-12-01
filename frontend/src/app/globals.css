@@ -426,10 +426,22 @@
   .mode-toggle { display: inline-flex; padding: 3px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel-2); }
   .mode-toggle button { padding: 6px 18px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; }
   .mode-toggle button.on { background: var(--accent-grad); color: var(--text); box-shadow: var(--accent-btn-shadow); }
-  .suggest { margin-top: 22px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .suggest-chip { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; transition: all 0.14s; }
   .suggest-chip:hover { color: var(--text); border-color: var(--border-2); background: var(--hover); }
-  .judge-presets { width: min(760px, 100%); margin: 0 auto 12px; }
+  .preset-marquee {
+    width: 100%; margin-top: 14px; overflow: hidden;
+    mask-image: linear-gradient(to right, transparent, black 8%, black 92%, transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent, black 8%, black 92%, transparent);
+  }
+  .preset-marquee-track { display: flex; width: max-content; animation: preset-marquee-glide 32s linear infinite; }
+  .preset-marquee:hover .preset-marquee-track { animation-play-state: paused; }
+  .preset-marquee-group { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; padding-right: 8px; }
+  .preset-marquee .suggest-chip { flex: none; white-space: nowrap; }
+  @keyframes preset-marquee-glide { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+  @media (prefers-reduced-motion: reduce) {
+    .preset-marquee { overflow-x: auto; }
+    .preset-marquee-track { animation: none; }
+  }
 
   .thread { width: 100%; max-width: 760px; flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 28px 0 8px; }
   .bubble-user { align-self: flex-end; max-width: 85%; padding: 10px 14px; border-radius: 20px 20px 6px 20px; background: var(--panel-2); border: 1px solid var(--border); color: var(--text); font-size: 14px; }

@@ -141,6 +141,8 @@ const JUDGE_PRESETS = [
   { id: "sweep", label: "Auto-sweep excess > 1 USDC Base → Unichain", prompt: "Auto-sweep excess > 1 USDC from Base to Unichain" },
   { id: "split", label: "Split deposit: 30% Base · 70% Unichain", prompt: "Split incoming deposit: keep 30% Base, bridge 70% to Unichain" },
   { id: "failover", label: "Simulate halt · verify Lasna failover", prompt: "Simulate Primary Agent halt & verify Reactive Lasna failover by bridging 0.15 USDC from Base Sepolia to Unichain Sepolia" },
+  { id: "bridge", label: "Bridge 0.15 USDC Base → Unichain", prompt: "Bridge 0.15 USDC from Base Sepolia to Unichain Sepolia" },
+  { id: "threshold", label: "Balance > 5 USDC? bridge excess", prompt: "When my balance passes 5 USDC, bridge the excess to Unichain" },
 ] as const;
 
 /** The trailing `/fragment` being typed at the end of the input, if any. */
@@ -1118,16 +1120,6 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
       )}
 
       <div className={`composer-wrap ${compact ? "is-compact" : ""}`}>
-        {empty && (
-          <div className="suggest judge-presets" aria-label="One-click judge presets">
-            {JUDGE_PRESETS.map((preset) => (
-              <button key={preset.id} type="button" className="suggest-chip" onClick={() => void sendJudgePreset(preset)}>
-                {preset.id === "failover" ? <Icon name="pulse" size={13} /> : <UsdcLogo size={13} />}
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        )}
         <div
           className="composer-shell"
           ref={pop.ref}
@@ -1267,7 +1259,22 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
 
         </div>
 
-
+        {empty && (
+          <div className="preset-marquee" aria-label="One-click judge presets">
+            <div className="preset-marquee-track">
+              {[0, 1].map((copy) => (
+                <div key={copy} className="preset-marquee-group" aria-hidden={copy === 1 ? true : undefined}>
+                  {JUDGE_PRESETS.map((preset) => (
+                    <button key={preset.id} type="button" className="suggest-chip" tabIndex={copy === 1 ? -1 : 0} onClick={() => void sendJudgePreset(preset)}>
+                      {preset.id === "failover" ? <Icon name="pulse" size={13} /> : <UsdcLogo size={13} />}
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {empty && (
           <div className="connect-ai-row">
