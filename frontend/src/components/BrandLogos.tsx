@@ -1,8 +1,8 @@
 // Official brand-kit vector logos in true brand colors.
 // USDC + ETH: cryptocurrency-icons (official brand geometry). Reactive mark: extracted from reactive.network header SVG (with official gradient). Unichain sparkle: extracted from unichain.org wordmark. Base: official Base brand geometry (#0052FF circle + white bar).
 
-/** Canonical USDC brand mark — single reusable component backed by the official SVG asset at /icons/usdc.svg.
- *  Every USDC badge/icon in the app must render through this component. */
+/** Canonical USDC brand mark — single reusable component backed by the official brand asset at /icons/usdc.png
+ *  (the exact user-supplied Circle logo). Every USDC badge/icon in the app must render through this component. */
 export function UsdcLogo({ size = 36, className = "" }: { size?: number; className?: string }) {
   return (
     <img
