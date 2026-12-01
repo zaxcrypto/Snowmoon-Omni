@@ -33,6 +33,20 @@ interface RuleState {
   mode: string;
   lastTaskId?: string;
   createdAt: string;
+  splitLegs?: SplitLegState[];
+}
+interface SplitLegState {
+  key?: string;
+  percent: number;
+  amount?: string;
+  action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND";
+  src?: "base-sepolia" | "unichain-sepolia";
+  dst?: "base-sepolia" | "unichain-sepolia";
+  recipient?: string;
+  ensName?: string;
+  retained?: boolean;
+  verified?: boolean;
+  delivery?: { tx?: string; verified?: boolean };
 }
 interface RunState {
   ruleId: string;
@@ -54,6 +68,18 @@ interface Checkpoint {
   mint?: { tx?: string };
   delivery?: { tx?: string; verified?: boolean };
   settle?: { tx?: string; verified?: boolean };
+  split?: {
+    totalAmount?: string;
+    legs?: SplitLegState[];
+    bridge?: {
+      src?: "base-sepolia" | "unichain-sepolia";
+      dst?: "base-sepolia" | "unichain-sepolia";
+      amount?: string;
+      approve?: { tx?: string };
+      burn?: { tx?: string };
+      mint?: { tx?: string };
+    };
+  };
 }
 interface ProofLoop { kind: string; reactiveTx?: string; callbackTx?: string; latency?: { totalReactiveLoopSec?: number } }
 
@@ -90,12 +116,13 @@ function Mark({ icon, children }: { icon?: React.ReactNode; children: React.Reac
   return <span className="xt-mark">{icon}{children}</span>;
 }
 
-type StepStatus = "done" | "active" | "error";
+type StepStatus = "done" | "active" | "error" | "pending";
 
 interface Step {
   key: string;
   status: StepStatus;
   content: React.ReactNode;
+  children?: Step[];
 }
 interface Group {
   key: string;
@@ -115,7 +142,14 @@ function StepRow({ step }: { step: Step }) {
         {step.status === "active" && <AiOrb />}
         {step.status === "error" && <span className="xt-err-badge">!</span>}
       </span>
-      <div className="xt-step-text">{step.content}</div>
+      <div className="xt-step-text">
+        {step.content}
+        {step.children?.length ? (
+          <div className="xt-step-children">
+            {step.children.map((child) => <StepRow key={child.key} step={child} />)}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -224,7 +258,14 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
   const dstLabel = srcIsUni ? "Base Sepolia" : "Unichain Sepolia";
   const dstTx = srcIsUni ? baseTx : uniTx;
   const srcTx = srcIsUni ? uniTx : baseTx;
-  const isBridge = rule.actionType === "BRIDGE_AND_SEND";
+  const splitLegs = cp?.split?.legs?.length ? cp.split.legs : (rule.splitLegs ?? []);
+  const splitMode = splitLegs.length > 0;
+  const splitBridge = cp?.split?.bridge;
+  const hasBridgeLeg = splitLegs.some((leg) => leg.action === "BRIDGE_AND_SEND");
+  const isBridge = splitMode ? hasBridgeLeg : rule.actionType === "BRIDGE_AND_SEND";
+  const txForChain = (chain?: string) => chain === "unichain-sepolia" ? uniTx : baseTx;
+  const logoForChain = (chain?: string) => chain === "unichain-sepolia" ? brand.unichain : brand.base;
+  const labelForChain = (chain?: string) => chain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
   const execAmount = run?.execAmount && Number(run.execAmount) > 0 ? `${run.execAmount} USDC`
     : rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
   const settleLoop = loops.find((l) => l.kind === "autoRelease");
@@ -236,7 +277,7 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
 
   // ── Ordered milestones. Progressive streaming: only reached (done) steps render,
   //    plus exactly one frontier step rendered active — future steps stay hidden. ──
-  interface MS { key: string; group: string; done: boolean; active: boolean; error?: boolean; content: React.ReactNode }
+  interface MS { key: string; group: string; done: boolean; active: boolean; error?: boolean; content: React.ReactNode; children?: Step[] }
   const ms: MS[] = [];
 
   ms.push({
@@ -260,15 +301,20 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
     </>,
   });
 
-  const burnDone = stages.has("BURN_VERIFIED") || !!cp?.burn?.tx;
-  const attestDone = stages.has("ATTESTATION_READY") || stages.has("MINT_VERIFIED") || !!cp?.mint?.tx;
-  const mintDone = stages.has("MINT_VERIFIED") || !!cp?.mint?.tx;
+  const burnTx = cp?.burn?.tx ?? splitBridge?.burn?.tx;
+  const mintTx = cp?.mint?.tx ?? splitBridge?.mint?.tx;
+  const bridgeAmountText = splitMode
+    ? splitBridge?.amount ? `${splitBridge.amount} USDC` : `${splitLegs.filter((leg) => leg.action === "BRIDGE_AND_SEND").reduce((sum, leg) => sum + leg.percent, 0)}% allocation`
+    : execAmount;
+  const burnDone = stages.has("BURN_VERIFIED") || !!burnTx;
+  const attestDone = stages.has("ATTESTATION_READY") || stages.has("MINT_VERIFIED") || !!mintTx;
+  const mintDone = stages.has("MINT_VERIFIED") || !!mintTx;
   if (isBridge) {
     ms.push({
       key: "burn", group: "g2", done: burnDone, active: fired && !burnDone && !runError && (stages.has("ESCROW_LOCKED") || !!lockTx),
       error: runError && !burnDone && (stages.has("ESCROW_LOCKED") || !!lockTx),
-      content: <><Mark icon={brand.circle}>CCTP V2</Mark> bridge burn {execAmount} on <Mark icon={srcLogo}>{srcLabel}</Mark>
-        {cp?.burn?.tx && <> · <a className="xt-link" href={srcTx(cp.burn.tx)} target="_blank" rel="noreferrer">{short(cp.burn.tx)} ↗</a></>}
+      content: <><Mark icon={brand.circle}>CCTP V2</Mark> bridge burn {bridgeAmountText} on <Mark icon={srcLogo}>{srcLabel}</Mark>
+        {burnTx && <> · <a className="xt-link" href={srcTx(burnTx)} target="_blank" rel="noreferrer">{short(burnTx)} ↗</a></>}
       </>,
     });
     ms.push({
@@ -278,22 +324,49 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
     ms.push({
       key: "mint", group: "g2", done: mintDone, active: attestDone && !mintDone && !runError,
       content: <>Mint on <Mark icon={dstLogo}>{dstLabel}</Mark>
-        {cp?.mint?.tx && <> · <a className="xt-link" href={dstTx(cp.mint.tx)} target="_blank" rel="noreferrer">{short(cp.mint.tx)} ↗</a></>}
+        {mintTx && <> · <a className="xt-link" href={dstTx(mintTx)} target="_blank" rel="noreferrer">{short(mintTx)} ↗</a></>}
       </>,
     });
-  } else {
+  } else if (!splitMode) {
     ms.push({
       key: "send", group: "g2", done: delivered, active: fired && !delivered && !runError,
       content: <>Direct transfer of {execAmount} on <Mark icon={srcLogo}>{srcLabel}</Mark></>,
     });
   }
-  ms.push({
-    key: "delivery", group: "g2", done: delivered, active: (isBridge ? mintDone : false) && !delivered && !runError,
-    error: runError && !delivered && burnDone,
-    content: <>Delivery of <b>{execAmount}</b> to {rule.ensName ? <Mark icon={brand.ens}>{rule.ensName}</Mark> : <span className="font-mono">{short(rule.resolvedRecipient)}</span>} on <Mark icon={isBridge ? dstLogo : srcLogo}>{isBridge ? dstLabel : srcLabel}</Mark>
-      {cp?.delivery?.tx && <> · <a className="xt-link" href={(isBridge ? dstTx : srcTx)(cp.delivery.tx)} target="_blank" rel="noreferrer">{short(cp.delivery.tx)} ↗</a></>}
-    </>,
-  });
+  if (splitMode) {
+    let childFrontier = false;
+    const childSteps: Step[] = splitLegs.map((leg, index) => {
+      const verified = !!(leg.verified || leg.delivery?.verified || leg.retained);
+      const active = !verified && !childFrontier && fired && (stages.has("ESCROW_LOCKED") || !!lockTx || stages.size > 1);
+      if (active) childFrontier = true;
+      const chain = leg.action === "RETAIN" ? leg.src ?? rule.sourceChain : leg.dst ?? (leg.action === "BRIDGE_AND_SEND" ? (srcIsUni ? "base-sepolia" : "unichain-sepolia") : rule.sourceChain);
+      const amount = leg.amount ? `${leg.amount} USDC` : `${leg.percent}%`;
+      const target = leg.action === "RETAIN"
+        ? <>retained in SnowMoon wallet</>
+        : <>{leg.action === "BRIDGE_AND_SEND" ? "bridged" : "sent"} to {leg.ensName ? <Mark icon={brand.ens}>{leg.ensName}</Mark> : <span className="font-mono">{leg.recipient ? short(leg.recipient) : "recipient"}</span>}</>;
+      return {
+        key: `split-${leg.key ?? index}`,
+        status: verified ? "done" : active ? "active" : "pending",
+        content: <><Mark icon={brand.usdc}>{leg.percent}% · {amount}</Mark> {target} on <Mark icon={logoForChain(chain)}>{labelForChain(chain)}</Mark>
+          {leg.delivery?.tx && <> · <a className="xt-link" href={txForChain(chain)(leg.delivery.tx)} target="_blank" rel="noreferrer">{short(leg.delivery.tx)} ↗</a></>}
+        </>,
+      };
+    });
+    ms.push({
+      key: "delivery", group: "g2", done: delivered, active: (isBridge ? mintDone : fired) && !delivered && !runError,
+      error: runError && !delivered && burnDone,
+      content: <>Atomic multi-split routing of <b>{execAmount}</b> across <b>{splitLegs.length} treasury legs</b></>,
+      children: childSteps,
+    });
+  } else {
+    ms.push({
+      key: "delivery", group: "g2", done: delivered, active: (isBridge ? mintDone : false) && !delivered && !runError,
+      error: runError && !delivered && burnDone,
+      content: <>Delivery of <b>{execAmount}</b> to {rule.ensName ? <Mark icon={brand.ens}>{rule.ensName}</Mark> : <span className="font-mono">{short(rule.resolvedRecipient)}</span>} on <Mark icon={isBridge ? dstLogo : srcLogo}>{isBridge ? dstLabel : srcLabel}</Mark>
+        {cp?.delivery?.tx && <> · <a className="xt-link" href={(isBridge ? dstTx : srcTx)(cp.delivery.tx)} target="_blank" rel="noreferrer">{short(cp.delivery.tx)} ↗</a></>}
+      </>,
+    });
+  }
 
   ms.push({
     key: "settle", group: "g3", done: settled, active: delivered && !settled && !runError,
@@ -314,7 +387,7 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
   // Progressive streaming: walk in order, render done steps, stop after the first active/error frontier.
   const groups: Group[] = [
     { key: "g1", title: "Deposit & Escrow Lock", steps: [] },
-    { key: "g2", title: isBridge ? "Circle CCTP V2 Bridge" : "Direct Transfer", steps: [] },
+    { key: "g2", title: splitMode ? "Multi-Split Treasury Routing" : isBridge ? "Circle CCTP V2 Bridge" : "Direct Transfer", steps: [] },
     { key: "g3", title: "Trustless Settlement & Alert", steps: [] },
   ];
   let frontierHit = false;
@@ -322,7 +395,7 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
     if (frontierHit) break;
     const g = groups.find((x) => x.key === m.group)!;
     if (m.done) {
-      g.steps.push({ key: m.key, status: "done", content: m.content });
+      g.steps.push({ key: m.key, status: "done", content: m.content, ...(m.children ? { children: m.children } : {}) });
     } else if (m.error) {
       g.steps.push({
         key: m.key, status: "error",
@@ -330,7 +403,7 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
       });
       frontierHit = true;
     } else if (m.active) {
-      g.steps.push({ key: m.key, status: "active", content: m.content });
+      g.steps.push({ key: m.key, status: "active", content: m.content, ...(m.children ? { children: m.children } : {}) });
       frontierHit = true;
     } else {
       // not reached and not the designated active frontier: treat as frontier if nothing is done yet beyond it
@@ -365,7 +438,7 @@ export function AutomationTree({ ruleId, createdAt, onTerminal }: { ruleId: stri
   }
   const visibleGroups = groups.filter((g) => g.steps.length > 0);
 
-  const titleAction = isBridge ? `Executing Cross-Chain Bridge` : `Executing Direct Transfer`;
+  const titleAction = splitMode ? `Executing Multi-Split Treasury Routing` : isBridge ? `Executing Cross-Chain Bridge` : `Executing Direct Transfer`;
   const headLabel = complete
     ? `Completed${completedSec != null ? ` in ${fmtElapsed(completedSec)}` : ""}`
     : runError ? "Execution failed"

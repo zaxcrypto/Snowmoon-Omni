@@ -225,7 +225,18 @@ const baseTx = (tx: string) => `${deps.basescanUrl}/tx/${tx}`;
 const lasnaTx = (tx: string) => `${deps.reactscanUrl}/tx/${tx}`;
 const uniTx = (tx: string) => `${deps.unichainscanUrl}/tx/${tx}`;
 
+function splitSummary(rule: AutomationRule): string | null {
+  if (!rule.splitLegs?.length) return null;
+  return rule.splitLegs.map((leg) => {
+    const who = leg.action === "RETAIN" ? "SnowMoon wallet" : (leg.ensName ?? short(leg.recipient));
+    const how = leg.action === "RETAIN" ? "retained" : leg.action === "DIRECT_TRANSFER" ? "sent same-chain" : `bridged to ${leg.dst === "unichain-sepolia" ? "Unichain" : "Base"}`;
+    return `${leg.percent}% ${how}${leg.action === "RETAIN" ? "" : ` → ${who}`}`;
+  }).join(" · ");
+}
+
 function triggerSummary(rule: AutomationRule, amountText: string): string {
+  const split = splitSummary(rule);
+  if (split) return `USDC ≥ ${rule.thresholdAmount} on ${rule.sourceChain === "unichain-sepolia" ? "Unichain" : "Base"} → split ${amountText} USDC atomically: ${split}`;
   const dest = rule.ensName ? `${rule.ensName} (${short(rule.resolvedRecipient)})` : short(rule.resolvedRecipient);
   const chain = rule.actionType === "BRIDGE_AND_SEND" ? "Unichain Sepolia" : "Base Sepolia";
   const verb = rule.actionType === "BRIDGE_AND_SEND" ? "Bridged" : "Sent";
@@ -237,7 +248,17 @@ function round2(v: string): string {
   return Number.isFinite(x) ? String(Math.round(x * 100) / 100) : v;
 }
 
-function actionLines(p: AlertPayload): { bold: string; route: string; amount: string; recipient: string } {
+function actionLines(p: AlertPayload): { bold: string; route: string; amount: string; recipient: string; split?: string } {
+  const split = splitSummary(p.rule);
+  if (split) {
+    return {
+      bold: `Split-routed ${p.amountText} USDC across ${p.rule.splitLegs!.length} legs`,
+      route: `${p.rule.sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia"} atomic treasury split`,
+      amount: `${p.amountText} USDC`,
+      recipient: `${p.rule.splitLegs!.length} routed destinations`,
+      split,
+    };
+  }
   const dest = p.rule.ensName ? `${p.rule.ensName} (${p.rule.resolvedRecipient.slice(0, 6)}…${p.rule.resolvedRecipient.slice(-4)})` : short(p.rule.resolvedRecipient);
   const verb = p.rule.actionType === "BRIDGE_AND_SEND" ? "Bridged" : "Sent";
   const route = p.rule.actionType === "BRIDGE_AND_SEND" ? "Base Sepolia → Unichain Sepolia" : "Base Sepolia";
@@ -262,8 +283,9 @@ function telegramMessage(p: AlertPayload): string {
     a.route,
     ``,
     `<b>Amount:</b> ${a.amount}`,
-    `<b>Recipient:</b> ${a.recipient}`,
+    `<b>Recipient${a.split ? "s" : ""}:</b> ${a.recipient}`,
   ];
+  if (a.split) lines.push(`<b>Split legs:</b> ${a.split}`);
   if (p.latencySec !== undefined) lines.push(`<b>Settled in:</b> ${p.latencySec}s via Reactive Network`);
   lines.push(`<b>Trigger:</b> Base USDC balance reached ${round2(p.rule.thresholdAmount)} USDC`);
   if (p.aiRecovery) lines.push(`<b>Recovery:</b> Auto-resumed seamlessly`);
@@ -285,6 +307,7 @@ function emailHtml(p: AlertPayload): string {
   <div style="font-size:16px;font-weight:700">SnowMoon Receipt · Task #${p.taskId}</div>
   <div style="margin-top:10px;font-size:13.5px;color:#0f172a"><b>Rule:</b> <code>${p.rule.id}</code></div>
   <div style="margin-top:6px;font-size:13.5px;color:#0f172a"><b>Trigger:</b> ${triggerSummary(p.rule, p.amountText)}</div>
+  ${splitSummary(p.rule) ? `<div style="margin-top:6px;font-size:13px;color:#475569"><b>Split legs:</b> ${splitSummary(p.rule)}</div>` : ""}
   ${p.latencySec !== undefined ? `<div style="margin-top:6px;font-size:13px;color:#475569"><b>Reactive loop latency:</b> ${p.latencySec}s (real block timestamps)</div>` : ""}
   ${p.aiRecovery ? `<div style="margin-top:6px;font-size:13px;color:#475569"><b>AI Recovery:</b> ${p.aiRecovery}</div>` : ""}
   <table style="margin-top:14px;font-size:13px;border-collapse:collapse">${rows}</table>

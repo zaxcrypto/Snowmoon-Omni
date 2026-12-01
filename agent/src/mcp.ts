@@ -617,9 +617,15 @@ export function mountMcp(deps: McpDeps) {
         triggerType: z.enum(["BALANCE_ABOVE", "INCOMING_TRANSFER_ABOVE"]).describe("BALANCE_ABOVE: fire when the wallet balance passes the threshold; INCOMING_TRANSFER_ABOVE: fire when a single deposit is at least the threshold."),
         thresholdAmount: z.string().describe("USDC decimal string, minimum 0.5 — e.g. \"50\" for production, down to \"0.5\" for testing."),
         actionType: z.enum(["BRIDGE_AND_SEND", "DIRECT_TRANSFER"]).describe("BRIDGE_AND_SEND: CCTP V2 bridge from the source chain to the other chain (Base ↔ Unichain) then deliver; DIRECT_TRANSFER: same-chain send on Base Sepolia."),
-        amountMode: z.enum(["EXCESS_ABOVE_THRESHOLD", "FIXED_AMOUNT", "FULL_BALANCE"]).describe("How much to move when the rule fires."),
+        amountMode: z.enum(["EXCESS_ABOVE_THRESHOLD", "FIXED_AMOUNT", "FULL_BALANCE", "DEPOSIT_AMOUNT"]).describe("How much to move when the rule fires. DEPOSIT_AMOUNT routes the exact incoming deposit and requires INCOMING_TRANSFER_ABOVE."),
         fixedAmount: z.string().optional().describe("Required for FIXED_AMOUNT — decimal string, e.g. \"0.15\"."),
-        recipientInput: z.string().describe("0x… address OR a real ENS name (e.g. vitalik.eth) — resolved live on Ethereum mainnet; creation fails cleanly if it does not resolve."),
+        recipientInput: z.string().optional().describe("0x… address OR a real ENS name (e.g. vitalik.eth) — resolved live on Ethereum mainnet; required unless splits are supplied."),
+        splits: z.array(z.object({
+          percent: z.number().describe("Leg percentage; all legs must total exactly 100."),
+          action: z.enum(["RETAIN", "DIRECT_TRANSFER", "BRIDGE_AND_SEND"]).describe("RETAIN keeps this percentage in the SnowMoon wallet on the source chain; DIRECT_TRANSFER sends same-chain; BRIDGE_AND_SEND routes it through CCTP V2 to the destination chain."),
+          recipientInput: z.string().optional().describe("Required for transfer/bridge legs: 0x address or ENS name resolved on Ethereum mainnet."),
+          dst: z.enum(["base-sepolia", "unichain-sepolia"]).optional().describe("Destination for BRIDGE_AND_SEND legs; defaults to the opposite chain."),
+        })).optional().describe("Optional 2-8 percentage-routed legs executed atomically in one escrow workflow. Percentages must total exactly 100."),
         mode: z.enum(["ONE_TIME", "RECURRING"]).describe("ONE_TIME completes after one successful run; RECURRING keeps firing with the cooldown."),
         cooldownSeconds: z.number().optional().describe("Minimum seconds between runs (min 60, default 3600)."),
         maxSingleTxCap: z.string().optional().describe("Safety cap per execution in USDC (default \"1\")."),
@@ -633,10 +639,24 @@ export function mountMcp(deps: McpDeps) {
         const result = await deps.rules.create(owner, args as Record<string, unknown>);
         if (!result.ok) return fail(`**Rule rejected** — ${result.error}`);
         const r = result.rule as Record<string, unknown>;
+        const srcKey = (args as { sourceChain?: string }).sourceChain === "unichain-sepolia" ? "unichain-sepolia" : "base-sepolia";
+        const srcLabel = srcKey === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia";
+        const dstLabel = srcKey === "base-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
+        const amountText = args.amountMode === "FIXED_AMOUNT" ? `**${args.fixedAmount} USDC**` : args.amountMode === "FULL_BALANCE" ? "the full balance" : args.amountMode === "DEPOSIT_AMOUNT" ? "the exact incoming deposit" : "the excess above threshold";
+        const splits = Array.isArray(r.splitLegs) ? r.splitLegs as { percent: number; action: string; amount?: string; recipient?: string; ensName?: string }[] : [];
+        const splitSummary = splits.length
+          ? splits.map((leg, index) => `  ${index + 1}. **${leg.percent}%** — ${leg.action === "RETAIN" ? `retain in the SnowMoon wallet on ${srcLabel}` : `${leg.action === "DIRECT_TRANSFER" ? `transfer on ${srcLabel}` : `bridge to ${dstLabel}`} for \`${leg.recipient}\`${leg.ensName ? ` (ENS: ${leg.ensName})` : ""}`}`).join("\n")
+          : "";
+        const thenText = splits.length
+          ? `split ${amountText} atomically across ${splits.length} treasury legs:\n${splitSummary}`
+          : `${args.actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} ${amountText} ${args.actionType === "BRIDGE_AND_SEND" ? `to ${dstLabel}` : `on ${srcLabel}`} for \`${r.resolvedRecipient}\`${r.ensName ? ` (ENS: ${r.ensName})` : ""}`;
         return text(`### Automation rule armed \u2014 ${r.id}\n` +
-          `- When: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on ${(args as { sourceChain?: string }).sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia"}\n` +
-          `- Then: ${args.actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} ${args.amountMode === "FIXED_AMOUNT" ? `**${args.fixedAmount} USDC**` : args.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above threshold"} ${(() => { const src = (args as { sourceChain?: string }).sourceChain === "unichain-sepolia" ? "unichain-sepolia" : "base-sepolia"; const dst = src === "base-sepolia" ? "Unichain Sepolia" : "Base Sepolia"; const srcLabel = src === "base-sepolia" ? "Base Sepolia" : "Unichain Sepolia"; return args.actionType === "BRIDGE_AND_SEND" ? `to ${dst}` : `on ${srcLabel}`; })()} for \`${r.resolvedRecipient}\`${r.ensName ? ` (ENS: ${r.ensName})` : ""}\n` +
-          `- Mode: ${args.mode} · cap ${String((r as { maxSingleTxCap?: string }).maxSingleTxCap ?? args.maxSingleTxCap ?? "1")} USDC/tx · cooldown ${args.cooldownSeconds ?? 3600}s\n` +
+          `- Trigger: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on ${srcLabel}\n` +
+          `- Then: ${thenText}\n` +
+          `- ENS/Recipients: ${splits.length ? splits.filter((leg) => leg.recipient).map((leg) => `\`${leg.ensName ?? leg.recipient}\``).join(" · ") : `\`${r.ensName ?? r.resolvedRecipient}\``}\n` +
+          `- Max Single Tx Cap: **${String((r as { maxSingleTxCap?: string }).maxSingleTxCap ?? args.maxSingleTxCap ?? "1")} USDC**\n` +
+          `- Cooldown: **${args.cooldownSeconds ?? 3600}s** · Mode: ${args.mode}\n` +
+          `- Watchdog Escrow: **0.01 USDC** locked only when the rule fires\n` +
           `- Status: **ACTIVE** — the Lasna watcher subscription is armed on-chain; the rule survives redeploys and fires autonomously days or weeks later.` +
           (deps.notifyNote ? await deps.notifyNote(owner) : ""));
       } catch (e) { return fail(`Rule creation failed: ${errMsg(e).slice(0, 240)}`); }
@@ -654,7 +674,10 @@ export function mountMcp(deps: McpDeps) {
         const lines = rules.map((r) => {
           const pct = typeof r.progressPct === "number" ? ` · ${r.progressPct}% of threshold` : "";
           const task = typeof r.lastTaskId === "string" ? ` · last run task #${r.lastTaskId}` : "";
-          return `- **${r.id}** [${r.status}] ${r.triggerType} ${r.thresholdAmount} USDC → ${r.actionType} ${r.amountMode === "FIXED_AMOUNT" ? `${r.fixedAmount} USDC` : r.amountMode} to \`${r.resolvedRecipient}\`${r.ensName ? ` (${r.ensName})` : ""} · balance ${r.liveBalance ?? "?"} USDC${pct} · runs ${r.executionCount}${task}`;
+          const splitText = Array.isArray(r.splitLegs) && r.splitLegs.length
+            ? `split across ${r.splitLegs.length} legs (${r.splitLegs.map((leg: { percent: number; action: string }) => `${leg.percent}% ${leg.action === "RETAIN" ? "retain" : leg.action === "DIRECT_TRANSFER" ? "direct" : "bridge"}`).join(" · ")})`
+            : `${r.actionType} ${r.amountMode === "FIXED_AMOUNT" ? `${r.fixedAmount} USDC` : r.amountMode} to \`${r.resolvedRecipient}\`${r.ensName ? ` (${r.ensName})` : ""}`;
+          return `- **${r.id}** [${r.status}] ${r.triggerType} ${r.thresholdAmount} USDC → ${splitText} · balance ${r.liveBalance ?? "?"} USDC${pct} · runs ${r.executionCount}${task}`;
         });
         return text(`### Automation rules (${rules.length})\n` + lines.join("\n"));
       } catch (e) { return fail(`Listing failed: ${errMsg(e).slice(0, 200)}`); }

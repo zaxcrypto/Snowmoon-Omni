@@ -15,7 +15,7 @@ interface Rule {
   triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
   thresholdAmount: string;
   actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
-  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
   fixedAmount?: string;
   recipientInput: string;
   resolvedRecipient: string;
@@ -29,6 +29,7 @@ interface Rule {
   liveBalance?: string;
   progressPct?: number;
   createdAt: string;
+  splitLegs?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipient?: string; ensName?: string; dst?: string }[];
 }
 
 interface Run {
@@ -55,12 +56,22 @@ const srcShort = (rule: Rule) => rule.sourceChain === "unichain-sepolia" ? "Unic
 const dstShort = (rule: Rule) => rule.sourceChain === "unichain-sepolia" ? "Base" : "Unichain";
 
 function ruleSummary(rule: Rule): React.ReactNode {
-  const amount = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : "excess";
+  const amount = rule.amountMode === "FIXED_AMOUNT" ? `${rule.fixedAmount} USDC` : rule.amountMode === "FULL_BALANCE" ? "full balance" : rule.amountMode === "DEPOSIT_AMOUNT" ? "deposit" : "excess";
   return (
     <>
       When {srcShort(rule)} USDC {rule.triggerType === "BALANCE_ABOVE" ? "reaches" : "deposit hits"} <b>{rule.thresholdAmount}</b>
-      {" → "}{rule.actionType === "BRIDGE_AND_SEND" ? <>Bridge <b>{amount}</b> to {dstShort(rule)}</> : <>Send <b>{amount}</b> on {srcShort(rule)}</>}
-      {" → "}{rule.ensName ? <b>{rule.ensName} </b> : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+      {rule.splitLegs?.length ? (
+        <>{" → "}Split <b>{amount}</b>: {rule.splitLegs.map((leg, index) => (
+          <span key={`${leg.percent}-${index}`}>
+            {index > 0 ? " · " : ""}<b>{leg.percent}%</b> {leg.action === "RETAIN" ? "keep" : leg.action === "DIRECT_TRANSFER" ? "send" : "bridge"}{leg.recipient ? <> → {leg.ensName ? <b>{leg.ensName}</b> : <span className="font-mono text-muted">{short(leg.recipient)}</span>}</> : ""}
+          </span>
+        ))}</>
+      ) : (
+        <>
+          {" → "}{rule.actionType === "BRIDGE_AND_SEND" ? <>Bridge <b>{amount}</b> to {dstShort(rule)}</> : <>Send <b>{amount}</b> on {srcShort(rule)}</>}
+          {" → "}{rule.ensName ? <b>{rule.ensName} </b> : ""}<span className="font-mono text-muted">{short(rule.resolvedRecipient)}</span>
+        </>
+      )}
     </>
   );
 }

@@ -9,7 +9,7 @@ import { friendlyWalletError, useAddBaseChain, useEnsureBaseChain, useSignMessag
 import { usdcAbi } from "@/lib/abi";
 import { MINT_AMOUNT } from "@/lib/config";
 import { formatUsdc, shortAddr } from "@/lib/format";
-import { circleSetupMessage, useCircleUserWallet, useTx, useUsdc } from "@/lib/hooks";
+import { circleSetupMessage, reactiveOffline, useAgentStatus, useCircleUserWallet, useReactiveMcp, useTx, useUsdc } from "@/lib/hooks";
 import { useNetwork } from "@/lib/network-provider";
 import { McpModal } from "./McpModal";
 import { Icon } from "./Icons";
@@ -299,6 +299,16 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
   owner?: string;
   onDisconnect: () => void;
 }) {
+  const { profile } = useNetwork();
+  const agentStatus = useAgentStatus();
+  const reactiveMcp = useReactiveMcp();
+  const lasnaHealth = reactiveMcp.data?.networks.lasna ?? reactiveMcp.data?.current;
+  const watchdogArmed = !!lasnaHealth && !reactiveOffline(lasnaHealth) && !lasnaHealth.error;
+  const reserveReact = lasnaHealth?.balanceReact ?? lreact ?? "0";
+  const primaryBeat = agentStatus.data?.primaryAlive === true;
+  const backupBeat = agentStatus.data?.backupAlive === true;
+  const primaryQuarantined = agentStatus.data?.agentDetails?.primary.quarantined === true;
+  const backupQuarantined = agentStatus.data?.agentDetails?.backup.quarantined === true;
   const sendPrompt = (asset: "usdc" | "eth" | "react", chainLabel: string) => () => {
     if (!owner) return;
     const chainWord = chainLabel.toLowerCase().startsWith("base") ? "base" : chainLabel.toLowerCase().startsWith("reactive") ? "on reactive lasna" : "unichain";
@@ -353,6 +363,27 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
             secondary="Gas"
             onSend={owner ? sendPrompt("react", "Reactive Lasna") : undefined} />
         )}
+      </div>
+      <div className="cw-watchdog" aria-label="Reactive Watchdog status">
+        <div className="cw-watchdog-head">
+          <span className="cw-watchdog-title"><ReactLogo size={15} /> Reactive Watchdog</span>
+          <span className={`cw-watchdog-state${watchdogArmed ? " is-armed" : ""}`}>{watchdogArmed ? "Armed" : "Checking"}</span>
+        </div>
+        <div className="cw-watchdog-meta">
+          <span>Lasna 5318007</span>
+          <span>{trimDecimals(reserveReact, 4)} lREACT reserve</span>
+          <span>
+            Primary <i className={`cw-hb${primaryBeat && !primaryQuarantined ? " on" : ""}`} /> · Backup <i className={`cw-hb${backupBeat && !backupQuarantined ? " on" : ""}`} />
+          </span>
+          {typeof lasnaHealth?.activeSubscriptions === "number" && <span>{lasnaHealth.activeSubscriptions} active subs</span>}
+        </div>
+        <div className="cw-proof-links" aria-label="Three-chain proof explorer links">
+          <a href={`${profile.basescanUrl}/address/${address}`} target="_blank" rel="noreferrer"><BaseLogo size={12} /> Base ↗</a>
+          <span>→</span>
+          <a href={`${profile.reactscanUrl}/address/0xfb4a932AcA48BA48e0E2ff6650d9360E68C92f48`} target="_blank" rel="noreferrer"><ReactLogo size={12} /> Lasna ↗</a>
+          <span>→</span>
+          <a href={`https://unichain-sepolia.blockscout.com/address/${address}`} target="_blank" rel="noreferrer"><UnichainLogo size={12} /> Unichain ↗</a>
+        </div>
       </div>
       <div className="cw-copy-wrap">
         <button className="cw-copy-btn" onClick={copyAddress}>

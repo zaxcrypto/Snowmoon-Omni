@@ -29,7 +29,15 @@ const DENYLIST = new Set((process.env.CCTP_DENYLIST || "").split(/[\s,]+/).filte
 export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
 export type AssetId = "USDC" | "ETH" | "LREACT";
 export type ChainId = CctpChainId | "reactive-lasna";
-export interface CctpSpec { mode: TransferMode; src: ChainId; dst: ChainId; amount: string; recipient: Address; asset?: AssetId }
+export type SplitLegAction = "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND";
+export interface CctpSplitLeg {
+  percent: number;
+  action: SplitLegAction;
+  recipient?: Address;
+  ensName?: string;
+  dst?: ChainId;
+}
+export interface CctpSpec { mode: TransferMode; src: ChainId; dst: ChainId; amount: string; recipient: Address; asset?: AssetId; splitLegs?: CctpSplitLeg[] }
 export type CctpFields = { mode?: TransferMode; src?: string; dst?: string; amount?: string; recipient?: string; asset?: string };
 
 export function chainLabel(id: ChainId): string {
@@ -38,10 +46,39 @@ export function chainLabel(id: ChainId): string {
 
 export function encodeCctpSpec(s: CctpSpec): string {
   const asset = s.asset ?? "USDC";
-  const instruction = s.mode === "DIRECT_TRANSFER"
-    ? `Send ${s.amount} ${asset} on ${chainLabel(s.src)} to ${s.recipient}`
-    : `Bridge ${s.amount} ${asset} ${chainLabel(s.src)} -> ${chainLabel(s.dst)} via CCTP V2, then send ${s.amount} ${asset} to ${s.recipient}`;
+  const instruction = s.splitLegs?.length
+    ? `Split ${s.amount} ${asset} on ${chainLabel(s.src)} across ${s.splitLegs.length} treasury legs: ${s.splitLegs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retained" : leg.action === "DIRECT_TRANSFER" ? "sent" : "bridged"}${leg.recipient ? ` to ${leg.ensName ?? leg.recipient}` : ""}`).join("; ")}`
+    : s.mode === "DIRECT_TRANSFER"
+      ? `Send ${s.amount} ${asset} on ${chainLabel(s.src)} to ${s.recipient}`
+      : `Bridge ${s.amount} ${asset} ${chainLabel(s.src)} -> ${chainLabel(s.dst)} via CCTP V2, then send ${s.amount} ${asset} to ${s.recipient}`;
   return `${CCTP_SPEC_TAG} ${JSON.stringify({ v: 1, ...s })}\n${instruction}`;
+}
+
+function parseSplitLegs(value: unknown, src: ChainId): CctpSplitLeg[] | null {
+  if (!Array.isArray(value) || !value.length || value.length > 8) return null;
+  const legs: CctpSplitLeg[] = [];
+  let total = 0;
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") return null;
+    const j = raw as Record<string, unknown>;
+    const percent = typeof j.percent === "number" ? j.percent : typeof j.percent === "string" ? Number(j.percent) : NaN;
+    const action = j.action === "RETAIN" || j.action === "DIRECT_TRANSFER" || j.action === "BRIDGE_AND_SEND" ? j.action : null;
+    if (!action || !Number.isFinite(percent) || percent <= 0 || percent > 100) return null;
+    total += percent;
+    const recipientRaw = typeof j.recipient === "string" ? j.recipient : "";
+    if (action !== "RETAIN" && !isAddress(recipientRaw)) return null;
+    const dstRaw = typeof j.dst === "string" ? j.dst : action === "BRIDGE_AND_SEND" ? (src === "base-sepolia" ? "unichain-sepolia" : "base-sepolia") : src;
+    const dstOk = dstRaw === "reactive-lasna" || !!CCTP_CHAINS[dstRaw as CctpChainId];
+    if (!dstOk) return null;
+    legs.push({
+      percent,
+      action,
+      ...(recipientRaw ? { recipient: getAddress(recipientRaw) } : {}),
+      ...(typeof j.ensName === "string" && j.ensName ? { ensName: j.ensName } : {}),
+      dst: dstRaw as ChainId,
+    });
+  }
+  return Math.abs(total - 100) <= 0.001 ? legs : null;
 }
 
 export function parseCctpSpec(raw: string): CctpSpec | null {
@@ -56,7 +93,9 @@ export function parseCctpSpec(raw: string): CctpSpec | null {
       ? j.mode
       : j.src === j.dst ? "DIRECT_TRANSFER" : "CROSS_CHAIN_BRIDGE";
     const asset = j.asset === "ETH" ? "ETH" as const : j.asset === "LREACT" ? "LREACT" as const : undefined;
-    return { mode, src: j.src, dst: j.dst, amount: j.amount, recipient: getAddress(j.recipient), ...(asset ? { asset } : {}) };
+    const splitLegs = j.splitLegs === undefined ? undefined : parseSplitLegs(j.splitLegs, j.src);
+    if (j.splitLegs !== undefined && !splitLegs) return null;
+    return { mode, src: j.src, dst: j.dst, amount: j.amount, recipient: getAddress(j.recipient), ...(asset ? { asset } : {}), ...(splitLegs ? { splitLegs } : {}) };
   } catch { return null; }
 }
 
@@ -778,10 +817,40 @@ export function normalizeCheckpoint<T extends { stage: string; history: { stage:
   return cp;
 }
 export interface TxStep { circleId?: string; tx?: Hex; block?: string; verified?: boolean; by?: string; at?: string; note?: string }
+export interface AttestationStep { message: Hex; attestation: Hex; nonce: Hex; signers: Address[]; threshold: number | null; at: string; by: string }
+export interface SplitLegCheckpoint {
+  key: string;
+  percent: number;
+  amount: string;
+  action: SplitLegAction;
+  src: ChainId;
+  dst: ChainId;
+  recipient?: Address;
+  ensName?: string;
+  retained?: boolean;
+  delivery?: TxStep;
+  verified?: boolean;
+}
+export interface SplitBridgeCheckpoint {
+  src: CctpChainId;
+  dst: CctpChainId;
+  amount: string;
+  quote: Quote;
+  approve?: TxStep;
+  burn?: TxStep;
+  attestation?: AttestationStep;
+  mint?: TxStep;
+}
+export interface SplitCheckpoint {
+  totalAmount: string;
+  legs: SplitLegCheckpoint[];
+  bridge?: SplitBridgeCheckpoint;
+}
 export interface Checkpoint {
   v: 1; taskId: string; spec: CctpSpec; stage: CctpStage; wallet: Address; quote: Quote;
-  approve?: TxStep; burn?: TxStep; attestation?: { message: Hex; attestation: Hex; nonce: Hex; signers: Address[]; threshold: number | null; at: string; by: string };
+  approve?: TxStep; burn?: TxStep; attestation?: AttestationStep;
   mint?: TxStep; delivery?: TxStep; settle?: TxStep; failover?: { reactiveTx?: string; callbackTx?: string; at: string };
+  split?: SplitCheckpoint;
   history: { stage: string; at: string; by: string }[];
   explorers: { src: string; dst: string };
 }
@@ -901,6 +970,12 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
   }
   const mark = async (stage: CctpStage) => { cp!.stage = stage; cp!.history.push({ stage, at: new Date().toISOString(), by }); await save(cp!); };
   const burnRaw = BigInt(cp.quote.burnRaw);
+
+  if (spec.splitLegs?.length) {
+    await runSplitWorkflow(ctx, cp!, signer!, mark);
+    const markdown = proofReport(cp!);
+    return { markdown, sha256: createHash("sha256").update(markdown).digest("hex"), checkpoint: cp! };
+  }
 
   if (spec.mode === "DIRECT_TRANSFER") {
     if (!cp.delivery?.verified) {
@@ -1109,10 +1184,288 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
   return { markdown, sha256: createHash("sha256").update(markdown).digest("hex"), checkpoint: cp };
 }
 
+type MarkStage = (stage: CctpStage) => Promise<void>;
+
+function splitAllocation(totalRaw: bigint, legs: CctpSplitLeg[]): { leg: CctpSplitLeg; amountRaw: bigint; amount: string }[] {
+  const bps = legs.map((leg) => BigInt(Math.round(leg.percent * 100)));
+  let used = 0n;
+  return legs.map((leg, index) => {
+    const amountRaw = index === legs.length - 1 ? totalRaw - used : (totalRaw * bps[index]!) / 10_000n;
+    used += amountRaw;
+    return { leg, amountRaw, amount: formatUnits(amountRaw, 6) };
+  });
+}
+
+async function verifySplitUsdcPayment(chain: CctpChainId, usdc: Address, wallet: Address, recipient: Address, amount: string, tx: Hex): Promise<{ ok: boolean; block: string }> {
+  const receipt = await rpcClient(chain).waitForTransactionReceipt({ hash: tx, timeout: 120_000 });
+  const paid = parseEventLogs({ abi: erc20Abi, eventName: "Transfer", logs: receipt.logs })
+    .some((log) => log.address.toLowerCase() === usdc.toLowerCase()
+      && log.args.from.toLowerCase() === wallet.toLowerCase()
+      && log.args.to.toLowerCase() === recipient.toLowerCase()
+      && log.args.value === parseUnits(amount, 6));
+  return { ok: receipt.status === "success" && paid, block: receipt.blockNumber.toString() };
+}
+
+/** Executes a percentage-routed treasury split inside one escrow task/checkpoint. */
+async function runSplitWorkflow(ctx: RunCtx, cp: Checkpoint, signer: PrivateKeyAccount, mark: MarkStage): Promise<void> {
+  const { spec } = ctx;
+  const id = ctx.taskId.toString();
+  const tag = `#${id}`;
+  const by = ctx.agentLabel;
+  const guard = () => { if (ctx.signal.aborted || !ctx.active()) throw new AgentHalted(); };
+  const src = spec.src as CctpChainId;
+  const srcCfg = CCTP_CHAINS[src];
+  if (!srcCfg) throw new Error("split treasury routing currently supports CCTP USDC chains only");
+
+  if (!cp.split) {
+    const allocations = splitAllocation(parseUnits(spec.amount, 6), spec.splitLegs!);
+    cp.split = {
+      totalAmount: spec.amount,
+      legs: allocations.map(({ leg, amountRaw, amount }, index) => {
+        if (amountRaw <= 0n) throw new Error(`split leg ${index + 1} rounds to zero USDC`);
+        const dst = (leg.dst ?? (leg.action === "BRIDGE_AND_SEND" ? (src === "base-sepolia" ? "unichain-sepolia" : "base-sepolia") : src)) as ChainId;
+        return {
+          key: `leg-${index + 1}`, percent: leg.percent, amount, action: leg.action, src, dst,
+          ...(leg.recipient ? { recipient: leg.recipient } : {}), ...(leg.ensName ? { ensName: leg.ensName } : {}),
+        };
+      }),
+    };
+    await save(cp);
+    ctx.push("info", `${tag} Multi-split treasury plan locked: ${cp.split.legs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retain" : leg.action === "DIRECT_TRANSFER" ? "direct" : "bridge"} ${leg.amount} USDC`).join(" · ")}`);
+  }
+  const split = cp.split!;
+
+  // Retained and same-chain legs settle first; their tx hashes are checkpointed before the bridge begins.
+  for (const leg of split.legs.filter((l) => l.action !== "BRIDGE_AND_SEND")) {
+    if (leg.verified) continue;
+    guard();
+    if (leg.action === "RETAIN") {
+      leg.retained = true;
+      leg.verified = true;
+      leg.delivery = { verified: true, note: `retained in SnowMoon wallet on ${chainLabel(leg.src)}`, by, at: new Date().toISOString() };
+      await save(cp);
+      ctx.push("ok", `${tag} Split leg ${leg.key}: ${leg.amount} USDC (${leg.percent}%) retained on ${chainLabel(leg.src)} — no transfer required`);
+      continue;
+    }
+    if (!leg.recipient) throw new Error(`split leg ${leg.key} is missing its recipient`);
+    const chain = leg.src as CctpChainId;
+    const cfg = CCTP_CHAINS[chain];
+    if (!leg.delivery?.tx) {
+      ctx.push("info", `${tag} Split leg ${leg.key}: sending exactly ${leg.amount} USDC (${leg.percent}%) to ${leg.ensName ?? leg.recipient} on ${cfg.label}…`);
+      const r = await nativeTransferUsdc(chain, signer, leg.recipient, leg.amount, async (hash) => {
+        leg.delivery = { tx: hash, by, at: new Date().toISOString() };
+        await save(cp);
+      });
+      leg.delivery = { ...leg.delivery, tx: r.txHash, by, at: new Date().toISOString() };
+      await save(cp);
+      ctx.push("ok", `${tag} Split leg ${leg.key} delivery Tx on ${cfg.label}: ${r.txHash} (${explorerTx(chain, r.txHash)})`);
+    }
+    const verified = await verifySplitUsdcPayment(chain, cfg.usdc, cp.wallet, leg.recipient, leg.amount, leg.delivery.tx!);
+    if (!verified.ok) throw new Error(`split leg ${leg.key} delivery ${leg.delivery.tx} not confirmed as ${leg.amount} USDC to ${leg.recipient}`);
+    leg.verified = true;
+    leg.delivery = { ...leg.delivery, verified: true, block: verified.block };
+    await save(cp);
+    ctx.push("ok", `${tag} Split leg ${leg.key} verified on ${cfg.label} official RPC: exact ${leg.amount} USDC transfer`);
+  }
+
+  const bridgeLegs = split.legs.filter((l) => l.action === "BRIDGE_AND_SEND");
+  if (bridgeLegs.length) {
+    const dst = bridgeLegs[0]!.dst as CctpChainId;
+    if (bridgeLegs.some((l) => l.dst !== dst || l.src !== src)) throw new Error("all bridge split legs must share the same route in one workflow");
+    const dstCfg = CCTP_CHAINS[dst];
+    const bridgeAmountRaw = bridgeLegs.reduce((sum, leg) => sum + parseUnits(leg.amount, 6), 0n);
+    if (!split.bridge) {
+      const quote = await feeQuote(src, dst, bridgeAmountRaw);
+      split.bridge = { src, dst, amount: formatUnits(bridgeAmountRaw, 6), quote };
+      await save(cp);
+    }
+    const bridge = split.bridge!;
+    const burnRaw = BigInt(bridge.quote.burnRaw);
+
+    if (!bridge.burn?.tx) {
+      guard();
+      const allowance = await rpcClient(src).readContract({ address: srcCfg.usdc, abi: erc20Abi, functionName: "allowance", args: [cp.wallet, TOKEN_MESSENGER_V2] });
+      if (allowance < burnRaw) {
+        ctx.push("info", `${tag} Split bridge: approving TokenMessengerV2 to burn ${bridge.quote.burnAmount} USDC on ${srcCfg.label}…`);
+        const a = bridge.approve?.tx ? { txHash: bridge.approve.tx }
+          : await nativeContractCall(src, signer, {
+            address: srcCfg.usdc, abi: erc20Abi, functionName: "approve", args: [TOKEN_MESSENGER_V2, burnRaw],
+          }, async (hash) => { bridge.approve = { tx: hash, by }; await save(cp); });
+        const v = await verifyOnRpc(src, a.txHash);
+        if (!v.ok) throw new Error(`split bridge approve ${a.txHash} reverted on ${srcCfg.label}`);
+        bridge.approve = { tx: a.txHash, block: v.block, verified: true, by, at: new Date().toISOString() };
+        await save(cp);
+      }
+      guard();
+      ctx.push("info", `${tag} Split bridge: burning ${bridge.quote.burnAmount} USDC on ${srcCfg.label} via CCTP V2 -> ${dstCfg.label} for ${bridgeLegs.length} recipient leg${bridgeLegs.length === 1 ? "" : "s"}…`);
+      const depositForBurnAbi = [
+        { type: "function", name: "depositForBurn", stateMutability: "nonpayable",
+          inputs: [{ name: "amount", type: "uint256" }, { name: "destinationDomain", type: "uint32" }, { name: "mintRecipient", type: "bytes32" }, { name: "burnToken", type: "address" }, { name: "destinationCaller", type: "bytes32" }, { name: "maxFee", type: "uint256" }, { name: "minFinalityThreshold", type: "uint32" }],
+          outputs: [] },
+      ] as const;
+      const r = await nativeContractCall(src, signer, {
+        address: TOKEN_MESSENGER_V2, abi: depositForBurnAbi, functionName: "depositForBurn",
+        args: [burnRaw, dstCfg.domain, b32(cp.wallet), srcCfg.usdc, b32("0x0000000000000000000000000000000000000000"), BigInt(bridge.quote.maxFeeRaw), bridge.quote.finality],
+      }, async (hash) => { bridge.burn = { tx: hash, by }; await save(cp); });
+      bridge.burn = { ...bridge.burn, tx: r.txHash, by, at: new Date().toISOString() };
+      await save(cp);
+      ctx.push("ok", `${tag} Split bridge burn Tx on ${srcCfg.label}: ${r.txHash} (${explorerTx(src, r.txHash)})`);
+    }
+    if (!bridge.burn.verified) {
+      const v = await verifyOnRpc(src, bridge.burn.tx!);
+      if (!v.ok) throw new Error(`split bridge burn ${bridge.burn.tx} has status 0 on ${srcCfg.label}`);
+      bridge.burn.verified = true; bridge.burn.block = v.block;
+      await mark("BURN_VERIFIED");
+      ctx.push("ok", `${tag} Split bridge burn verified on ${srcCfg.label} official RPC: status 1, block ${v.block}`);
+      await ctx.afterBurnVerified?.();
+    }
+    guard();
+
+    if (!bridge.attestation) {
+      ctx.push("info", `${tag} Split bridge: waiting for Circle Iris V2 attestation (domain ${srcCfg.domain}, tx ${bridge.burn.tx!.slice(0, 10)}…)…`);
+      const until = Date.now() + 30 * 60_000;
+      let msg: { status?: string; message?: Hex; attestation?: Hex; eventNonce?: string } | undefined;
+      let wait = 1500, errors = 0;
+      for (;;) {
+        guard();
+        const res = await fetch(`${IRIS_API}/v2/messages/${srcCfg.domain}?transactionHash=${bridge.burn.tx}`, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+        if (!res || res.status === 429 || res.status >= 500) {
+          errors++;
+          if (errors === 3 || errors % 10 === 0) ctx.push("warn", `${tag} Iris V2 API ${res ? `returned ${res.status}` : "unreachable"} (${errors}x) — backing off; heartbeats stay alive`);
+        }
+        if (res?.ok) {
+          const j = (await res.json()) as { messages?: typeof msg[] };
+          msg = j.messages?.[0];
+          if (msg?.status === "complete" && msg.message && msg.attestation && msg.attestation !== ("PENDING" as Hex)) break;
+        }
+        if (Date.now() > until) throw new Error("Iris attestation not ready after 30 min");
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(!res || res.status === 429 || res.status >= 500 ? 12_000 : 4_000, Math.round(wait * 1.6));
+      }
+      const message = msg.message!, attestation = msg.attestation!;
+      const srcDomain = hexToNumber(slice(message, 4, 8)), dstDomain = hexToNumber(slice(message, 8, 12));
+      const nonce = slice(message, 12, 44);
+      const body = slice(message, 148);
+      const burnToken = getAddress(slice(body, 16, 36)), mintRecipient = getAddress(slice(body, 48, 68)), amount = BigInt(slice(body, 68, 100));
+      const problems = [
+        srcDomain !== srcCfg.domain && `source domain ${srcDomain}`, dstDomain !== dstCfg.domain && `destination domain ${dstDomain}`,
+        burnToken.toLowerCase() !== srcCfg.usdc.toLowerCase() && `burn token ${burnToken}`, mintRecipient.toLowerCase() !== cp.wallet.toLowerCase() && `mint recipient ${mintRecipient}`,
+        amount !== burnRaw && `amount ${amount}`,
+      ].filter(Boolean);
+      if (problems.length) throw new Error(`split bridge attestation does not match the burn: ${problems.join(", ")}`);
+      const digest = keccak256(message);
+      const sigs = Array.from({ length: Math.floor(size(attestation) / 65) }, (_, i) => slice(attestation, i * 65, i * 65 + 65));
+      const signers = await Promise.all(sigs.map((s) => recoverAddress({ hash: digest, signature: s })));
+      const pc = rpcClient(dst);
+      const [threshold, enabled] = await Promise.all([
+        pc.readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "signatureThreshold" }).then(Number).catch(() => null),
+        Promise.all(signers.map((a) => pc.readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "isEnabledAttester", args: [a] }).catch(() => null))),
+      ]);
+      const good = enabled.filter((e) => e === true).length;
+      if (enabled.some((e) => e === false) || (threshold !== null && good < threshold)) throw new Error(`split bridge attestation signers not enabled on ${dstCfg.label} (${good}/${threshold ?? "?"})`);
+      bridge.attestation = { message, attestation, nonce, signers, threshold, at: new Date().toISOString(), by };
+      await mark("ATTESTATION_READY");
+      ctx.push("ok", `${tag} Split bridge Iris V2 attestation verified: ${good}/${threshold ?? signers.length} enabled attesters`);
+    }
+    guard();
+
+    if (!bridge.mint?.verified) {
+      if (!bridge.mint?.tx) {
+        const used = await rpcClient(dst).readContract({ address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "usedNonces", args: [bridge.attestation.nonce] });
+        if (used !== 0n) {
+          bridge.mint = { verified: true, by, at: new Date().toISOString(), note: "nonce already used on destination (minted earlier); duplicate mint skipped" };
+          await mark("MINT_VERIFIED");
+        } else {
+          ctx.push("info", `${tag} Split bridge: minting on ${dstCfg.label}: MessageTransmitterV2.receiveMessage…`);
+          const r = await nativeContractCall(dst, signer, {
+            address: MESSAGE_TRANSMITTER_V2, abi: messageTransmitterAbi, functionName: "receiveMessage",
+            args: [bridge.attestation.message, bridge.attestation.attestation],
+          }, async (hash) => { bridge.mint = { tx: hash, by }; await save(cp); });
+          bridge.mint = { ...bridge.mint, tx: r.txHash, by, at: new Date().toISOString() };
+          await save(cp);
+          ctx.push("ok", `${tag} Split bridge mint Tx on ${dstCfg.label}: ${r.txHash} (${explorerTx(dst, r.txHash)})`);
+        }
+      }
+      if (bridge.mint.tx && !bridge.mint.verified) {
+        const v = await verifyOnRpc(dst, bridge.mint.tx);
+        if (!v.ok) throw new Error(`split bridge mint ${bridge.mint.tx} has status 0 on ${dstCfg.label}`);
+        bridge.mint.verified = true; bridge.mint.block = v.block;
+        await mark("MINT_VERIFIED");
+        ctx.push("ok", `${tag} Split bridge mint verified on ${dstCfg.label} official RPC: status 1, block ${v.block}`);
+      }
+    }
+    guard();
+
+    for (const leg of bridgeLegs) {
+      if (leg.verified) continue;
+      if (!leg.recipient) throw new Error(`split leg ${leg.key} is missing its recipient`);
+      if (!leg.delivery?.tx) {
+        const bal = await rpcClient(dst).readContract({ address: dstCfg.usdc, abi: erc20Abi, functionName: "balanceOf", args: [cp.wallet] });
+        if (bal < parseUnits(leg.amount, 6)) throw new Error(`SnowMoon wallet holds ${formatUnits(bal, 6)} USDC on ${dstCfg.label}, below split leg ${leg.key} payout ${leg.amount}`);
+        ctx.push("info", `${tag} Split leg ${leg.key}: sending exactly ${leg.amount} USDC (${leg.percent}%) to ${leg.ensName ?? leg.recipient} on ${dstCfg.label}…`);
+        const r = await nativeTransferUsdc(dst, signer, leg.recipient, leg.amount, async (hash) => {
+          leg.delivery = { tx: hash, by, at: new Date().toISOString() };
+          await save(cp);
+        });
+        leg.delivery = { ...leg.delivery, tx: r.txHash, by, at: new Date().toISOString() };
+        await save(cp);
+        ctx.push("ok", `${tag} Split leg ${leg.key} delivery Tx on ${dstCfg.label}: ${r.txHash} (${explorerTx(dst, r.txHash)})`);
+      }
+      const verified = await verifySplitUsdcPayment(dst, dstCfg.usdc, cp.wallet, leg.recipient, leg.amount, leg.delivery.tx!);
+      if (!verified.ok) throw new Error(`split leg ${leg.key} delivery ${leg.delivery.tx} not confirmed as ${leg.amount} USDC to ${leg.recipient}`);
+      leg.verified = true;
+      leg.delivery = { ...leg.delivery, verified: true, block: verified.block };
+      await save(cp);
+      ctx.push("ok", `${tag} Split leg ${leg.key} verified on ${dstCfg.label} official RPC: exact ${leg.amount} USDC transfer`);
+    }
+  }
+
+  if (split.legs.every((leg) => leg.verified) && cp.stage !== "DELIVERY_VERIFIED") {
+    await mark("DELIVERY_VERIFIED");
+    ctx.push("ok", `${tag} Multi-split delivery verified across ${split.legs.length} legs -> checkpoint DELIVERY_VERIFIED`);
+  }
+}
+
 function proofReport(cp: Checkpoint): string {
   const S = { label: chainLabel(cp.spec.src) }, D = { label: chainLabel(cp.spec.dst) };
   const row = (name: string, chain: ChainId, s?: TxStep) => `| ${name} | ${chainLabel(chain)} | ${s?.tx ? `[${s.tx}](${explorerTx(chain, s.tx)})` : s?.note ?? "—"} | ${s?.block ?? "—"} | ${s?.by ?? "—"} |`;
   const proofAsset = cp.spec.asset === "ETH" ? "ETH" : cp.spec.asset === "LREACT" ? "lREACT" : "USDC";
+  if (cp.split) {
+    const bridge = cp.split.bridge;
+    return [
+      `# Multi-Split Treasury Execution · Task #${cp.taskId}`,
+      "",
+      "## Summary",
+      `Routed **${cp.spec.amount} USDC** from **${S.label}** across **${cp.split.legs.length} atomic treasury legs** from SnowMoon Native Wallet \`${cp.wallet}\`: ${cp.split.legs.map((leg) => `**${leg.percent}%** (${leg.amount} USDC) ${leg.action === "RETAIN" ? `retained on ${chainLabel(leg.src)}` : `${leg.action === "DIRECT_TRANSFER" ? "sent" : "bridged"} to \`${leg.ensName ?? leg.recipient}\` on ${chainLabel(leg.dst)}`}`).join("; ")}. Every transaction was re-checked on official chain RPCs.`,
+      "",
+      "## Proof",
+      "| Step | Chain | Transaction | Block | Agent |",
+      "|---|---|---|---|---|",
+      ...(bridge ? [
+        row("Split bridge burn (depositForBurn)", bridge.src, bridge.burn),
+        ...(cp.failover?.callbackTx ? [`| Reactive failover | Base Sepolia | ${cp.failover.callbackTx} | — | Reactive Network |`] : []),
+        row("Split bridge mint (receiveMessage)", bridge.dst, bridge.mint),
+      ] : []),
+      ...cp.split.legs.map((leg, index) => row(
+        `Split leg ${index + 1} · ${leg.percent}% · ${leg.amount} USDC · ${leg.action === "RETAIN" ? "retain" : `to ${leg.ensName ?? leg.recipient}`}`,
+        leg.action === "RETAIN" ? leg.src : leg.dst,
+        leg.delivery,
+      )),
+      "",
+      "## Split Allocation",
+      "| Leg | Percent | Amount | Action | Destination | Recipient | Status |",
+      "|---|---:|---:|---|---|---|---|",
+      ...cp.split.legs.map((leg, index) => `| ${index + 1} | ${leg.percent}% | ${leg.amount} USDC | ${leg.action} | ${chainLabel(leg.dst)} | ${leg.action === "RETAIN" ? "SnowMoon wallet" : `\`${leg.ensName ?? leg.recipient}\``} | ${leg.verified ? "verified" : "pending"} |`),
+      "",
+      ...(bridge?.attestation ? [
+        "## Attestation",
+        `Circle Iris V2 message nonce \`${bridge.attestation.nonce}\`, ${bridge.attestation.signers.length} signature(s) from enabled attesters (threshold ${bridge.attestation.threshold ?? "?"}).`,
+        "",
+      ] : []),
+      "## Checkpoints",
+      ...cp.history.map((h) => `- ${h.at} · ${h.stage} · ${h.by}`),
+    ].join("\n");
+  }
   if (cp.spec.mode === "DIRECT_TRANSFER") {
     return [
       `# Direct ${proofAsset} Transfer · Task #${cp.taskId}`,

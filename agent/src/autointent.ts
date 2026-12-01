@@ -18,9 +18,15 @@ export interface AutomationExtraction {
   triggerType?: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
   thresholdAmount?: string;
   actionType?: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
-  amountMode?: "FIXED_AMOUNT" | "EXCESS_ABOVE_THRESHOLD" | "FULL_BALANCE";
+  amountMode?: "FIXED_AMOUNT" | "EXCESS_ABOVE_THRESHOLD" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
   fixedAmount?: string | null;
   recipientInput?: string;
+  splits?: {
+    percent: number;
+    action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND";
+    recipientInput?: string;
+    dst?: "base-sepolia" | "unichain-sepolia";
+  }[];
   mode?: "ONE_TIME" | "RECURRING";
   sourceChain?: "base-sepolia" | "unichain-sepolia";
   notifyTelegram?: boolean;
@@ -41,9 +47,10 @@ Extract into this exact JSON shape:
   "triggerType": "BALANCE_ABOVE" or "INCOMING_TRANSFER_ABOVE",
   "thresholdAmount": decimal string in USDC,
   "actionType": "BRIDGE_AND_SEND" or "DIRECT_TRANSFER",
-  "amountMode": "FIXED_AMOUNT" or "EXCESS_ABOVE_THRESHOLD" or "FULL_BALANCE",
+  "amountMode": "FIXED_AMOUNT" or "EXCESS_ABOVE_THRESHOLD" or "FULL_BALANCE" or "DEPOSIT_AMOUNT",
   "fixedAmount": decimal string or null,
-  "recipientInput": destination 0x address or ENS name exactly as written,
+  "recipientInput": destination 0x address or ENS name exactly as written or null,
+  "splits": null or an array of 2-8 legs shaped {"percent": number, "action": "RETAIN"|"DIRECT_TRANSFER"|"BRIDGE_AND_SEND", "recipientInput": "0x... or ENS or null", "dst": "base-sepolia"|"unichain-sepolia"|null},
   "mode": "ONE_TIME" or "RECURRING",
   "sourceChain": "base-sepolia" or "unichain-sepolia",
   "notifyTelegram": boolean,
@@ -55,7 +62,8 @@ Rules:
 - isAutomation is true only when the user wants a persistent FUTURE rule that fires automatically when a condition hits, not an immediate one-time transfer.
 - BALANCE_ABOVE fires when total wallet balance passes the threshold; INCOMING_TRANSFER_ABOVE fires when a single deposit of at least the threshold arrives. Default BALANCE_ABOVE unless the user clearly describes a single incoming payment.
 - BRIDGE_AND_SEND moves funds cross-chain to Unichain Sepolia and delivers to the recipient; DIRECT_TRANSFER sends same-chain on Base Sepolia. Default BRIDGE_AND_SEND when "bridge" is mentioned, DIRECT_TRANSFER for plain same-chain sends.
-- If a specific amount to move is stated, use FIXED_AMOUNT with that amount in fixedAmount. "Everything" or "all" means FULL_BALANCE. "The excess" or "whatever is above" means EXCESS_ABOVE_THRESHOLD.
+- If a specific amount to move is stated, use FIXED_AMOUNT with that amount in fixedAmount. "Everything" or "all" means FULL_BALANCE. "The excess" or "whatever is above" means EXCESS_ABOVE_THRESHOLD. For a rule that explicitly routes/splits the incoming deposit itself, use DEPOSIT_AMOUNT.
+- When the user asks for a percentage split, populate splits and make percentages total exactly 100. Use RETAIN for the portion kept in the SnowMoon wallet on the source chain. Use BRIDGE_AND_SEND for portions bridged cross-chain. recipientInput may be null only when it clearly means the owner's own SnowMoon wallet; otherwise preserve the exact 0x/ENS recipient.
 - ONE_TIME unless the user says recurring, ongoing, or every time.
 - sourceChain: the chain whose USDC balance/deposits the rule watches. Default "base-sepolia" unless the user explicitly names Unichain as the source (e.g. "when my Unichain USDC reaches...", "bridge from Unichain to Base").
 - BRIDGE_AND_SEND bridges in the direction implied by the source chain: base-sepolia source delivers on Unichain Sepolia, unichain-sepolia source delivers on Base Sepolia.

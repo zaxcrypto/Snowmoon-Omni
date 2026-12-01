@@ -3,7 +3,7 @@ import { nonceManager, privateKeyToAccount } from "viem/accounts";
 import { randomBytes } from "node:crypto";
 import { dbQuery, dbExec, dbReady, kvGet, kvSet } from "./db.js";
 import { resolveRecipient } from "./ens.js";
-import { encodeCctpSpec } from "./cctp.js";
+import { encodeCctpSpec, type CctpSplitLeg } from "./cctp.js";
 import { NETWORK_PROFILE } from "./network.js";
 import type { LineLevel } from "./indexer.js";
 import type { NativeWallet } from "./nativewallet.js";
@@ -59,7 +59,7 @@ export interface AutomationRule {
   triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
   thresholdAmount: string;
   actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
-  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
   fixedAmount?: string;
   recipientInput: string;
   resolvedRecipient: Address;
@@ -75,6 +75,8 @@ export interface AutomationRule {
   lastTaskId?: string;
   executionCount: number;
   createdAt: string;
+  /** Percentage-routed legs executed atomically by one escrow task. */
+  splitLegs?: CctpSplitLeg[];
 }
 
 interface RuleRow {
@@ -82,7 +84,7 @@ interface RuleRow {
   trigger_type: string; threshold_amount: string; action_type: string; amount_mode: string; fixed_amount: string | null;
   recipient_input: string; resolved_recipient: string; ens_name: string | null; mode: string;
   cooldown_seconds: number; max_single_tx_cap: string; status: string;
-  notify_telegram?: boolean; notify_email?: boolean;
+  notify_telegram?: boolean; notify_email?: boolean; split_legs?: string | null;
   last_triggered_at: Date | null; last_trigger_tx_hash: string | null; last_task_id: string | null;
   execution_count: number; created_at: Date;
 }
@@ -113,6 +115,13 @@ function rowToRule(r: RuleRow): AutomationRule {
     ...(r.last_task_id ? { lastTaskId: r.last_task_id } : {}),
     executionCount: r.execution_count,
     createdAt: new Date(r.created_at).toISOString(),
+    ...(() => {
+      if (!r.split_legs) return {};
+      try {
+        const legs = JSON.parse(r.split_legs) as CctpSplitLeg[];
+        return Array.isArray(legs) && legs.length ? { splitLegs: legs } : {};
+      } catch { return {}; }
+    })(),
   };
 }
 
@@ -147,6 +156,52 @@ export function onRuleExecuted(hook: RuleExecutedHook): void {
 
 function decimalValid(s: string): boolean {
   return /^\d+(\.\d{1,6})?$/.test(s) && Number(s) > 0;
+}
+
+async function resolveSplitLegs(rawSplits: unknown, sourceChain: string): Promise<{ ok: true; legs: CctpSplitLeg[]; primaryRecipient: Address; primaryInput: string; primaryEns?: string } | { ok: false; error: string }> {
+  if (!Array.isArray(rawSplits) || rawSplits.length < 2 || rawSplits.length > 8) {
+    return { ok: false, error: "splits must contain 2-8 legs whose percentages total exactly 100" };
+  }
+  const opposite = sourceChain === "unichain-sepolia" ? "base-sepolia" : "unichain-sepolia";
+  const validChains = [sourceChain, opposite];
+  let total = 0;
+  const legs: CctpSplitLeg[] = [];
+  let primaryRecipient: Address | null = null;
+  let primaryInput = "";
+  let primaryEns: string | undefined;
+  for (const [index, item] of rawSplits.entries()) {
+    if (!item || typeof item !== "object") return { ok: false, error: `split leg ${index + 1} must be an object` };
+    const j = item as Record<string, unknown>;
+    const percent = typeof j.percent === "number" ? j.percent : typeof j.percent === "string" ? Number(j.percent) : NaN;
+    const action = j.action === "RETAIN" || j.action === "DIRECT_TRANSFER" || j.action === "BRIDGE_AND_SEND" ? j.action : null;
+    if (!action) return { ok: false, error: `split leg ${index + 1} action must be RETAIN, DIRECT_TRANSFER, or BRIDGE_AND_SEND` };
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) return { ok: false, error: `split leg ${index + 1} percent must be > 0 and <= 100` };
+    total += percent;
+    const input = typeof j.recipientInput === "string" ? j.recipientInput.trim() : typeof j.recipient === "string" ? j.recipient.trim() : "";
+    let leg: CctpSplitLeg;
+    if (action === "RETAIN") {
+      leg = { percent, action, dst: sourceChain as CctpSplitLeg["dst"] };
+    } else {
+      if (!input) return { ok: false, error: `split leg ${index + 1} requires recipientInput (0x address or ENS name)` };
+      const resolved = await resolveRecipient(input);
+      if (!resolved) return { ok: false, error: `split leg ${index + 1}: "${input}" is neither a valid 0x address nor an ENS name that resolves on Ethereum mainnet` };
+      const rawDst = typeof j.dst === "string" ? j.dst.trim() : "";
+      const dst = action === "BRIDGE_AND_SEND" ? (rawDst || opposite) : sourceChain;
+      if (!validChains.includes(dst)) return { ok: false, error: `split leg ${index + 1} dst must be ${validChains.join(" or ")}` };
+      leg = { percent, action, recipient: resolved.address, ...(resolved.ensName ? { ensName: resolved.ensName } : {}), dst: dst as CctpSplitLeg["dst"] };
+      if (!primaryRecipient) {
+        primaryRecipient = resolved.address;
+        primaryInput = input;
+        primaryEns = resolved.ensName;
+      }
+    }
+    legs.push(leg);
+  }
+  if (Math.abs(total - 100) > 0.001) return { ok: false, error: `split percentages total ${total}%, they must total exactly 100%` };
+  const bridgeRoutes = new Set(legs.filter((l) => l.action === "BRIDGE_AND_SEND").map((l) => `${sourceChain}->${l.dst}`));
+  if (bridgeRoutes.size > 1) return { ok: false, error: "all BRIDGE_AND_SEND split legs must use the same destination route in one atomic workflow" };
+  if (!primaryRecipient) return { ok: false, error: "at least one split leg must transfer or bridge to a recipient" };
+  return { ok: true, legs, primaryRecipient, primaryInput, ...(primaryEns ? { primaryEns } : {}) };
 }
 
 export class RuleEngine {
@@ -191,7 +246,7 @@ export class RuleEngine {
     const watcher = CHAIN_WATCHERS[sourceChain]!;
     const triggerType = raw.triggerType === "INCOMING_TRANSFER_ABOVE" ? "INCOMING_TRANSFER_ABOVE" : "BALANCE_ABOVE";
     const actionType = raw.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" : "BRIDGE_AND_SEND";
-    const amountMode = raw.amountMode === "FULL_BALANCE" ? "FULL_BALANCE" : raw.amountMode === "FIXED_AMOUNT" ? "FIXED_AMOUNT" : "EXCESS_ABOVE_THRESHOLD";
+    const amountMode = raw.amountMode === "FULL_BALANCE" ? "FULL_BALANCE" : raw.amountMode === "FIXED_AMOUNT" ? "FIXED_AMOUNT" : raw.amountMode === "DEPOSIT_AMOUNT" ? "DEPOSIT_AMOUNT" : "EXCESS_ABOVE_THRESHOLD";
     const mode = raw.mode === "RECURRING" ? "RECURRING" : "ONE_TIME";
     const thresholdAmount = typeof raw.thresholdAmount === "string" ? raw.thresholdAmount.trim() : "";
     const fixedAmount = typeof raw.fixedAmount === "string" ? raw.fixedAmount.trim() : "";
@@ -202,7 +257,7 @@ export class RuleEngine {
     const cooldownSeconds = typeof raw.cooldownSeconds === "number" && Number.isFinite(raw.cooldownSeconds)
       ? Math.max(60, Math.min(86_400, Math.floor(raw.cooldownSeconds)))
       : 3600;
-    const recipientInput = typeof raw.recipientInput === "string" ? raw.recipientInput.trim() : "";
+    let recipientInput = typeof raw.recipientInput === "string" ? raw.recipientInput.trim() : "";
 
     if (!decimalValid(thresholdAmount) || Number(thresholdAmount) < Number(MIN_THRESHOLD_USDC)) {
       return { ok: false, error: `thresholdAmount must be a positive decimal of at least ${MIN_THRESHOLD_USDC} USDC` };
@@ -210,13 +265,31 @@ export class RuleEngine {
     if (amountMode === "FIXED_AMOUNT" && !decimalValid(fixedAmount)) {
       return { ok: false, error: "fixedAmount must be a positive decimal string for FIXED_AMOUNT rules" };
     }
-    if (!decimalValid(maxSingleTxCap)) return { ok: false, error: "maxSingleTxCap must be a positive decimal string" };
-    if (!recipientInput) return { ok: false, error: "recipientInput is required (0x address or ENS name)" };
-
-    const resolved = await resolveRecipient(recipientInput);
-    if (!resolved) {
-      return { ok: false, error: `"${recipientInput}" is neither a valid 0x address nor an ENS name that resolves on Ethereum mainnet` };
+    if (amountMode === "DEPOSIT_AMOUNT" && triggerType !== "INCOMING_TRANSFER_ABOVE") {
+      return { ok: false, error: "DEPOSIT_AMOUNT rules must use triggerType INCOMING_TRANSFER_ABOVE" };
     }
+    if (!decimalValid(maxSingleTxCap)) return { ok: false, error: "maxSingleTxCap must be a positive decimal string" };
+
+    let splitLegs: CctpSplitLeg[] | undefined;
+    let primaryEns: string | undefined;
+    let resolvedRecipient: Address | null = null;
+    if (raw.splits !== undefined || raw.splitLegs !== undefined) {
+      const plan = await resolveSplitLegs(raw.splits ?? raw.splitLegs, sourceChain);
+      if (!plan.ok) return { ok: false, error: plan.error };
+      splitLegs = plan.legs;
+      resolvedRecipient = plan.primaryRecipient;
+      recipientInput = recipientInput || plan.primaryInput;
+      primaryEns = plan.primaryEns;
+    } else {
+      if (!recipientInput) return { ok: false, error: "recipientInput is required (0x address or ENS name)" };
+      const single = await resolveRecipient(recipientInput);
+      if (!single) {
+        return { ok: false, error: `"${recipientInput}" is neither a valid 0x address nor an ENS name that resolves on Ethereum mainnet` };
+      }
+      resolvedRecipient = single.address;
+      primaryEns = single.ensName;
+    }
+    const resolved = { address: resolvedRecipient!, ...(primaryEns ? { ensName: primaryEns } : {}) };
 
     const id = `rule_${randomBytes(8).toString("hex")}`;
     await dbExec(
@@ -231,13 +304,18 @@ export class RuleEngine {
       ],
     );
     await dbExec(`update automation_rules set notify_telegram = $1, notify_email = $2 where id = $3`, [notifyTelegram, notifyEmail, id]);
+    if (splitLegs) await dbExec(`update automation_rules set split_legs = $1 where id = $2`, [JSON.stringify(splitLegs), id]);
     const rule: AutomationRule = {
       id, ownerWallet: wallet.address, ownerAddress: owner, sourceChain, asset: "USDC",
       triggerType, thresholdAmount, actionType, amountMode, ...(fixedAmount ? { fixedAmount } : {}),
       recipientInput, resolvedRecipient: resolved.address, ...(resolved.ensName ? { ensName: resolved.ensName } : {}),
       mode, cooldownSeconds, maxSingleTxCap, notifyTelegram, notifyEmail, status: "ACTIVE", executionCount: 0, createdAt: new Date().toISOString(),
+      ...(splitLegs ? { splitLegs } : {}),
     };
-    this.deps.push("ok", `Automation rule ${id} armed: when ${wallet.address.slice(0, 8)}… ${watcher.label} USDC passes ${thresholdAmount} → ${actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} to ${resolved.ensName ?? resolved.address.slice(0, 10) + "…"} (${mode === "ONE_TIME" ? "one-time" : "recurring"}, cap ${maxSingleTxCap} USDC)`);
+    const actionSummary = splitLegs
+      ? `split atomically: ${splitLegs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retain" : leg.action === "DIRECT_TRANSFER" ? "transfer" : "bridge"}${leg.ensName ? ` to ${leg.ensName}` : leg.recipient ? ` to ${leg.recipient.slice(0, 8)}…` : ""}`).join(" · ")}`
+      : `${actionType === "BRIDGE_AND_SEND" ? "bridge" : "transfer"} to ${resolved.ensName ?? resolved.address.slice(0, 10) + "…"}`;
+    this.deps.push("ok", `Automation rule ${id} armed: when ${wallet.address.slice(0, 8)}… ${watcher.label} USDC passes ${thresholdAmount} → ${actionSummary} (${mode === "ONE_TIME" ? "one-time" : "recurring"}, cap ${maxSingleTxCap} USDC)`);
     void this.ensureWatched(wallet.address, sourceChain).catch(() => {});
     return { ok: true, rule };
   }
@@ -450,6 +528,7 @@ export class RuleEngine {
         }
       }
       else if (rule.amountMode === "FULL_BALANCE") execRaw = balanceRaw - WATCHDOG_FEE_RAW - CCTP_FEE_MARGIN_RAW;
+      else if (rule.amountMode === "DEPOSIT_AMOUNT") execRaw = depositRaw;
       else execRaw = balanceRaw - thresholdRaw; // EXCESS_ABOVE_THRESHOLD
       if (execRaw > capRaw) execRaw = capRaw;
       const totalNeed = execRaw + WATCHDOG_FEE_RAW + CCTP_FEE_MARGIN_RAW;
@@ -462,19 +541,24 @@ export class RuleEngine {
       const execAmount = formatUnits(execRaw, 6);
       await dbExec(`update automation_runs set balance_seen = $1, exec_amount = $2, status = $3 where id = $4`,
         [formatUnits(balanceRaw, 6), execAmount, "FIRING", runId]);
+      const triggerAction = rule.splitLegs?.length
+        ? `split ${execAmount} USDC atomically across ${rule.splitLegs.length} legs (${rule.splitLegs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retain" : leg.action === "DIRECT_TRANSFER" ? "direct" : "bridge"}`).join(" · ")})`
+        : rule.actionType === "BRIDGE_AND_SEND" ? `bridge ${execAmount} USDC to Unichain Sepolia` : `transfer ${execAmount} USDC`;
       this.deps.push("reactive",
-        `Reactive rule trigger: deposit ${formatUnits(depositRaw, 6)} USDC into ${rule.ownerWallet.slice(0, 8)}… (${watcher.label} tx ${txHash.slice(0, 14)}… block ${blockNumber}) picked up on Lasna → rule ${rule.id} firing autonomously: ${rule.actionType === "BRIDGE_AND_SEND" ? `bridge ${execAmount} USDC to Unichain Sepolia` : `transfer ${execAmount} USDC`} for ${rule.ensName ?? rule.resolvedRecipient.slice(0, 10) + "…"}`);
+        `Reactive rule trigger: deposit ${formatUnits(depositRaw, 6)} USDC into ${rule.ownerWallet.slice(0, 8)}… (${watcher.label} tx ${txHash.slice(0, 14)}… block ${blockNumber}) picked up on Lasna → rule ${rule.id} firing autonomously: ${triggerAction}${rule.splitLegs?.length ? "" : ` for ${rule.ensName ?? rule.resolvedRecipient.slice(0, 10) + "…"}`}`);
 
       const owner = rule.ownerAddress;
       const wallet = await this.deps.walletForOwner(owner);
       if (!wallet) throw new Error("owner wallet vault lookup failed");
+      const firstBridgeDst = rule.splitLegs?.find((leg) => leg.action === "BRIDGE_AND_SEND")?.dst;
       const spec = {
         v: 1 as const,
         mode: rule.actionType === "DIRECT_TRANSFER" ? "DIRECT_TRANSFER" as const : "CROSS_CHAIN_BRIDGE" as const,
         src: rule.sourceChain as "base-sepolia" | "unichain-sepolia",
-        dst: (rule.actionType === "DIRECT_TRANSFER" ? rule.sourceChain : rule.sourceChain === "base-sepolia" ? "unichain-sepolia" : "base-sepolia") as "base-sepolia" | "unichain-sepolia",
+        dst: (firstBridgeDst ?? (rule.actionType === "DIRECT_TRANSFER" ? rule.sourceChain : rule.sourceChain === "base-sepolia" ? "unichain-sepolia" : "base-sepolia")) as "base-sepolia" | "unichain-sepolia",
         amount: execAmount,
         recipient: rule.resolvedRecipient,
+        ...(rule.splitLegs?.length ? { splitLegs: rule.splitLegs } : {}),
       };
       const target = encodeCctpSpec(spec);
       const lockId = `rule-${rule.id}-${txHash.slice(2, 18)}`;

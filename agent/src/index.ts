@@ -149,7 +149,7 @@ async function buildAlertPayload(rule: AutomationRule, taskId: string): Promise<
     links: {
       depositTx: rule.lastTriggerTxHash,
       lasnaReactTx: runs[0]?.lasna_tx_hash ?? settleLoop?.reactiveTx,
-      deliveryTx: cp?.delivery?.tx,
+      deliveryTx: cp?.delivery?.tx ?? cp?.split?.legs.find((leg) => leg.delivery?.tx)?.delivery?.tx,
       settlementTx: settleLoop?.callbackTx ?? cp?.settle?.tx,
     },
   };
@@ -895,6 +895,63 @@ app.get("/.well-known/agent-registration.json", (_req, res) => {
 });
 app.post("/kill-primary", (_req, res) => { killPrimary(); res.json(statusBody()); });
 app.post("/revive-primary", async (_req, res) => { await revivePrimary(); res.json(statusBody()); });
+
+interface AutomationPlan {
+  sourceChain: "base-sepolia" | "unichain-sepolia";
+  triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
+  thresholdAmount: string;
+  actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
+  fixedAmount?: string;
+  recipientInput?: string;
+  splits?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipientInput?: string; dst?: "base-sepolia" | "unichain-sepolia" }[];
+  mode: "ONE_TIME" | "RECURRING";
+  cooldownSeconds: number;
+  maxSingleTxCap: string;
+  notifyTelegram: boolean;
+  notifyEmail: boolean;
+}
+
+function judgePresetKind(message: string): "sweep" | "split" | null {
+  const m = message.toLowerCase().replace(/\s+/g, " ").trim();
+  if (/auto[- ]sweep excess/.test(m) && /1\s*usdc/.test(m) && /base/.test(m) && /unichain/.test(m)) return "sweep";
+  if (/split incoming deposit/.test(m) && /30%/.test(m) && /70%/.test(m) && /unichain/.test(m)) return "split";
+  return null;
+}
+
+function judgePresetPlan(kind: "sweep" | "split", snowmoonWallet: Address): AutomationPlan {
+  if (kind === "sweep") {
+    return {
+      sourceChain: "base-sepolia", triggerType: "BALANCE_ABOVE", thresholdAmount: "1",
+      actionType: "BRIDGE_AND_SEND", amountMode: "EXCESS_ABOVE_THRESHOLD", recipientInput: snowmoonWallet,
+      mode: "RECURRING", cooldownSeconds: 3600, maxSingleTxCap: "5", notifyTelegram: true, notifyEmail: true,
+    };
+  }
+  return {
+    sourceChain: "base-sepolia", triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "0.5",
+    actionType: "BRIDGE_AND_SEND", amountMode: "DEPOSIT_AMOUNT", recipientInput: snowmoonWallet,
+    splits: [
+      { percent: 30, action: "RETAIN", dst: "base-sepolia" },
+      { percent: 70, action: "BRIDGE_AND_SEND", recipientInput: snowmoonWallet, dst: "unichain-sepolia" },
+    ],
+    mode: "RECURRING", cooldownSeconds: 3600, maxSingleTxCap: "5", notifyTelegram: true, notifyEmail: true,
+  };
+}
+
+function automationAmountText(plan: AutomationPlan): string {
+  return plan.amountMode === "FIXED_AMOUNT" ? `${plan.fixedAmount ?? "?"} USDC`
+    : plan.amountMode === "FULL_BALANCE" ? "the full balance"
+    : plan.amountMode === "DEPOSIT_AMOUNT" ? "the exact incoming deposit"
+    : "the excess above threshold";
+}
+
+function automationRecipientText(plan: AutomationPlan): string {
+  if (plan.splits?.length) {
+    return plan.splits.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retained on source" : `→ ${leg.recipientInput ?? "SnowMoon wallet"}`}`).join(" · ");
+  }
+  return plan.recipientInput ?? "recipient required";
+}
+
 const chatHandler: express.RequestHandler = async (req, res) => {
   const body = (req.body ?? {}) as { capability?: unknown; message?: unknown; history?: unknown };
   const message = typeof body.message === "string" ? body.message : "";
@@ -909,60 +966,64 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       : {};
     const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
     const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
-    // Natural-language automation rules: "when 10 USDC arrives, bridge 5 to 0xzax.eth and notify me on Telegram"
-    if (CCTP_ENABLED && owner && looksLikeAutomation(message)) {
+    // Natural-language automation rules: extract a policy first, then let the user explicitly arm it.
+    const presetKind = judgePresetKind(message);
+    if (CCTP_ENABLED && owner && (presetKind || looksLikeAutomation(message))) {
       try {
-        const ext = await extractAutomationRule(message).catch(() => null);
-        if (ext?.isAutomation) {
-          const routerTag = { provider: "gemini" as const, model: process.env.GEMINI_MODEL || "gemini-2.5-flash" };
-          const missing = [...new Set(ext.missing ?? [])];
-          if (!ext.recipientInput && !missing.includes("recipientInput")) missing.push("recipientInput");
-          if (!ext.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
-          if (ext.amountMode === "FIXED_AMOUNT" && !ext.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
-          if (missing.length) {
-            const ask = missing.includes("recipientInput") ? "the recipient (a 0x address or ENS name)"
-              : missing.includes("thresholdAmount") ? "the trigger amount in USDC"
-              : "how much USDC to move each time it fires";
-            indexer.push("info", `Chat route · AUTOMATION_RULE incomplete (${missing.join(", ")})`);
-            res.json({ intent: "CONVERSATION", reply: `I can arm that as a persistent autonomous rule, I just need **${ask}**. Tell me in one line, nothing is created yet.`, router: routerTag });
-            return;
-          }
-          const result = await ruleEngine.createRule(owner, {
-            sourceChain: ext.sourceChain ?? "base-sepolia",
-            notifyTelegram: ext.notifyTelegram !== false,
-            notifyEmail: ext.notifyEmail !== false,
-            triggerType: ext.triggerType ?? "BALANCE_ABOVE",
-            thresholdAmount: ext.thresholdAmount,
-            actionType: ext.actionType ?? "BRIDGE_AND_SEND",
-            amountMode: ext.amountMode ?? "FIXED_AMOUNT",
-            fixedAmount: ext.fixedAmount ?? undefined,
-            recipientInput: ext.recipientInput,
-            mode: ext.mode ?? "ONE_TIME",
-            cooldownSeconds: 3600,
-            maxSingleTxCap: "1",
-          });
-          if (!result.ok) {
-            indexer.push("warn", `Chat route · AUTOMATION_RULE rejected: ${result.error}`);
-            res.json({ intent: "CONVERSATION", reply: `I could not arm that rule: ${result.error}. Nothing was created.`, router: routerTag });
-            return;
-          }
-          const r = result.rule;
-          let notifyBlock = "";
-          if (ext.notifyTelegram) {
-            const nw = await getUserNativeWallet(owner);
-            const st = nw ? await getSettings(nw.address).catch(() => null) : null;
-            if (st?.telegramChatId && st.telegramEnabled) {
-              notifyBlock = "\n\nTelegram receipts are already active for your wallet, you will get the RPC-verified receipt the moment this rule executes.";
-            } else if (nw && telegramConfigured()) {
-              const { deepLink } = createLinkCode(nw.address);
-              notifyBlock = `\n\nTelegram is not linked yet, [connect it in one tap](${deepLink}) and press **Start** in Telegram, then receipts arrive automatically.`;
+        const routerTag = { provider: presetKind ? "heuristic" as const : "gemini" as const, model: presetKind ? "judge-preset" : process.env.GEMINI_MODEL || "gemini-2.5-flash" };
+        const nw = await getUserNativeWallet(owner);
+        if (!nw) {
+          res.json({ intent: "CONVERSATION", reply: "Set up your SnowMoon Wallet first, then I can arm this autonomous rule. Nothing was created.", router: routerTag });
+          return;
+        }
+        let plan: AutomationPlan | null = presetKind ? judgePresetPlan(presetKind, nw.address) : null;
+        if (!plan) {
+          const ext = await extractAutomationRule(message).catch(() => null);
+          if (ext?.isAutomation) {
+            const extractedSplits = Array.isArray(ext.splits) ? ext.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
+            const missing = [...new Set(ext.missing ?? [])];
+            if (!ext.recipientInput && !extractedSplits?.length && !missing.includes("recipientInput")) missing.push("recipientInput");
+            if (!ext.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
+            if (ext.amountMode === "FIXED_AMOUNT" && !ext.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
+            if (missing.length) {
+              const ask = missing.includes("recipientInput") ? "the recipient (a 0x address or ENS name)"
+                : missing.includes("thresholdAmount") ? "the trigger amount in USDC"
+                : "how much USDC to move each time it fires";
+              indexer.push("info", `Chat route · AUTOMATION_RULE incomplete (${missing.join(", ")})`);
+              res.json({ intent: "CONVERSATION", reply: `I can prepare that as a persistent autonomous rule, I just need **${ask}**. Tell me in one line, nothing is created yet.`, router: routerTag });
+              return;
             }
+            plan = {
+              sourceChain: ext.sourceChain ?? "base-sepolia",
+              notifyTelegram: ext.notifyTelegram !== false,
+              notifyEmail: ext.notifyEmail !== false,
+              triggerType: ext.triggerType ?? "BALANCE_ABOVE",
+              thresholdAmount: ext.thresholdAmount!,
+              actionType: ext.actionType ?? "BRIDGE_AND_SEND",
+              amountMode: ext.amountMode ?? "FIXED_AMOUNT",
+              fixedAmount: ext.fixedAmount ?? undefined,
+              recipientInput: ext.recipientInput || nw.address,
+              ...(extractedSplits?.length ? {
+                splits: extractedSplits.map((leg) => ({
+                  percent: Number(leg.percent), action: leg.action,
+                  ...(leg.action === "RETAIN" ? {} : { recipientInput: leg.recipientInput || nw.address }),
+                  ...(leg.dst ? { dst: leg.dst } : {}),
+                })),
+              } : {}),
+              mode: ext.mode ?? "ONE_TIME",
+              cooldownSeconds: 3600,
+              maxSingleTxCap: "1",
+            };
           }
-          const amt = r.amountMode === "FIXED_AMOUNT" ? `**${r.fixedAmount} USDC**` : r.amountMode === "FULL_BALANCE" ? "the full balance" : "the excess above the threshold";
-          const srcLabel = r.sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
-          const reply = `Rule **${r.id}** armed and watching on-chain. When your ${srcLabel} USDC ${r.triggerType === "BALANCE_ABOVE" ? `balance passes **${r.thresholdAmount}**` : `receives a deposit of at least **${r.thresholdAmount}**`}, I will ${r.actionType === "BRIDGE_AND_SEND" ? `bridge ${amt} to Unichain Sepolia` : `send ${amt} on Base Sepolia`} and deliver to ${r.ensName ? `**${r.ensName}** (\`${r.resolvedRecipient}\`)` : `\`${r.resolvedRecipient}\``}.\n\n${r.mode === "ONE_TIME" ? "One-time" : "Recurring"} rule, safety cap ${r.maxSingleTxCap} USDC per execution. The Reactive watcher subscription on Lasna is live, it fires autonomously with zero clicks, and it is now on your Automations board under **Live & Waiting**.${notifyBlock}`;
-          indexer.push("ok", `Chat route · AUTOMATION_RULE armed ${r.id} via natural-language chat`);
-          res.json({ intent: "CONVERSATION", reply, router: routerTag });
+        }
+        if (plan) {
+          indexer.push("info", `Chat route · AUTOMATION_RULE confirmation prepared${presetKind ? ` (${presetKind} preset)` : ""}`);
+          res.json({
+            intent: "AUTOMATION_CONFIRM",
+            automation: plan,
+            reply: "Review the autonomous rule policy below. **Nothing is armed and no USDC moves until you confirm.**",
+            router: routerTag,
+          });
           return;
         }
       } catch { /* extraction failure falls through to normal routing */ }

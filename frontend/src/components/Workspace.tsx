@@ -9,7 +9,7 @@ import remarkGfm from "remark-gfm";
 import { isAddress, parseEventLogs, parseUnits, zeroAddress, type Address } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 import { useSignMessage } from "@/lib/walletChain";
-import { useSessionToken } from "@/lib/session";
+import { sessionPost, useSessionToken } from "@/lib/session";
 import { escrowAbi, usdcAbi } from "@/lib/abi";
 import {
   CAPABILITIES,
@@ -32,6 +32,7 @@ import { postCircleExec, reactiveOffline, useAgentStatus, useCircleUserWallet, u
 import { useNetwork } from "@/lib/network-provider";
 import { Icon } from "./Icons";
 import { ClaudeIcon, OpenAiIcon, GeminiIcon, CursorIcon } from "./BrandIcons";
+import { UsdcLogo } from "./BrandLogos";
 import { ChatTask } from "./ChatTask";
 import { loadChat, saveChat } from "@/lib/chats";
 
@@ -47,8 +48,25 @@ interface CrossChainPreflight {
   needsWalletSetup: boolean; faucetUrl: string; checkedAt: string; isSelfBridge?: boolean; amountNote?: string;
 }
 
+interface AutomationPlan {
+  sourceChain: "base-sepolia" | "unichain-sepolia";
+  triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
+  thresholdAmount: string;
+  actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
+  fixedAmount?: string;
+  recipientInput?: string;
+  splits?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipientInput?: string; dst?: "base-sepolia" | "unichain-sepolia" }[];
+  mode: "ONE_TIME" | "RECURRING";
+  cooldownSeconds: number;
+  maxSingleTxCap: string;
+  notifyTelegram: boolean;
+  notifyEmail: boolean;
+}
+
 interface ChatResponse {
-  intent: "CHAT" | "ACTIONABLE_TASK" | "INCOMPLETE" | "CROSS_CHAIN" | TransferMode;
+  intent: "CHAT" | "CONVERSATION" | "ACTIONABLE_TASK" | "INCOMPLETE" | "CROSS_CHAIN" | "AUTOMATION_CONFIRM" | TransferMode;
+  automation?: AutomationPlan;
   transfer?: CrossChainPreflight;
   crossChain?: CrossChainPreflight;
   reply: string;
@@ -118,6 +136,12 @@ const SLASH_COMMANDS = [
   { id: "status", label: "/status", desc: "Live wallet balances, watchdog health, or task status", icon: "pulse", capability: null },
 ] as const;
 type SlashId = (typeof SLASH_COMMANDS)[number]["id"];
+
+const JUDGE_PRESETS = [
+  { id: "sweep", label: "Auto-sweep excess > 1 USDC Base → Unichain", prompt: "Auto-sweep excess > 1 USDC from Base to Unichain" },
+  { id: "split", label: "Split deposit: 30% Base · 70% Unichain", prompt: "Split incoming deposit: keep 30% Base, bridge 70% to Unichain" },
+  { id: "failover", label: "Simulate halt · verify Lasna failover", prompt: "Simulate Primary Agent halt & verify Reactive Lasna failover by bridging 0.15 USDC from Base Sepolia to Unichain Sepolia" },
+] as const;
 
 /** The trailing `/fragment` being typed at the end of the input, if any. */
 function slashFragment(text: string): string | null {
@@ -302,9 +326,76 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
   );
 }
 
-function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, network, busy, lockedTask }: {
+const short0x = (value?: string) => value && /^0x[0-9a-fA-F]{40}$/.test(value) ? `${value.slice(0, 6)}…${value.slice(-4)}` : value || "—";
+
+function automationTriggerText(plan: AutomationPlan): string {
+  const chain = plan.sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
+  return plan.triggerType === "BALANCE_ABOVE"
+    ? `${chain} USDC balance passes ${plan.thresholdAmount} USDC`
+    : `single incoming ${chain} deposit ≥ ${plan.thresholdAmount} USDC`;
+}
+
+function automationAmountText(plan: AutomationPlan): string {
+  return plan.amountMode === "FIXED_AMOUNT" ? `${plan.fixedAmount ?? "?"} USDC`
+    : plan.amountMode === "FULL_BALANCE" ? "Full balance"
+    : plan.amountMode === "DEPOSIT_AMOUNT" ? "Exact incoming deposit"
+    : "Excess above threshold";
+}
+
+function automationRecipientsText(plan: AutomationPlan): string {
+  if (!plan.splits?.length) return short0x(plan.recipientInput);
+  const srcLabel = plan.sourceChain === "unichain-sepolia" ? "Unichain" : "Base";
+  return plan.splits.map((leg) => {
+    const action = leg.action === "RETAIN" ? `keep on ${srcLabel}` : leg.action === "DIRECT_TRANSFER" ? "direct send" : "bridge";
+    return `${leg.percent}% ${action}${leg.action === "RETAIN" ? "" : ` → ${short0x(leg.recipientInput)}`}`;
+  }).join(" · ");
+}
+
+const planChainLabel = (id?: string) => id === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
+
+function AutomationConfirmCard({ plan, busy, onArm }: { plan: AutomationPlan; busy: boolean; onArm: () => Promise<boolean> }) {
+  const [pending, setPending] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const arm = async () => {
+    if (pending || armed) return;
+    setPending(true);
+    try { if (await onArm()) setArmed(true); }
+    finally { setPending(false); }
+  };
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-semibold text-ink">Automation Policy</span>
+        <span className="text-[11.5px] text-muted-2">not armed yet</span>
+      </div>
+      <div className="mt-2 grid gap-1.5 text-[12px] text-muted">
+        <div><span className="text-muted-2">Trigger · </span><span className="text-ink-2">{automationTriggerText(plan)}</span></div>
+        <div><span className="text-muted-2">Amount · </span><span className="inline-flex items-center gap-1.5 text-ink-2"><UsdcLogo size={13} />{automationAmountText(plan)}</span></div>
+        <div><span className="text-muted-2">ENS/Recipients · </span><span className="text-ink-2 break-words">{automationRecipientsText(plan)}</span></div>
+        <div><span className="text-muted-2">Max Single Tx Cap · </span><span className="text-ink-2">{plan.maxSingleTxCap} USDC</span></div>
+        <div><span className="text-muted-2">Cooldown · </span><span className="text-ink-2">{plan.cooldownSeconds}s</span><span className="text-muted-2"> · Watchdog Escrow · </span><span className="text-ink-2">0.01 USDC only when triggered</span></div>
+      </div>
+      {plan.splits?.length ? (
+        <div className="mt-2 space-y-1 border-l border-line pl-3">
+          {plan.splits.map((leg, index) => (
+            <div key={`${leg.percent}-${index}`} className="text-[11.5px] text-muted">
+              <span className="font-medium text-ink-2">Leg {index + 1}</span> · {leg.percent}% · {leg.action === "RETAIN" ? `retain in SnowMoon wallet on ${planChainLabel(plan.sourceChain)}` : `${leg.action === "BRIDGE_AND_SEND" ? `bridge to ${planChainLabel(leg.dst ?? (plan.sourceChain === "base-sepolia" ? "unichain-sepolia" : "base-sepolia"))}` : "same-chain transfer"} → ${short0x(leg.recipientInput)}`}
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <button className="btn btn-sm btn-snow mt-3" disabled={busy || pending || armed} onClick={() => void arm()}>
+        {armed ? "Rule armed" : pending ? "Arming rule…" : "Confirm & Arm Rule"}
+      </button>
+      <p className="mt-1.5 text-[11px] text-muted-2">The Lasna watcher subscribes on-chain after arming. Funds remain untouched until the trigger fires.</p>
+    </div>
+  );
+}
+
+function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, onArmAutomation, network, busy, lockedTask }: {
   onCctpRecheck: (draft: Draft, fields: CctpFields) => void;
   onCctpLock: (draft: Draft, fee: string, fields: CctpFields) => void;
+  onArmAutomation: (draft: Draft, plan: AutomationPlan) => Promise<boolean>;
   m: Extract<Msg, { role: "assistant" }>;
   lockedTask?: Extract<Msg, { role: "task" }>;
   onLock: (draft: Draft) => void;
@@ -320,6 +411,9 @@ function AssistantBubble({ m, onLock, onIntake, onCctpRecheck, onCctpLock, netwo
   return (
     <div className="ai-card">
       <div className="report !text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{m.data.reply}</ReactMarkdown></div>
+      {m.data.intent === "AUTOMATION_CONFIRM" && m.data.automation && (
+        <AutomationConfirmCard plan={m.data.automation} busy={busy} onArm={() => onArmAutomation(m.draft, m.data.automation!)} />
+      )}
       {detectArmedRule(m.data.reply) && (
         <AutomationTree
           ruleId={detectArmedRule(m.data.reply)!}
@@ -791,6 +885,28 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
   }
 
+  async function armAutomation(draft: Draft, plan: AutomationPlan): Promise<boolean> {
+    if (!address) { openConnectModal?.(); return false; }
+    try {
+      const res = await sessionPost(profile.agentUrl, "/automations", address, plan, signMessageAsync);
+      const body = await res.json().catch(() => ({})) as { error?: string; rule?: { id: string; thresholdAmount: string; sourceChain: string; triggerType: string; amountMode: string; fixedAmount?: string; maxSingleTxCap: string; cooldownSeconds: number; mode: string; resolvedRecipient: string; ensName?: string; splitLegs?: { percent: number; action: string; recipient?: string; ensName?: string }[] } };
+      if (!res.ok || !body.rule) throw new Error(body.error ?? `agent responded ${res.status}`);
+      const r = body.rule;
+      const srcLabel = r.sourceChain === "unichain-sepolia" ? "Unichain Sepolia" : "Base Sepolia";
+      const amount = r.amountMode === "FIXED_AMOUNT" ? `**${r.fixedAmount} USDC**` : r.amountMode === "FULL_BALANCE" ? "the full balance" : r.amountMode === "DEPOSIT_AMOUNT" ? "the exact incoming deposit" : "the excess above the threshold";
+      const recipientText = r.splitLegs?.length
+        ? r.splitLegs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retained" : `→ ${leg.ensName ?? leg.recipient}`}`).join(" · ")
+        : r.ensName ? `**${r.ensName}** (\`${r.resolvedRecipient}\`)` : `\`${r.resolvedRecipient}\``;
+      const reply = `Rule **${r.id}** armed and watching on-chain.\n\n- Trigger: ${srcLabel} USDC ${r.triggerType === "BALANCE_ABOVE" ? `balance passes **${r.thresholdAmount}**` : `deposit of at least **${r.thresholdAmount}** lands`}\n- Action: route ${amount} to ${recipientText}\n- Max Single Tx Cap: **${r.maxSingleTxCap} USDC** · Cooldown: **${r.cooldownSeconds}s**\n- Watchdog Escrow: **0.01 USDC** locked only when the rule fires\n\n${r.mode === "ONE_TIME" ? "One-time" : "Recurring"} rule. The Reactive watcher subscription on Lasna is live, it fires autonomously with zero clicks, and it is now on your Automations board under **Live & Waiting**.`;
+      push({ role: "assistant", data: { intent: "CONVERSATION", reply, router: { provider: "heuristic", model: "automation-confirm" } }, draft });
+      onExecuted?.();
+      return true;
+    } catch (e) {
+      showToast(`Rule arming failed: ${errorMessage(e)}`);
+      return false;
+    }
+  }
+
   const walletGate = !isConnected
     ? "connect"
     : profile.id === "testnet" && !circleUser?.wallet && circleUser !== undefined
@@ -803,6 +919,25 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     else if (walletGate === "setup") window.dispatchEvent(new CustomEvent("snowmoon:open-circle-setup"));
     else if (walletGate === "signin") window.dispatchEvent(new CustomEvent("snowmoon:sign-in"));
   };
+
+  async function sendJudgePreset(preset: (typeof JUDGE_PRESETS)[number]) {
+    if (busy) return;
+    if (walletGate) { setText(preset.prompt); openWalletGate(); return; }
+    if (liveTask) { showToast(`Task #${liveTask.id} is still running. Wait for it to finish or press Stop first.`); return; }
+    const d: Draft = { text: preset.prompt, files: [], capability: "analysis", budget: "", picked: false };
+    push({ role: "user", draft: d, mode: "chat" });
+    setText("");
+    if (preset.id === "failover") {
+      try {
+        const res = await fetch(`${profile.agentUrl}/demo/crash-after-burn`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true }) });
+        if (!res.ok) throw new Error(`agent responded ${res.status}`);
+        showToast("Mid-bridge halt simulation armed — confirm the bridge pre-flight to start the failover drill");
+      } catch (e) {
+        showToast(`Failover drill setup failed: ${errorMessage(e)}`);
+      }
+    }
+    await runChat(d);
+  }
 
   async function submit() {
     if (busy) return;
@@ -965,7 +1100,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                 )}
               </div>
             ) : m.role === "assistant" ? (
-              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f, `card-${chatId}-${m.id}`)} />
+              <AssistantBubble key={m.id} m={m} lockedTask={lockedTaskFor(thread, m.id)} busy={busy} network={profile.id} onLock={(d) => void lockTask(d)} onIntake={(d, p) => void intakeContinue(d, p)} onCctpRecheck={(d, f) => void runChat(d, undefined, f)} onCctpLock={(d, fee, f) => void lockCctp(d, fee, f, `card-${chatId}-${m.id}`)} onArmAutomation={(d, plan) => armAutomation(d, plan)} />
             ) : m.role === "task" ? (
               <ChatTask key={m.id} taskId={BigInt(m.taskId)} lockHash={m.hash} capability={m.draft.capability} budget={m.draft.budget} isLast={!thread.slice(thread.indexOf(m) + 1).some((x) => x.role === "task")} onOpenTerminal={onOpenTask} onNewTask={onNewTask} />
             ) : (
@@ -983,6 +1118,16 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
       )}
 
       <div className={`composer-wrap ${compact ? "is-compact" : ""}`}>
+        {empty && (
+          <div className="suggest judge-presets" aria-label="One-click judge presets">
+            {JUDGE_PRESETS.map((preset) => (
+              <button key={preset.id} type="button" className="suggest-chip" onClick={() => void sendJudgePreset(preset)}>
+                {preset.id === "failover" ? <Icon name="pulse" size={13} /> : <UsdcLogo size={13} />}
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div
           className="composer-shell"
           ref={pop.ref}
