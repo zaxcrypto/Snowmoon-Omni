@@ -31,7 +31,7 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
 
 ## Live deployment (for judges)
 
-**Dashboard:** https://snowmoon-omni-fazer2.vercel.app (opens on Mainnet; switch to Testnet in the header for free test USDC). Both Vercel domains serve the same build: `snowmoon-omni-fazer2.vercel.app` is the canonical production project and `snowmoon-omni.vercel.app` is the original legacy deployment — the MCP server metadata and every backend reference standardize on the canonical domain.
+**Dashboard:** https://snowmoon-omni-app.vercel.app (opens on Mainnet; switch to Testnet in the header for free test USDC). This is the single canonical deployment — the MCP server metadata and every backend reference standardize on this domain.
 
 | Contract | Chain | Address |
 |---|---|---|

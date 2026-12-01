@@ -398,7 +398,7 @@ export function mountMcp(deps: McpDeps) {
       name: "snowmoon-omni",
       version: "1.0.0",
       title: "SnowMoon Omni",
-      websiteUrl: "https://snowmoon-omni-fazer2.vercel.app",
+      websiteUrl: "https://snowmoon-omni-app.vercel.app",
       icons: [
         { src: `${iconBase}/icon.png`, mimeType: "image/png", sizes: ["256x256"] },
         { src: `${iconBase}/favicon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
