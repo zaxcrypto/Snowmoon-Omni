@@ -7,10 +7,12 @@
 
 export function looksLikeAutomation(message: string): boolean {
   const m = message.toLowerCase();
-  const hasTriggerWord = /\b(when|whenever|every time|each time|once|if)\b/.test(m);
-  const hasCondition = /\b(usdc|balance|deposit|arrives?|lands?|receives?|passes|reaches|crosses|hits?|exceeds?|above|over|income|incoming)\b/.test(m);
-  const hasAction = /\b(bridge|send|transfer|move|forward|pay)\b/.test(m);
-  return hasTriggerWord && hasCondition && hasAction;
+  const hasTriggerWord = /\b(when|whenever|every time|each time|once|if|automatically)\b/.test(m) || /auto[- ]?sweep/.test(m);
+  const hasCondition = /\b(usdc|balance|deposit|arrives?|lands?|receives?|passes|reaches|crosses|hits?|exceeds?|above|over|income|incoming|excess|threshold)\b/.test(m);
+  const hasAction = /\b(bridge|send|transfer|move|forward|pay|sweep)\b/.test(m);
+  // "Split incoming deposit: keep X% … bridge Y% …" is a persistent routing rule even without a trigger word.
+  const splitRule = /\bsplit\b/.test(m) && /\b(deposit|incoming)\b/.test(m) && /%/.test(m);
+  return (hasTriggerWord && hasCondition && hasAction) || splitRule;
 }
 
 export interface AutomationExtraction {

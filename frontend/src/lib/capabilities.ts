@@ -28,8 +28,19 @@ export const isCctpSpec = (spec: string) => spec.startsWith(CCTP_TAG);
 export type TransferMode = "DIRECT_TRANSFER" | "CROSS_CHAIN_BRIDGE";
 export interface TransferSpec { mode: TransferMode; src: string; dst: string; amount: string; recipient: string; asset?: "USDC" | "ETH" | "LREACT" }
 
+/** Mirrors the agent's automation-rule detection so the UI labels these prompts as Automation Rule, never as transfers. */
+export function automationPromptIntent(message: string): boolean {
+  const m = message.toLowerCase();
+  const hasTriggerWord = /\b(when|whenever|every time|each time|once|if|automatically)\b/.test(m) || /auto[- ]?sweep/.test(m);
+  const hasCondition = /\b(usdc|balance|deposit|arrives?|lands?|receives?|passes|reaches|crosses|hits?|exceeds?|above|over|income|incoming|excess|threshold)\b/.test(m);
+  const hasAction = /\b(bridge|send|transfer|move|forward|pay|sweep)\b/.test(m);
+  const splitRule = /\bsplit\b/.test(m) && /\b(deposit|incoming)\b/.test(m) && /%/.test(m);
+  return (hasTriggerWord && hasCondition && hasAction) || splitRule;
+}
+
 export function transferPromptMode(message: string): TransferMode | null {
   if (/github\.com\//i.test(message)) return null;
+  if (automationPromptIntent(message)) return null;
   const usdc = /\busdc\b/i.test(message);
   const bridge = /\b(bridge|cctp|cross[\s-]?chain)\b/i.test(message);
   const verb = /\b(bridge|cctp|cross[\s-]?chain|send|transfer|move|pay|payout)\b/i.test(message);

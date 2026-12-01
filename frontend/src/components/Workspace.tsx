@@ -16,6 +16,7 @@ import {
   MAX_SPEC_CHARS,
   capabilityById,
   encodeSpec,
+  automationPromptIntent,
   transferPromptMode,
   type AttachedFile,
   type CapabilityId,
@@ -262,36 +263,83 @@ function TransferCard({ m, busy, lockedTask, onRecheck, onLock }: {
   const faucetUrl = pf.faucetUrl || "https://faucet.circle.com";
   const gasFailure = pf.checks.find((c) => c.id === "gas" && c.status === "fail");
   const contractWarning = pf.checks.some((c) => c.id === "recipient" && c.status === "warn");
+  // Ask only what's missing: detect exactly which inputs are absent or ambiguous.
+  const missAmount = pf.missing.includes("amount") || pf.ambiguous.some((a) => a.startsWith("amount"));
+  const missRecipient = pf.missing.includes("recipient address") || pf.ambiguous.some((a) => a.startsWith("recipient")) || pf.checks.some((c) => c.id === "recipient" && c.status === "fail");
+  const missSrc = pf.missing.includes("source chain") || pf.ambiguous.some((a) => a.startsWith("source"));
+  const missDst = pf.missing.includes("destination chain") || pf.ambiguous.some((a) => a.startsWith("destination") || a.startsWith("source and destination"));
+  const nothingDetected = !missAmount && !missRecipient && !missSrc && !missDst;
+  const showAmount = missAmount || nothingDetected || !amount.trim();
+  const showRecipient = missRecipient || nothingDetected;
+  const needs = [
+    ...(missAmount ? ["the amount"] : []),
+    ...(missRecipient ? ["the recipient"] : []),
+    ...(missSrc ? ["the source chain"] : []),
+    ...(missDst ? ["the destination chain"] : []),
+  ];
+  const askLine = needs.length
+    ? `I just need ${needs.join(" and ")} — nothing is locked or sent yet.`
+    : "Correct the details below — nothing is locked or sent yet.";
+  const canContinue = !!src && (mode !== "CROSS_CHAIN_BRIDGE" || !!dst) && !!amount.trim() && (mode !== "DIRECT_TRANSFER" || !!recipient.trim());
+  const board = (
+    <ul className="pf-list mt-2">
+      {pf.checks.map((c) => (
+        <li key={c.id} className={`pf-row is-${c.status}`}>
+          <span className="pf-mark" aria-hidden="true">{MARK[c.status]}</span>
+          <span className="min-w-0"><span className="text-ink-2">{c.label}</span><span className="pf-detail">{c.detail}</span></span>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div className="mt-3 border-t border-line pt-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[13px] font-semibold text-ink">Pre-Flight Rules Board</span>
+        <span className="text-[13px] font-semibold text-ink">{fieldIssue && lockedTask === undefined ? "A few details needed" : "Pre-Flight Rules Board"}</span>
         <span className={`text-[11.5px] font-medium ${pf.ok ? "text-pos" : "text-neg"}`}>{status}</span>
         <span className="text-[11px] text-muted-2">checked {new Date(pf.checkedAt).toLocaleTimeString()}</span>
       </div>
-      <ul className="pf-list mt-2">
-        {pf.checks.map((c) => (
-          <li key={c.id} className={`pf-row is-${c.status}`}>
-            <span className="pf-mark" aria-hidden="true">{MARK[c.status]}</span>
-            <span className="min-w-0"><span className="text-ink-2">{c.label}</span><span className="pf-detail">{c.detail}</span></span>
-          </li>
-        ))}
-      </ul>
-      {lockedTask === undefined && fieldIssue && (
-        <div className="mt-3">
-          <div className="text-[11px] text-muted-2">{mode === "DIRECT_TRANSFER" ? "Network" : "From"}</div>
-          <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${src === c.id ? "pill-on" : ""}`} onClick={() => { setSrc(c.id); if (mode === "DIRECT_TRANSFER") setDst(c.id); }}>{c.label}</button>)}</div>
-          {mode === "CROSS_CHAIN_BRIDGE" && <>
-            <div className="mt-2 text-[11px] text-muted-2">To</div>
-            <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${dst === c.id ? "pill-on" : ""}`} onClick={() => setDst(c.id)}>{c.label}</button>)}</div>
-          </>}
-          <div className="mt-2 grid gap-2 sm:grid-cols-[120px_1fr]">
-            <label className="text-[11px] text-muted-2">Amount (USDC)<input className="field mt-1 !w-full !text-xs" inputMode="decimal" placeholder="10" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
-            <label className="text-[11px] text-muted-2">Recipient (full 0x address{mode === "CROSS_CHAIN_BRIDGE" ? " · blank = your Circle wallet" : ""})<input className="field mono mt-1 !w-full !text-xs" placeholder={mode === "CROSS_CHAIN_BRIDGE" ? "0x… or leave blank for self-bridge" : "0x…"} value={recipient} onChange={(e) => setRecipient(e.target.value)} /></label>
+      {lockedTask === undefined && fieldIssue ? (
+        <>
+          <div className="mt-2 text-[13px] text-ink-2">{askLine}</div>
+          <div className="mt-2.5 space-y-2.5">
+            {missSrc && (
+              <div>
+                <div className="text-[11px] text-muted-2">{mode === "DIRECT_TRANSFER" ? "Network" : "From"}</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${src === c.id ? "pill-on" : ""}`} onClick={() => { setSrc(c.id); if (mode === "DIRECT_TRANSFER") setDst(c.id); }}>{c.label}</button>)}</div>
+              </div>
+            )}
+            {missDst && mode === "CROSS_CHAIN_BRIDGE" && (
+              <div>
+                <div className="text-[11px] text-muted-2">To</div>
+                <div className="mt-1 flex flex-wrap gap-1.5">{CCTP_CHAINS.map((c) => <button key={c.id} type="button" className={`pill ${dst === c.id ? "pill-on" : ""}`} onClick={() => setDst(c.id)}>{c.label}</button>)}</div>
+              </div>
+            )}
+            {showAmount && (
+              <div>
+                <div className="text-[11px] text-muted-2">Amount (USDC)</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <input className="field !w-[110px] !text-xs" inputMode="decimal" placeholder="1" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                  {["0.5", "1", "5"].map((v) => <button key={v} type="button" className={`pill ${amount === v ? "pill-on" : ""}`} onClick={() => setAmount(v)}>{v} USDC</button>)}
+                </div>
+              </div>
+            )}
+            {showRecipient && (
+              <div>
+                <div className="text-[11px] text-muted-2">Recipient (full 0x address or ENS{mode === "CROSS_CHAIN_BRIDGE" ? " · blank = your SnowMoon wallet" : ""})</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <input className="field mono !min-w-[220px] !flex-1 !text-xs" placeholder={mode === "CROSS_CHAIN_BRIDGE" ? "0x… or leave blank for self-bridge" : "0x…"} value={recipient} onChange={(e) => setRecipient(e.target.value)} />
+                  <button type="button" className={`pill ${recipient && pf.wallet && recipient.toLowerCase() === pf.wallet.toLowerCase() ? "pill-on" : ""}`} onClick={() => setRecipient(pf.wallet ?? "")}>Self Wallet</button>
+                </div>
+              </div>
+            )}
           </div>
-          <button className="btn btn-sm mt-3" disabled={busy || !src || (mode === "CROSS_CHAIN_BRIDGE" && !dst) || !amount.trim() || (mode === "DIRECT_TRANSFER" && !recipient.trim())} onClick={() => onRecheck(fields)}>Re-run pre-flight</button>
-        </div>
-      )}
+          <button className="btn btn-sm btn-snow mt-3" disabled={busy || !canContinue} onClick={() => onRecheck(fields)}>Continue</button>
+          <details className="pf-more">
+            <summary><Icon name="chevron" size={12} /> Pre-flight details</summary>
+            {board}
+          </details>
+        </>
+      ) : board}
       {gasFailure && pf.wallet && <button className="btn btn-sm mt-2" onClick={() => void navigator.clipboard?.writeText(pf.wallet!)}>Copy Circle deposit address</button>}
       {lockedTask !== undefined ? (
         <div className="mt-3 text-[12px] font-medium text-pos">Locked as Task #{lockedTask.toString()} · live progress below</div>
@@ -1062,10 +1110,16 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
 
 
   const empty = thread.length === 0;
-  const userTransferMode = (index: number, draft: Draft) => {
+  const userIntentBadge = (index: number, draft: Draft): string | null => {
     const response = thread.slice(index + 1).find((item) => item.role === "assistant");
-    if (response?.role === "assistant" && (response.data.intent === "DIRECT_TRANSFER" || response.data.intent === "CROSS_CHAIN_BRIDGE")) return response.data.intent;
-    return transferPromptMode(draft.text);
+    if (response?.role === "assistant") {
+      if (response.data.intent === "AUTOMATION_CONFIRM") return "Automation Rule";
+      if (response.data.intent === "DIRECT_TRANSFER") return "Direct Transfer";
+      if (response.data.intent === "CROSS_CHAIN_BRIDGE") return "Cross-Chain Bridge";
+    }
+    if (automationPromptIntent(draft.text)) return "Automation Rule";
+    const mode = transferPromptMode(draft.text);
+    return mode === "DIRECT_TRANSFER" ? "Direct Transfer" : mode === "CROSS_CHAIN_BRIDGE" ? "Cross-Chain Bridge" : null;
   };
   const pendingTransferMode = [...thread].reverse().find((item) => item.role === "user");
   const pendingIsTransfer = pendingTransferMode?.role === "user" && transferPromptMode(pendingTransferMode.draft.text) !== null;
@@ -1091,8 +1145,8 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
             m.role === "user" ? (
               <div key={m.id} className="bubble-user">
                 <div className="mb-1 flex flex-wrap items-center justify-end gap-1.5">
-                  {userTransferMode(index, m.draft)
-                    ? <span className="badge">{userTransferMode(index, m.draft) === "DIRECT_TRANSFER" ? "Direct Transfer" : "Cross-Chain Bridge"}</span>
+                  {userIntentBadge(index, m.draft)
+                    ? <span className="badge">{userIntentBadge(index, m.draft)}</span>
                     : m.draft.picked && <span className="badge">{capabilityById(m.draft.capability).label}</span>}
                   {m.draft.picked && m.draft.budget && <span className="badge">{m.draft.budget} USDC</span>}
                 </div>

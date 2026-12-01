@@ -928,7 +928,7 @@ function judgePresetPlan(kind: "sweep" | "split", snowmoonWallet: Address): Auto
     };
   }
   return {
-    sourceChain: "base-sepolia", triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "0.5",
+    sourceChain: "base-sepolia", triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "1",
     actionType: "BRIDGE_AND_SEND", amountMode: "DEPOSIT_AMOUNT", recipientInput: snowmoonWallet,
     splits: [
       { percent: 30, action: "RETAIN", dst: "base-sepolia" },
@@ -979,6 +979,13 @@ const chatHandler: express.RequestHandler = async (req, res) => {
         let plan: AutomationPlan | null = presetKind ? judgePresetPlan(presetKind, nw.address) : null;
         if (!plan) {
           const ext = await extractAutomationRule(message).catch(() => null);
+          if (!ext) {
+            // Extraction unavailable (model error/missing key): an automation-phrased message must never
+            // fall through into the immediate bridge/transfer flow and start asking for a bridge amount.
+            indexer.push("info", `Chat route · AUTOMATION_RULE extraction unavailable — asking instead of bridging`);
+            res.json({ intent: "CONVERSATION", reply: "This reads like a persistent automation rule, but I couldn't extract its policy just now. Restate it in one line — the trigger, the amount or percentage split, and the recipient. Nothing is created or moved yet.", router: routerTag });
+            return;
+          }
           if (ext?.isAutomation) {
             const extractedSplits = Array.isArray(ext.splits) ? ext.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
             const missing = [...new Set(ext.missing ?? [])];

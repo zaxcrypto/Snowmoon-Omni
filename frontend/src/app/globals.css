@@ -788,6 +788,15 @@ table.ledger tbody tr.ledger-expand td { padding: 6px 24px 20px; background: var
 .pf-row.is-skip .pf-mark { color: var(--muted-2, #999); }
 .pf-detail { display: block; color: var(--muted, #777); font-size: 11.5px; word-break: break-word; }
 
+/* Collapsed pre-flight checklist behind the minimal ask-only-what's-missing card */
+.pf-more { margin-top: 12px; }
+.pf-more summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 11.5px; color: var(--muted); list-style: none; user-select: none; }
+.pf-more summary::-webkit-details-marker { display: none; }
+.pf-more summary::marker { content: ""; }
+.pf-more summary svg { transition: transform 0.2s ease; }
+.pf-more[open] summary svg { transform: rotate(90deg); }
+.pf-more summary:hover { color: var(--text); }
+
 /* Composer Stop: replaces Send while a task is live */
 :root .send-btn.stop-btn { background: #8b1a1a; color: #fff; box-shadow: 0 0 0 3px rgba(139, 26, 26, 0.22); }
 :root .send-btn.stop-btn svg { fill: currentColor; }
