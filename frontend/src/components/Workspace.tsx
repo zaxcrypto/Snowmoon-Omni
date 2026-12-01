@@ -175,6 +175,23 @@ function lockedTaskFor(thread: Msg[], id: number): Extract<Msg, { role: "task" }
   return undefined;
 }
 
+/** Which execution flow the recent thread is inside — used to keep short follow-ups ("1", "0x…") in the right lane. */
+function threadFlowContext(thread: Msg[]): "automation" | "transfer" | null {
+  for (let i = thread.length - 1; i >= 0 && i >= thread.length - 5; i--) {
+    const m = thread[i]!;
+    if (m.role === "assistant") {
+      if (m.data.intent === "AUTOMATION_CONFIRM") return "automation";
+      if (m.data.intent === "DIRECT_TRANSFER" || m.data.intent === "CROSS_CHAIN_BRIDGE") return "transfer";
+      if (typeof m.data.reply === "string" && /autonomous rule|automation rule|Automation Policy/i.test(m.data.reply)) return "automation";
+    }
+    if (m.role === "user") {
+      if (automationPromptIntent(m.draft.text)) return "automation";
+      if (transferPromptMode(m.draft.text)) return "transfer";
+    }
+  }
+  return null;
+}
+
 const CHAIN_CHOICES = ["Base", "Ethereum", "Reactive", "Other"];
 
 function IntakeCard({ m, network, onContinue, busy }: {
@@ -558,6 +575,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     saveChat(profile.id, chatId, title, thread);
   }, [thread, profile.id, chatId]);
   const [thinking, setThinking] = useState(false);
+  const [thinkingLabel, setThinkingLabel] = useState("Analyzing request…");
   const lockInFlight = useRef(false);
   const [focused, setFocused] = useState(false);
   const [notice, setNotice] = useState("");
@@ -700,7 +718,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   const [stopped, setStopped] = useState<Record<string, true>>({});
   const [stopping, setStopping] = useState(false);
   const chatAbort = useRef<AbortController | null>(null);
-  const paused = useRef<{ draft: Draft; extra?: { target?: string; chain?: string; budget?: string }; cctp?: CctpFields } | null>(null);
+  const paused = useRef<{ draft: Draft; extra?: { target?: string; chain?: string; budget?: string; automationPreset?: string }; cctp?: CctpFields } | null>(null);
   const stopHandled = !!liveTask && (!!stopped[liveTask.id.toString()] || liveTask.status === 2);
   // The newest armed automation rule still live (watching or executing) — drives the stop button even before any task exists.
   const liveRule = useMemo(() => {
@@ -743,7 +761,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
   }
 
-  async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string }, cctp?: CctpFields) {
+  async function runChat(d: Draft, extra?: { target?: string; chain?: string; budget?: string; automationPreset?: string }, cctp?: CctpFields) {
     const promptBudget = explicitPromptBudget(d.text);
     const draftBudget = d.budget ? normalizeBudgetValue(d.budget) : undefined;
     const extraBudget = extra?.budget ? budgetFieldValue(extra.budget) : undefined;
@@ -773,6 +791,17 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
     const requestBudget = promptBudget?.value ?? draftBudget?.value ?? extraBudget?.value;
     setNotice("");
+    // Accurate loading label by intent — never default to security audit unless one was explicitly requested.
+    const flow = threadFlowContext(thread);
+    const auditRequested = (d.picked && d.capability === "security-audit") || /\b(audit|vulnerabilit\w*|exploit|security scan|security review)\b/i.test(d.text);
+    setThinkingLabel(
+      automationPromptIntent(d.text) ? "Configuring autonomous rule & Reactive watcher…"
+        : cctp || transferPromptMode(d.text) ? "Verifying route, balances & CCTP V2 quote…"
+        : flow === "automation" ? "Configuring autonomous rule & Reactive watcher…"
+        : flow === "transfer" ? "Verifying route, balances & CCTP V2 quote…"
+        : auditRequested ? "Running smart-contract security audit…"
+        : "Analyzing request…",
+    );
     setThinking(true);
     const ac = new AbortController();
     chatAbort.current = ac;
@@ -854,6 +883,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   async function lockTask(d: Draft, lockId?: string) {
     if (lockInFlight.current) { showToast("Your confirmation is already being processed. Nothing extra will be sent."); return; }
     lockInFlight.current = true;
+    setThinkingLabel("Locking escrow & dispatching…");
     setThinking(true);
     try { await lockTaskOnce(d, lockId); } finally { lockInFlight.current = false; setThinking(false); }
   }
@@ -916,6 +946,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
   async function lockCctp(d: Draft, fee: string, fields: CctpFields, lockId: string) {
     if (lockInFlight.current) { showToast("Your confirmation is already being processed. Nothing extra will be sent."); return; }
     lockInFlight.current = true;
+    setThinkingLabel("Verifying route, balances & CCTP V2 quote…");
     setThinking(true);
     try {
       const res = await fetch(`${profile.agentUrl}/cctp/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...fields, owner: address }) });
@@ -986,7 +1017,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
         showToast(`Failover drill setup failed: ${errorMessage(e)}`);
       }
     }
-    await runChat(d);
+    await runChat(d, preset.id === "sweep" || preset.id === "split" ? { automationPreset: preset.id } : undefined);
   }
 
   async function submit() {
@@ -1111,18 +1142,19 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
 
   const empty = thread.length === 0;
   const userIntentBadge = (index: number, draft: Draft): string | null => {
+    // Automation phrasing is the user's intent — it wins even over the response, so a preset
+    // can never be mislabeled as a bridge while the agent routes it.
+    if (automationPromptIntent(draft.text)) return "Automation Rule";
     const response = thread.slice(index + 1).find((item) => item.role === "assistant");
     if (response?.role === "assistant") {
       if (response.data.intent === "AUTOMATION_CONFIRM") return "Automation Rule";
       if (response.data.intent === "DIRECT_TRANSFER") return "Direct Transfer";
       if (response.data.intent === "CROSS_CHAIN_BRIDGE") return "Cross-Chain Bridge";
     }
-    if (automationPromptIntent(draft.text)) return "Automation Rule";
     const mode = transferPromptMode(draft.text);
     return mode === "DIRECT_TRANSFER" ? "Direct Transfer" : mode === "CROSS_CHAIN_BRIDGE" ? "Cross-Chain Bridge" : null;
   };
-  const pendingTransferMode = [...thread].reverse().find((item) => item.role === "user");
-  const pendingIsTransfer = pendingTransferMode?.role === "user" && transferPromptMode(pendingTransferMode.draft.text) !== null;
+
   const compact = !empty && !focused && !text.trim() && !files.length && !pop.open && !dragging;
   useEffect(() => {
     document.documentElement.dataset.chat = empty ? "off" : "on";
@@ -1166,7 +1198,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
           {(thinking || tx.pending) && (
             <div className="ai-card flex items-center gap-2.5 text-[13px] text-muted">
               <span className="typing"><i /><i /><i /></span>
-              {tx.pending ?? (pendingIsTransfer ? "Checking your transfer: chains, balances, gas and recipient…" : `NEAR AI is checking your ${cap.label.toLowerCase()} input…`)}
+              {tx.pending ?? thinkingLabel}
             </div>
           )}
           <div ref={bottom} />

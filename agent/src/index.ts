@@ -966,9 +966,25 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       : {};
     const rawOwner = typeof (body as { owner?: unknown }).owner === "string" ? (body as { owner: string }).owner : "";
     const owner = isAddress(rawOwner) ? getAddress(rawOwner) : undefined;
+    const history = Array.isArray(body.history)
+      ? (body.history as { role?: unknown; content?: unknown }[])
+          .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+          .slice(-6)
+          .map((m) => ({ role: m.role as "user" | "assistant", content: (m.content as string).slice(-4000) }))
+      : [];
     // Natural-language automation rules: extract a policy first, then let the user explicitly arm it.
-    const presetKind = judgePresetKind(message);
-    if (CCTP_ENABLED && owner && (presetKind || looksLikeAutomation(message))) {
+    // Follow-up fragments ("1", "0xabc…", "threshold 2") only make sense inside the active automation
+    // conversation — when the agent recently asked for rule details, merge the trailing user messages
+    // into one extraction input so the follow-up stays inside the AUTOMATION flow.
+    const automationContextOpen = history.some((h) => h.role === "assistant" && /autonomous rule|automation rule|Automation Policy/i.test(h.content))
+      || history.some((h) => h.role === "user" && looksLikeAutomation(h.content));
+    const automationInput = automationContextOpen && !looksLikeAutomation(message) && message.trim().length < 120
+      ? [...history.filter((h) => h.role === "user").slice(-2).map((h) => h.content), message].join("\n")
+      : message;
+    const hintedPreset = (body as { automationPreset?: unknown }).automationPreset;
+    const presetKind = judgePresetKind(automationInput)
+      ?? (hintedPreset === "sweep" || hintedPreset === "split" ? hintedPreset : null);
+    if (CCTP_ENABLED && owner && (presetKind || looksLikeAutomation(automationInput))) {
       try {
         const routerTag = { provider: presetKind ? "heuristic" as const : "gemini" as const, model: presetKind ? "judge-preset" : process.env.GEMINI_MODEL || "gemini-2.5-flash" };
         const nw = await getUserNativeWallet(owner);
@@ -978,7 +994,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
         }
         let plan: AutomationPlan | null = presetKind ? judgePresetPlan(presetKind, nw.address) : null;
         if (!plan) {
-          const ext = await extractAutomationRule(message).catch(() => null);
+          const ext = await extractAutomationRule(automationInput).catch(() => null);
           if (!ext) {
             // Extraction unavailable (model error/missing key): an automation-phrased message must never
             // fall through into the immediate bridge/transfer flow and start asking for a bridge amount.
@@ -1081,12 +1097,6 @@ const chatHandler: express.RequestHandler = async (req, res) => {
       return;
       }
     }
-    const history = Array.isArray(body.history)
-      ? (body.history as { role?: unknown; content?: unknown }[])
-          .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
-          .slice(-6)
-          .map((m) => ({ role: m.role as "user" | "assistant", content: (m.content as string).slice(-4000) }))
-      : [];
     const result = await router.routeChat({
       message,
       capability: typeof body.capability === "string" ? body.capability : undefined,
