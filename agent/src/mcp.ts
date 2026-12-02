@@ -707,6 +707,7 @@ export function mountMcp(deps: McpDeps) {
         sourceChain: z.enum(["base-sepolia", "unichain-sepolia"]).optional().describe("Chain whose USDC deposits/balance the rule watches (default base-sepolia). BRIDGE_AND_SEND delivers on the other chain — unichain-sepolia source bridges back to Base Sepolia."),
         notifyTelegram: z.boolean().optional().describe("Send the Telegram receipt for this rule's executions (default true) — set false to silence this rule without disconnecting Telegram globally."),
         notifyEmail: z.boolean().optional().describe("Send the email receipt for this rule's executions (default true)."),
+        senderFilter: z.string().optional().describe("Optional hybrid sender restriction: a 0x address or ENS name (resolved on Ethereum mainnet). When set, ONLY deposits whose Transfer `from` exactly matches fire the rule — deposits from any other sender are ignored. Omit for the default behavior where ANY sender may trigger."),
       },
     }, async (args) => {
       try {
@@ -729,6 +730,7 @@ export function mountMcp(deps: McpDeps) {
           `- Trigger: ${args.triggerType === "BALANCE_ABOVE" ? `wallet balance passes **${args.thresholdAmount} USDC**` : `a single deposit of at least **${args.thresholdAmount} USDC** lands`} on ${srcLabel}\n` +
           `- Then: ${thenText}\n` +
           `- ENS/Recipients: ${splits.length ? splits.filter((leg) => leg.recipient).map((leg) => `\`${leg.ensName ?? leg.recipient}\``).join(" · ") : `\`${r.ensName ?? r.resolvedRecipient}\``}\n` +
+          (r.senderFilter ? `- Sender filter: only deposits from \`${r.senderFilterEns ?? r.senderFilter}\` fire this rule — every other sender is ignored\n` : "") +
           `- Max Single Tx Cap: **${String((r as { maxSingleTxCap?: string }).maxSingleTxCap ?? args.maxSingleTxCap ?? "1")} USDC**\n` +
           `- Cooldown: **${args.cooldownSeconds ?? 3600}s** · Mode: ${args.mode}\n` +
           `- Watchdog Escrow: **0.01 USDC** locked only when the rule fires\n` +

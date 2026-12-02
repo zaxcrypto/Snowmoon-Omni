@@ -50,6 +50,40 @@ const watcherAbi = parseAbi([
 ]);
 const erc20BalanceAbi = parseAbi(["function balanceOf(address account) view returns (uint256)"]);
 
+/** keccak256("Transfer(address,address,uint256)") — the ERC-20 transfer event signature. */
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+
+/**
+ * Extracts the sender (topic_1 / `from`) of the USDC Transfer that deposited into `wallet`,
+ * from a source-chain transaction receipt's logs. Returns null when no matching log exists —
+ * callers must treat that as unverifiable, never as a match.
+ * Pure and exported for tests.
+ */
+export function extractDepositSender(
+  logs: readonly { address: string; topics: readonly string[] }[],
+  usdc: string,
+  wallet: string,
+): Address | null {
+  const wantTo = wallet.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  for (const log of logs) {
+    if (log.address.toLowerCase() !== usdc.toLowerCase()) continue;
+    if (!log.topics.length || log.topics[0]!.toLowerCase() !== TRANSFER_TOPIC) continue;
+    const to = (log.topics[2] ?? "").toLowerCase().replace(/^0x/, "");
+    if (to !== wantTo) continue;
+    const from = (log.topics[1] ?? "").toLowerCase().replace(/^0x/, "");
+    if (!/^[0-9a-f]{64}$/.test(from)) continue;
+    return getAddress(`0x${from.slice(24)}`);
+  }
+  return null;
+}
+
+/** Hybrid sender gate: no filter → any sender fires; filter set → exact (case-insensitive) match only. Pure and exported for tests. */
+export function senderAllowed(senderFilter: string | null | undefined, from: string | null): boolean {
+  if (!senderFilter) return true;
+  if (!from) return false;
+  return from.toLowerCase() === senderFilter.toLowerCase();
+}
+
 export interface AutomationRule {
   id: string;
   ownerWallet: Address;
@@ -77,6 +111,10 @@ export interface AutomationRule {
   createdAt: string;
   /** Percentage-routed legs executed atomically by one escrow task. */
   splitLegs?: CctpSplitLeg[];
+  /** Optional hybrid sender filter — when set, only deposits whose Transfer `from` matches fire the rule. */
+  senderFilter?: Address;
+  /** ENS the sender filter was written as, when the user named one (display only). */
+  senderFilterEns?: string;
 }
 
 interface RuleRow {
@@ -85,6 +123,7 @@ interface RuleRow {
   recipient_input: string; resolved_recipient: string; ens_name: string | null; mode: string;
   cooldown_seconds: number; max_single_tx_cap: string; status: string;
   notify_telegram?: boolean; notify_email?: boolean; split_legs?: string | null;
+  sender_filter?: string | null; sender_filter_ens?: string | null;
   last_triggered_at: Date | null; last_trigger_tx_hash: string | null; last_task_id: string | null;
   execution_count: number; created_at: Date;
 }
@@ -115,6 +154,8 @@ function rowToRule(r: RuleRow): AutomationRule {
     ...(r.last_task_id ? { lastTaskId: r.last_task_id } : {}),
     executionCount: r.execution_count,
     createdAt: new Date(r.created_at).toISOString(),
+    ...(r.sender_filter ? { senderFilter: getAddress(r.sender_filter) } : {}),
+    ...(r.sender_filter_ens ? { senderFilterEns: r.sender_filter_ens } : {}),
     ...(() => {
       if (!r.split_legs) return {};
       try {
@@ -291,6 +332,20 @@ export class RuleEngine {
     }
     const resolved = { address: resolvedRecipient!, ...(primaryEns ? { ensName: primaryEns } : {}) };
 
+    // Hybrid sender filter: absent/null → any deposit sender fires the rule; present → only deposits
+    // whose Transfer `from` matches. Accepts a 0x address or an ENS name resolved on Ethereum mainnet.
+    let senderFilter: Address | null = null;
+    let senderFilterEns: string | null = null;
+    const senderRaw = typeof raw.senderFilter === "string" ? raw.senderFilter.trim() : "";
+    if (senderRaw) {
+      const senderResolved = await resolveRecipient(senderRaw);
+      if (!senderResolved) {
+        return { ok: false, error: `senderFilter "${senderRaw}" is neither a valid 0x address nor an ENS name that resolves on Ethereum mainnet` };
+      }
+      senderFilter = senderResolved.address;
+      senderFilterEns = senderResolved.ensName ?? null;
+    }
+
     const id = `rule_${randomBytes(8).toString("hex")}`;
     await dbExec(
       `insert into automation_rules (id, owner_wallet, owner_address, source_chain, asset, trigger_type, threshold_amount,
@@ -305,12 +360,15 @@ export class RuleEngine {
     );
     await dbExec(`update automation_rules set notify_telegram = $1, notify_email = $2 where id = $3`, [notifyTelegram, notifyEmail, id]);
     if (splitLegs) await dbExec(`update automation_rules set split_legs = $1 where id = $2`, [JSON.stringify(splitLegs), id]);
+    if (senderFilter) await dbExec(`update automation_rules set sender_filter = $1, sender_filter_ens = $2 where id = $3`, [senderFilter.toLowerCase(), senderFilterEns, id]);
     const rule: AutomationRule = {
       id, ownerWallet: wallet.address, ownerAddress: owner, sourceChain, asset: "USDC",
       triggerType, thresholdAmount, actionType, amountMode, ...(fixedAmount ? { fixedAmount } : {}),
       recipientInput, resolvedRecipient: resolved.address, ...(resolved.ensName ? { ensName: resolved.ensName } : {}),
       mode, cooldownSeconds, maxSingleTxCap, notifyTelegram, notifyEmail, status: "ACTIVE", executionCount: 0, createdAt: new Date().toISOString(),
       ...(splitLegs ? { splitLegs } : {}),
+      ...(senderFilter ? { senderFilter } : {}),
+      ...(senderFilterEns ? { senderFilterEns } : {}),
     };
     const actionSummary = splitLegs
       ? `split atomically: ${splitLegs.map((leg) => `${leg.percent}% ${leg.action === "RETAIN" ? "retain" : leg.action === "DIRECT_TRANSFER" ? "transfer" : "bridge"}${leg.ensName ? ` to ${leg.ensName}` : leg.recipient ? ` to ${leg.recipient.slice(0, 8)}…` : ""}`).join(" · ")}`
@@ -505,6 +563,23 @@ export class RuleEngine {
       if (!triggerHit) {
         await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["SKIPPED_BELOW_THRESHOLD", formatUnits(balanceRaw, 6), runId]);
         return;
+      }
+
+      // Hybrid sender filter: when armed, verify the deposit's actual `from` (topic_1 of the USDC
+      // Transfer log in the origin transaction) before anything moves. Unverifiable ≠ matching —
+      // a rule with a sender filter never fires on a deposit whose sender cannot be proven.
+      if (rule.senderFilter) {
+        let from: Address | null = null;
+        try {
+          const receipt = await this.chainClient(rule.sourceChain).getTransactionReceipt({ hash: txHash });
+          if (receipt) from = extractDepositSender(receipt.logs, watcher.usdc, rule.ownerWallet);
+        } catch { /* treated as unverifiable below */ }
+        if (!senderAllowed(rule.senderFilter, from)) {
+          const reason = from ? `sender ${from.slice(0, 10)}… ≠ filter ${rule.senderFilter.slice(0, 10)}…` : "deposit sender could not be verified on-chain";
+          await dbExec(`update automation_runs set status = $1, balance_seen = $2 where id = $3`, ["SKIPPED_SENDER", formatUnits(balanceRaw, 6), runId]);
+          this.deps.push("info", `rule ${rule.id}: deposit ignored — ${reason} — no funds moved`);
+          return;
+        }
       }
 
       // Cooldown enforcement.

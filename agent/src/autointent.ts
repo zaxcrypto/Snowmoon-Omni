@@ -33,6 +33,8 @@ export interface AutomationExtraction {
   sourceChain?: "base-sepolia" | "unichain-sepolia";
   notifyTelegram?: boolean;
   notifyEmail?: boolean;
+  /** Optional deposit-sender restriction — a 0x address or ENS name exactly as written; null/absent means ANY sender may trigger. */
+  senderFilter?: string | null;
   missing?: string[];
 }
 
@@ -57,6 +59,7 @@ Extract into this exact JSON shape:
   "sourceChain": "base-sepolia" or "unichain-sepolia",
   "notifyTelegram": boolean,
   "notifyEmail": boolean,
+  "senderFilter": null or the sender restriction exactly as written (0x address or ENS name),
   "missing": array listing any of ["thresholdAmount","fixedAmount","recipientInput"] genuinely absent from the message
 }
 
@@ -71,7 +74,8 @@ Rules:
 - ONE_TIME unless the user says recurring, ongoing, or every time.
 - sourceChain: the chain whose USDC balance/deposits the rule watches. Default "base-sepolia" unless the user explicitly names Unichain as the source (e.g. "when my Unichain USDC reaches...", "bridge from Unichain to Base").
 - BRIDGE_AND_SEND bridges in the direction implied by the source chain: base-sepolia source delivers on Unichain Sepolia, unichain-sepolia source delivers on Base Sepolia.
-- notifyTelegram / notifyEmail: true by default; false ONLY when the user explicitly opts out for this rule (e.g. "no telegram notifications", "don't notify me").`;
+- notifyTelegram / notifyEmail: true by default; false ONLY when the user explicitly opts out for this rule (e.g. "no telegram notifications", "don't notify me").
+- senderFilter: null by default — deposits from ANY address trigger the rule. Set it ONLY when the user explicitly restricts WHICH sender the deposit must come from, e.g. "when I receive 1 USDC from 0x1234…", "only when funds arrive from vitalik.eth…", "if my employer 0xabc… pays me". Copy the exact 0x address or ENS name as written. Phrasing like "when I receive USDC" or "when anyone sends me money" means no restriction — keep it null. Never confuse the sender (who pays in) with the recipient (where funds go out).`;
   try {
     const res = await fetch(`${nearBase}/chat/completions`, {
       method: "POST",
@@ -115,6 +119,12 @@ export function isSelfRecipientAlias(input: string): boolean {
 export function normalizeAutomationExtraction(ext: AutomationExtraction): AutomationExtraction {
   const out: AutomationExtraction = { ...ext };
   if (typeof out.recipientInput === "string" && isSelfRecipientAlias(out.recipientInput)) out.recipientInput = "";
+  // Sender filter hygiene: keep only a plausible 0x address or ENS-shaped name — anything else
+  // (prose, the recipient by mistake) must degrade to "no restriction", never silently block deposits.
+  if (typeof out.senderFilter === "string") {
+    const sf = out.senderFilter.trim();
+    out.senderFilter = /^(0x[0-9a-fA-F]{40}|[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)+)$/i.test(sf) ? sf : null;
+  } else out.senderFilter = null;
   if (!Array.isArray(out.splits) || !out.splits.length) return out;
   const legs: NonNullable<AutomationExtraction["splits"]> = [];
   for (const leg of out.splits) {

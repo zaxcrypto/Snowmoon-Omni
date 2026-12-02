@@ -63,6 +63,7 @@ interface AutomationPlan {
   maxSingleTxCap: string;
   notifyTelegram: boolean;
   notifyEmail: boolean;
+  senderFilter?: string;
 }
 
 interface ChatResponse {
@@ -437,6 +438,9 @@ function AutomationConfirmCard({ plan, busy, onArm }: { plan: AutomationPlan; bu
       </div>
       <div className="mt-2 grid gap-1.5 text-[12px] text-muted">
         <div><span className="text-muted-2">Trigger · </span><span className="text-ink-2">{automationTriggerText(plan)}</span></div>
+        {plan.senderFilter && (
+          <div><span className="text-muted-2">From · </span><span className="text-ink-2 font-mono">{plan.senderFilter.includes(".") ? plan.senderFilter : short0x(plan.senderFilter)}</span><span className="text-muted-2"> only — deposits from any other sender are ignored</span></div>
+        )}
         <div><span className="text-muted-2">Amount · </span><span className="inline-flex items-center gap-1.5 text-ink-2"><UsdcLogo size={13} />{automationAmountText(plan)}</span></div>
         <div><span className="text-muted-2">ENS/Recipients · </span><span className="text-ink-2 break-words">{automationRecipientsText(plan)}</span></div>
         <div><span className="text-muted-2">Max Single Tx Cap · </span><span className="text-ink-2">{plan.maxSingleTxCap} USDC</span></div>

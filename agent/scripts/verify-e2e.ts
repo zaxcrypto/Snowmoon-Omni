@@ -5,7 +5,7 @@
  */
 import { normalizeAutomationExtraction, isSelfRecipientAlias, type AutomationExtraction } from "../src/autointent.js";
 import { encodeCctpSpec, parseCctpSpec, splitAllocation, feeQuote, normalizeCheckpoint, type CctpSpec } from "../src/cctp.js";
-import { resolveSplitLegs } from "../src/ruleengine.js";
+import { resolveSplitLegs, extractDepositSender, senderAllowed } from "../src/ruleengine.js";
 import { resolveRecipient } from "../src/ens.js";
 import { telegramMessage, type AlertPayload } from "../src/notifier.js";
 
@@ -162,7 +162,44 @@ async function main() {
     ok(/create_automation_rule|tools|error|session/i.test(text), "/mcp JSON-RPC responds");
   } catch (e) { ok(false, "/mcp live", (e as Error).message); }
 
-  section("8. Rule persistence (split_legs DB roundtrip)");
+  section("8. Hybrid sender-address filter");
+  {
+    // senderAllowed — the pure gate: no filter → any sender; filter set → exact match only.
+    ok(senderAllowed(null, "0xANYTHING" as never), "senderFilter null → any sender allowed");
+    ok(senderAllowed(undefined, null), "senderFilter absent → allowed even without a proven sender");
+    const FILTER = "0x9f3b42Db25b116FB1c3E1E33c4A94dAE7683FfF9";
+    ok(senderAllowed(FILTER, "0x9f3b42db25b116fb1c3e1e33c4a94dae7683fff9"), "matching sender (case-insensitive) allowed");
+    ok(!senderAllowed(FILTER, "0x1111111111111111111111111111111111111111"), "different sender rejected");
+    ok(!senderAllowed(FILTER, null), "unverifiable sender rejected when filter is set — never fails open");
+
+    // extractDepositSender — topic_1 of the USDC Transfer into the watched wallet.
+    const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+    const WALLET = "0x2222222222222222222222222222222222222222";
+    const SENDER = "0x9f3b42db25b116fb1c3e1e33c4a94dae7683fff9";
+    const pad = (a: string) => `0x${a.replace(/^0x/, "").padStart(64, "0")}`;
+    const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+    const goodLog = { address: USDC, topics: [TRANSFER_TOPIC, pad(SENDER), pad(WALLET)] };
+    const found = extractDepositSender([goodLog], USDC, WALLET);
+    ok(found?.toLowerCase() === SENDER.toLowerCase(), `deposit sender extracted from topic_1 (got ${found ?? "null"})`);
+    ok(extractDepositSender([], USDC, WALLET) === null, "no logs → null (unverifiable)");
+    ok(extractDepositSender([{ ...goodLog, address: "0x3333333333333333333333333333333333333333" }], USDC, WALLET) === null, "Transfer from a different token contract ignored");
+    ok(extractDepositSender([{ ...goodLog, topics: [TRANSFER_TOPIC, pad(SENDER), pad("0x4444444444444444444444444444444444444444")] }], USDC, WALLET) === null, "Transfer to a different recipient ignored");
+    ok(extractDepositSender([{ address: USDC, topics: [TRANSFER_TOPIC, pad(SENDER)] }], USDC, WALLET) === null, "malformed log without topic_2 ignored");
+
+    // Extraction normalization — senderFilter hygiene.
+    const sf1 = normalizeAutomationExtraction({ isAutomation: true, senderFilter: "0x9f3b42Db25b116FB1c3E1E33c4A94dAE7683FfF9" });
+    ok(sf1.senderFilter === "0x9f3b42Db25b116FB1c3E1E33c4A94dAE7683FfF9", "valid 0x senderFilter preserved verbatim");
+    const sf2 = normalizeAutomationExtraction({ isAutomation: true, senderFilter: "vitalik.eth" });
+    ok(sf2.senderFilter === "vitalik.eth", "ENS senderFilter preserved verbatim");
+    const sf3 = normalizeAutomationExtraction({ isAutomation: true, senderFilter: "my employer" });
+    ok(sf3.senderFilter === null, "prose senderFilter degrades to null — never silently blocks deposits");
+    const sf4 = normalizeAutomationExtraction({ isAutomation: true });
+    ok(sf4.senderFilter === null, "absent senderFilter normalizes to null (any sender)");
+    const sf5 = normalizeAutomationExtraction({ isAutomation: true, senderFilter: "vitalik" });
+    ok(sf5.senderFilter === null, "TLD-less name rejected — not a resolvable ENS shape");
+  }
+
+  section("9. Rule persistence (split_legs DB roundtrip)");
   if (process.env.DATABASE_URL || process.env.SUPABASE_DB_URI) {
     const { initDb, dbQuery, dbExec } = await import("../src/db.js");
     const ready = await initDb();

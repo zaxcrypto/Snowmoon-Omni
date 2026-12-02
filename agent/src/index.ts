@@ -933,6 +933,8 @@ interface AutomationPlan {
   maxSingleTxCap: string;
   notifyTelegram: boolean;
   notifyEmail: boolean;
+  /** Optional deposit-sender restriction (0x address or ENS as written); absent = any sender fires. */
+  senderFilter?: string;
 }
 
 function judgePresetKind(message: string): "sweep" | "split" | null {
@@ -1062,6 +1064,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
                 })),
               } : {}),
               mode: normalized.mode ?? "ONE_TIME",
+              ...(normalized.senderFilter ? { senderFilter: normalized.senderFilter } : {}),
               cooldownSeconds: 3600,
               maxSingleTxCap: "1",
             };

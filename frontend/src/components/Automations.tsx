@@ -30,6 +30,8 @@ interface Rule {
   progressPct?: number;
   createdAt: string;
   splitLegs?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipient?: string; ensName?: string; dst?: string }[];
+  senderFilter?: string;
+  senderFilterEns?: string;
 }
 
 interface WalletTask {
@@ -77,6 +79,7 @@ function ruleSummary(rule: Rule): React.ReactNode {
   return (
     <>
       When {srcShort(rule)} USDC {rule.triggerType === "BALANCE_ABOVE" ? "reaches" : "deposit hits"} <b>{rule.thresholdAmount}</b>
+      {rule.senderFilter ? <>{" from "}{rule.senderFilterEns ? <b>{rule.senderFilterEns}</b> : <span className="font-mono text-muted">{short(rule.senderFilter)}</span>}</> : null}
       {rule.splitLegs?.length ? (
         <>{" → "}Split <b>{amount}</b>: {rule.splitLegs.map((leg, index) => (
           <span key={`${leg.percent}-${index}`}>

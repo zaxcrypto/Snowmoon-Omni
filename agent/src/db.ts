@@ -69,6 +69,8 @@ export async function initDb(): Promise<boolean> {
   await pool.query(`alter table automation_rules add column if not exists notify_telegram boolean not null default true`).catch(() => {});
   await pool.query(`alter table automation_rules add column if not exists notify_email boolean not null default true`).catch(() => {});
   await pool.query(`alter table automation_rules add column if not exists split_legs text`).catch(() => {});
+  await pool.query(`alter table automation_rules add column if not exists sender_filter text`).catch(() => {});
+  await pool.query(`alter table automation_rules add column if not exists sender_filter_ens text`).catch(() => {});
   await pool.query(
     `create table if not exists automation_runs (
        id text primary key,
