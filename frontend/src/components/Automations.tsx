@@ -32,6 +32,23 @@ interface Rule {
   splitLegs?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipient?: string; ensName?: string; dst?: string }[];
 }
 
+interface WalletTask {
+  taskId: string;
+  status: number;
+  stage: string | null;
+  mode: string | null;
+  amount: string | null;
+  recipient: string | null;
+  src: number | null;
+  dst: number | null;
+  splitLegs: number;
+  deliveryTx: string | null;
+  burnTx: string | null;
+  settleTx: string | null;
+  failover: boolean;
+  settled: boolean;
+}
+
 interface Run {
   ruleId: string;
   taskId: string | null;
@@ -88,6 +105,7 @@ export function Automations() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pulseIds, setPulseIds] = useState<Set<string>>(new Set());
+  const [tasks, setTasks] = useState<WalletTask[]>([]);
   const knownIds = useRef<Set<string> | null>(null);
 
   // ── alerts (read-only notifications) ──
@@ -111,6 +129,21 @@ export function Automations() {
         setEmailAddr((cur) => cur || (body.settings.emailAddress ?? ""));
       }
     } catch { /* transient */ }
+  }, [agentUrl, token]);
+
+  useEffect(() => {
+    if (!token) { setTasks([]); return; }
+    let live = true;
+    const load = async () => {
+      try {
+        const r = await fetch(`${agentUrl}/api/tasks`, { headers: { authorization: `Bearer ${token}` } });
+        const body = await r.json().catch(() => ({}));
+        if (live && r.ok && Array.isArray(body.tasks)) setTasks(body.tasks);
+      } catch { /* transient */ }
+    };
+    void load();
+    const t = setInterval(load, 8000);
+    return () => { live = false; clearInterval(t); };
   }, [agentUrl, token]);
 
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
@@ -416,6 +449,46 @@ export function Automations() {
           </div>
         </section>
       </div>
+
+      {/* ── recent executions across every surface (UI, ChatGPT, Gemini, Claude, Cursor) ── */}
+      {tasks.length > 0 && (
+        <section className="auto-exec">
+          <div className="auto-col-head">
+            <span className="auto-col-title">Recent Executions</span>
+            <span className="auto-count">{tasks.length}</span>
+          </div>
+          <div className="auto-col-cap">Every task your SnowMoon wallet runs — including ones triggered externally from ChatGPT, Gemini, Claude, or Cursor via MCP. Click any row for the live execution trace.</div>
+          <div className="auto-exec-body">
+            {tasks.map((t) => {
+              const chainName = (id: number | null) => id === 1301 ? "Unichain" : id === 84532 ? "Base" : "—";
+              const txHref = (hash: string, chain: number | null) =>
+                chain === 1301 ? `https://unichain-sepolia.blockscout.com/tx/${hash}` : `https://sepolia.basescan.org/tx/${hash}`;
+              const done = t.status >= 3 && (t.settled || t.stage === "DELIVERY_VERIFIED");
+              const failed = t.status === 6;
+              return (
+                <button key={t.taskId} type="button" className="auto-exec-row" onClick={() => openTask(t.taskId)}>
+                  <span className={`auto-exec-dot ${failed ? "fail" : done ? "ok" : "run"}`} />
+                  <span className="auto-exec-main">
+                    <b>{t.mode === "DIRECT_TRANSFER" ? "Transfer" : "Bridge"}</b>
+                    {t.amount ? ` · ${t.amount} USDC` : ""}
+                    {t.src && t.dst ? ` · ${chainName(t.src)} → ${chainName(t.dst)}` : ""}
+                    {t.recipient ? ` → ${t.recipient.length === 42 ? short(t.recipient) : t.recipient}` : ""}
+                    {t.splitLegs > 1 ? ` · ${t.splitLegs} legs` : ""}
+                  </span>
+                  <span className="auto-exec-meta">
+                    {t.failover && <span className="auto-note-badge">Reactive failover</span>}
+                    {t.burnTx && <a className="auto-task-chip font-mono" href={txHref(t.burnTx, t.src)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Burn ↗</a>}
+                    {t.deliveryTx && <a className="auto-task-chip font-mono" href={txHref(t.deliveryTx, t.dst)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Delivery ↗</a>}
+                    <span className={`auto-exec-stage ${failed ? "fail" : done ? "ok" : "run"}`}>
+                      {failed ? "Failed" : done ? "Completed" : (t.stage ?? "In progress").replaceAll("_", " ").toLowerCase()}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

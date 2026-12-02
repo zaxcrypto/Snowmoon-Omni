@@ -1520,3 +1520,20 @@ table.ledger td:nth-child(5) { overflow: visible; }
 ||||||| parent of 47c3745 (Use exact user-provided official USDC logo asset everywhere + constrain chain corner badges)
 
 .cw-chain-badge svg, .cw-chain-badge img { width: 14px !important; height: 14px !important; display: block; }
+
+/* ── recent executions (cross-surface: UI + external MCP clients) ── */
+.auto-exec { margin-top: 22px; background: var(--panel, #fff); border: 1px solid var(--border); border-radius: 16px; padding: 16px; width: 100%; }
+.auto-exec-body { display: flex; flex-direction: column; gap: 2px; margin-top: 10px; }
+.auto-exec-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border: none; background: transparent; border-radius: 10px; cursor: pointer; transition: background 0.15s ease; }
+.auto-exec-row:hover { background: var(--panel-2, rgba(0, 0, 0, 0.04)); }
+.auto-exec-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.auto-exec-dot.run { background: var(--accent, #2d5bff); animation: pulse-dot 1.6s ease-in-out infinite; }
+.auto-exec-dot.ok { background: #16a34a; }
+.auto-exec-dot.fail { background: #dc2626; }
+.auto-exec-main { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.auto-exec-meta { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.auto-exec-stage { font-size: 10.5px; padding: 1.5px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); text-transform: capitalize; white-space: nowrap; }
+.auto-exec-stage.run { color: var(--accent, #2d5bff); border-color: var(--accent, #2d5bff); }
+.auto-exec-stage.ok { color: #16a34a; border-color: #16a34a; }
+.auto-exec-stage.fail { color: #dc2626; border-color: #dc2626; }
+@media (max-width: 640px) { .auto-exec-meta .auto-task-chip { display: none; } }

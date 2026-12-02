@@ -582,7 +582,7 @@ async function notifyTaskSettled(task: OnchainTask) {
     });
     (cp as unknown as { alertSent?: boolean }).alertSent = true;
     await saveCheckpoint(cp);
-  } catch { /* receipts are best-effort, never affect settlement */ }
+  } catch (e) { indexer.push("warn", '#' + taskId + ' receipt delivery failed (' + errMsg(e).slice(0, 120) + ') — execution unaffected'); }
 }
 
 async function autoSettleTransfer(task: OnchainTask, role: Role) {
@@ -595,6 +595,9 @@ async function autoSettleTransfer(task: OnchainTask, role: Role) {
   try {
     const cp0 = await loadCheckpoint(taskId);
     if (!cp0 || cp0.stage !== "DELIVERY_VERIFIED" || cp0.settle?.verified) return;
+
+    // Receipt fires the instant delivery verifies — never wait for the settlement window.
+    void notifyTaskSettled(task);
 
     // Reactive-first settlement: once the review window lapses, SnowMoonReactive's CRON-driven sweep
     // fires the onReviewTimeout callback, which releases the watchdog fee fully on-chain (TaskStatus
@@ -1511,6 +1514,44 @@ app.post("/tasks/:taskId/stop", async (req, res) => {
   res.json(statusBody());
 });
 // ───────────────────────── Automations (Set It & Forget It rules) ─────────────────────────
+app.get("/api/tasks", async (req, res) => {
+  // Recent escrow tasks owned by the signed-in user's SnowMoon wallet — covers tasks created
+  // externally via /mcp (ChatGPT/Gemini/Claude/Cursor) as well as in-app transfers and rule runs.
+  if (!CCTP_ENABLED) { res.status(404).json({ error: "tasks are testnet-only" }); return; }
+  const owner = await sessionOwner(req);
+  if (!owner) { res.status(401).json({ error: "sign in again to continue", code: "SESSION_REQUIRED" }); return; }
+  try {
+    const wallet = await getUserNativeWallet(owner);
+    if (!wallet) { res.json({ tasks: [] }); return; }
+    const count = await chain.taskCount();
+    const out: Record<string, unknown>[] = [];
+    const from = count > 40n ? count - 39n : 1n;
+    for (let id = count; id >= from && out.length < 15; id--) {
+      const task = await chain.getTask(id).catch(() => null);
+      if (!task || task.client.toLowerCase() !== wallet.address.toLowerCase()) continue;
+      const spec = parseCctpSpec(task.targetCodeOrSpec);
+      const cp = await loadCheckpoint(id.toString()).catch(() => null);
+      out.push({
+        taskId: id.toString(),
+        status: Number(task.status),
+        stage: cp?.stage ?? null,
+        mode: spec?.mode ?? null,
+        amount: spec?.amount ?? null,
+        recipient: spec?.recipient ?? null,
+        src: spec?.src ?? null,
+        dst: spec?.dst ?? null,
+        splitLegs: spec?.splitLegs?.length ?? 0,
+        deliveryTx: cp?.delivery?.tx ?? null,
+        burnTx: cp?.burn?.tx ?? null,
+        settleTx: cp?.settle?.tx ?? null,
+        failover: Boolean(cp?.failover?.callbackTx),
+        settled: Boolean(cp?.settle?.verified),
+      });
+    }
+    res.json({ tasks: out });
+  } catch (e) { res.status(500).json({ error: errMsg(e).slice(0, 160) }); }
+});
+
 app.get("/automations", async (req, res) => {
   if (!CCTP_ENABLED) { res.status(404).json({ error: "automations are testnet-only" }); return; }
   const owner = await sessionOwner(req);
