@@ -794,6 +794,25 @@ async function revivePrimary() {
   await resumeOpenTasks().catch((e) => log("system", `resume failed: ${errMsg(e)}`));
 }
 
+/** Live Postgres persistence snapshot — refreshed at boot and every 60s, surfaced in /status. */
+const persistenceInfo: Record<string, unknown> = { postgres: false, mode: "volatile-memory" };
+async function refreshPersistenceInfo(): Promise<void> {
+  const { dbReady } = await import("./db.js");
+  if (!dbReady()) { persistenceInfo.postgres = false; persistenceInfo.mode = "volatile-memory"; return; }
+  const [rules] = await dbQuery<{ armed: string; total: string }>(`select count(*) filter (where status in ('ACTIVE','PAUSED','TRIGGERED')) as armed, count(*) as total from automation_rules`).catch(() => []);
+  const [cps] = await dbQuery<{ n: string }>(`select count(*) as n from kv_store where key like 'cctp:%'`).catch(() => []);
+  const [wallets] = await dbQuery<{ n: string }>(`select count(*) as n from kv_store where key like 'native:user:%'`).catch(() => []);
+  const [runs] = await dbQuery<{ n: string }>(`select count(*) as n from automation_runs where status in ('FIRING','FIRED')`).catch(() => []);
+  persistenceInfo.postgres = true;
+  persistenceInfo.mode = "durable-postgres";
+  persistenceInfo.armedRules = Number(rules?.armed ?? 0);
+  persistenceInfo.totalRules = Number(rules?.total ?? 0);
+  persistenceInfo.storedCheckpoints = Number(cps?.n ?? 0);
+  persistenceInfo.provisionedWallets = Number(wallets?.n ?? 0);
+  persistenceInfo.inFlightRuns = Number(runs?.n ?? 0);
+  persistenceInfo.lastReloadAt = new Date().toISOString();
+}
+
 function statusBody() {
   const indexedStrikes = indexer.agentStrikes();
   const indexedQuarantined = indexer.agentQuarantined();
@@ -806,6 +825,7 @@ function statusBody() {
   return {
     primaryAlive: alive.primary,
     backupAlive: alive.backup,
+    persistence: persistenceInfo,
     activeTasks: [...jobs.values()]
       .filter((j) => ["auditing", "awaiting_source", "cancelled", "submitting"].includes(j.phase))
       .map(serializeJob),
@@ -2219,6 +2239,11 @@ async function main() {
       if (body !== null) { await writeFile(disputePath(key.slice("dispute:".length)), body, "utf8").catch(() => {}); restored++; }
     }
     log("system", `database: persistent report store connected (${restored} record(s) restored)`);
+    await refreshPersistenceInfo().catch(() => {});
+    log("system", `database: reloaded ${persistenceInfo.armedRules ?? 0} armed automation rule(s), ${persistenceInfo.storedCheckpoints ?? 0} task checkpoint(s) and ${persistenceInfo.provisionedWallets ?? 0} wallet vault(s) from Postgres — state survives redeploys; Lasna watcher subscriptions verify-and-reattach on the first scan tick`);
+    setInterval(() => void refreshPersistenceInfo().catch(() => {}), 60_000);
+  } else {
+    log("system", "database: DATABASE_URL unset — running on volatile in-memory state (rules, checkpoints and wallets will not survive a restart)");
   }
   setInterval(() => {
     void retryPendingRefunds().catch((error) => log("system", `pending refund retry failed: ${errMsg(error)}`));

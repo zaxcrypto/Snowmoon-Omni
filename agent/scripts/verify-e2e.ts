@@ -146,6 +146,9 @@ async function main() {
       const r = await fetch(`${url}/status`, { signal: AbortSignal.timeout(15_000) });
       const body = await r.json() as Record<string, unknown>;
       ok(r.ok && typeof body === "object", `${name} /status responds cleanly (${r.status})`);
+      const p = body.persistence as Record<string, unknown> | undefined;
+      ok(p?.postgres === true && p?.mode === "durable-postgres", `${name} /status reports durable Postgres persistence`, JSON.stringify(p ?? null));
+      ok(typeof p?.armedRules === "number" && typeof p?.storedCheckpoints === "number", `${name} persistence exposes rule/checkpoint counts`);
     } catch (e) { ok(false, `${name} /status`, (e as Error).message); }
   }
   try {
