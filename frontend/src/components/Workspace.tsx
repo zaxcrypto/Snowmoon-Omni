@@ -1328,9 +1328,11 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
                     disabled={stopping || (!thinking && stopHandled)}
                     onClick={() => void stopLive()}
                     aria-label="Stop"
-                    title={thinking ? "Stop — pause before anything is locked" : stopHandled
-                      ? (liveTask!.status === 2 ? `Task #${liveTask!.id} was handed to the Backup Agent by Reactive; it finishes from the saved checkpoint` : `Primary Agent stopped on task #${liveTask!.id}. Reactive is detecting the missed heartbeat and will fail over to the Backup Agent`)
-                      : `Stop task #${liveTask!.id}: halts the Primary Agent. Reactive detects the missed heartbeat and the Backup Agent finishes from the saved checkpoint`}
+                    title={thinking ? "Stop — pause before anything is locked" : !liveTask
+                      ? "Stop the automation — halts the Primary Agent. Reactive detects the missed heartbeat and the Backup Agent finishes any in-flight task from the saved checkpoint"
+                      : stopHandled
+                        ? (liveTask.status === 2 ? `Task #${liveTask.id} was handed to the Backup Agent by Reactive; it finishes from the saved checkpoint` : `Primary Agent stopped on task #${liveTask.id}. Reactive is detecting the missed heartbeat and will fail over to the Backup Agent`)
+                        : `Stop task #${liveTask.id}: halts the Primary Agent. Reactive detects the missed heartbeat and the Backup Agent finishes from the saved checkpoint`}
                   >
                     <Icon name="stop" size={14} />
                   </button>
