@@ -233,6 +233,56 @@ async function main() {
     ok(gemTiers.FAST_SCAN === "gemini-2.5-flash" && gemTiers.specialist === "gemini-2.5-pro", "Gemini tier ladder uses bare ids");
   }
 
+  section("8c. Self-bridge recipient default + natural clarification routing");
+  {
+    const { automationPlanFromExtraction } = await import("../src/autointent.js");
+    const OWNER = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    // The exact spec scenario: deposit-triggered bridge, no recipient named — must compile
+    // directly to a self-bridge plan WITHOUT asking for a recipient.
+    const ext1 = normalizeAutomationExtraction({
+      isAutomation: true, triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "1",
+      actionType: "BRIDGE_AND_SEND", amountMode: "DEPOSIT_AMOUNT", mode: "RECURRING", sourceChain: "base-sepolia",
+      senderFilter: "0xd4481234567890abcdef1234567890abcdef1234",
+    });
+    const c1 = automationPlanFromExtraction(ext1, OWNER);
+    ok(c1.plan !== null && c1.missing.length === 0, "bridge without recipient compiles with zero missing fields — never asks");
+    ok(c1.plan?.recipientInput === OWNER, `omitted bridge recipient defaults to owner wallet (got ${c1.plan?.recipientInput})`);
+    ok(c1.plan?.senderFilter === "0xd4481234567890abcdef1234567890abcdef1234", "senderFilter carried into the plan");
+    ok(c1.plan?.actionType === "BRIDGE_AND_SEND" && c1.plan?.amountMode === "DEPOSIT_AMOUNT", "bridge action + deposit amount mode preserved");
+
+    // Even when the model wrongly flags recipientInput as missing, a bridge must still compile.
+    const c2 = automationPlanFromExtraction(normalizeAutomationExtraction({
+      isAutomation: true, triggerType: "BALANCE_ABOVE", thresholdAmount: "5",
+      actionType: "BRIDGE_AND_SEND", amountMode: "EXCESS_ABOVE_THRESHOLD", missing: ["recipientInput"],
+    }), OWNER);
+    ok(c2.plan !== null && c2.missing.length === 0, "model-reported recipientInput gap is dropped for bridges (self-bridge)");
+    ok(c2.plan?.recipientInput === OWNER, "self-bridge recipient even when model flagged it missing");
+
+    // Direct transfer to someone else without a recipient MUST still ask.
+    const c3 = automationPlanFromExtraction(normalizeAutomationExtraction({
+      isAutomation: true, triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "1",
+      actionType: "DIRECT_TRANSFER", amountMode: "DEPOSIT_AMOUNT",
+    }), OWNER);
+    ok(c3.plan === null && c3.missing.includes("recipientInput"), "DIRECT_TRANSFER without recipient still asks — paying someone requires a destination");
+
+    // Direct transfer WITH a recipient compiles.
+    const c4 = automationPlanFromExtraction(normalizeAutomationExtraction({
+      isAutomation: true, triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "1",
+      actionType: "DIRECT_TRANSFER", amountMode: "DEPOSIT_AMOUNT", recipientInput: "vitalik.eth",
+    }), OWNER);
+    ok(c4.plan !== null && c4.plan?.recipientInput === "vitalik.eth", "DIRECT_TRANSFER with named recipient compiles verbatim");
+
+    // Split legs without recipients default to self per leg.
+    const c5 = automationPlanFromExtraction(normalizeAutomationExtraction({
+      isAutomation: true, triggerType: "INCOMING_TRANSFER_ABOVE", thresholdAmount: "1",
+      actionType: "BRIDGE_AND_SEND", amountMode: "DEPOSIT_AMOUNT",
+      splits: [{ percent: 30, action: "RETAIN" }, { percent: 70, action: "BRIDGE_AND_SEND", dst: "unichain-sepolia" }],
+    }), OWNER);
+    const bridgeLeg = c5.plan?.splits?.find((l) => l.action === "BRIDGE_AND_SEND");
+    ok(c5.plan !== null && bridgeLeg?.recipientInput === OWNER, "split bridge leg without recipient self-defaults per leg");
+  }
+
   section("9. Rule persistence (split_legs DB roundtrip)");
   if (process.env.DATABASE_URL || process.env.SUPABASE_DB_URI) {
     const { initDb, dbQuery, dbExec } = await import("../src/db.js");

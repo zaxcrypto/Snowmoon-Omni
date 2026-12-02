@@ -152,3 +152,78 @@ export function normalizeAutomationExtraction(ext: AutomationExtraction): Automa
   out.splits = legs;
   return out;
 }
+
+/**
+ * Deterministic extraction → armable-plan compiler.
+ *
+ * The one rule that matters for UX: a bridge with no named recipient is a SELF-BRIDGE —
+ * the destination recipient silently defaults to the owner's own SnowMoon wallet and the
+ * Pre-Arm card renders immediately. A recipient is only ever *asked for* when the user
+ * explicitly wants to send/transfer/pay someone else (DIRECT_TRANSFER) without naming them.
+ * Pure and exported for tests.
+ */
+export interface AutomationPlanShape {
+  sourceChain: "base-sepolia" | "unichain-sepolia";
+  triggerType: "BALANCE_ABOVE" | "INCOMING_TRANSFER_ABOVE";
+  thresholdAmount: string;
+  actionType: "BRIDGE_AND_SEND" | "DIRECT_TRANSFER";
+  amountMode: "EXCESS_ABOVE_THRESHOLD" | "FIXED_AMOUNT" | "FULL_BALANCE" | "DEPOSIT_AMOUNT";
+  fixedAmount?: string;
+  recipientInput?: string;
+  splits?: { percent: number; action: "RETAIN" | "DIRECT_TRANSFER" | "BRIDGE_AND_SEND"; recipientInput?: string; dst?: "base-sepolia" | "unichain-sepolia" }[];
+  mode: "ONE_TIME" | "RECURRING";
+  cooldownSeconds: number;
+  maxSingleTxCap: string;
+  notifyTelegram: boolean;
+  notifyEmail: boolean;
+  senderFilter?: string;
+}
+
+export function automationPlanFromExtraction(
+  normalized: AutomationExtraction,
+  selfAddress: string,
+): { plan: AutomationPlanShape | null; missing: string[] } {
+  const extractedSplits = Array.isArray(normalized.splits) ? normalized.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
+  const missing = [...new Set(normalized.missing ?? [])];
+  // Split legs carry their own per-leg recipients — never ask for a single recipient when splits exist.
+  // Bridges never need a recipient either: an omitted one self-bridges to the owner's own wallet,
+  // so even a model-reported recipientInput gap is dropped for anything that isn't a direct transfer.
+  const actionType = normalized.actionType ?? "BRIDGE_AND_SEND";
+  if (extractedSplits?.length || actionType !== "DIRECT_TRANSFER") {
+    for (let i = missing.length - 1; i >= 0; i--) if (missing[i] === "recipientInput") missing.splice(i, 1);
+  }
+  // Recipient is required ONLY for direct transfers (paying someone else same-chain) with no recipient
+  // named. Bridges without a recipient self-bridge to the owner's own wallet — never ask.
+  if (!normalized.recipientInput && !extractedSplits?.length && actionType === "DIRECT_TRANSFER" && !missing.includes("recipientInput")) {
+    missing.push("recipientInput");
+  }
+  if (!normalized.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
+  if (normalized.amountMode === "FIXED_AMOUNT" && !normalized.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
+  if (missing.length) return { plan: null, missing };
+  return {
+    plan: {
+      sourceChain: normalized.sourceChain ?? "base-sepolia",
+      notifyTelegram: normalized.notifyTelegram !== false,
+      notifyEmail: normalized.notifyEmail !== false,
+      triggerType: normalized.triggerType ?? "BALANCE_ABOVE",
+      thresholdAmount: normalized.thresholdAmount!,
+      actionType,
+      amountMode: normalized.amountMode ?? "FIXED_AMOUNT",
+      fixedAmount: normalized.fixedAmount ?? undefined,
+      // Self-bridge default: an omitted recipient on a bridge means the owner's own wallet on the destination chain.
+      recipientInput: normalized.recipientInput || selfAddress,
+      ...(extractedSplits?.length ? {
+        splits: extractedSplits.map((leg) => ({
+          percent: Number(leg.percent), action: leg.action,
+          ...(leg.action === "RETAIN" ? {} : { recipientInput: leg.recipientInput || selfAddress }),
+          ...(leg.dst ? { dst: leg.dst } : {}),
+        })),
+      } : {}),
+      mode: normalized.mode ?? "ONE_TIME",
+      cooldownSeconds: 3600,
+      maxSingleTxCap: "1",
+      ...(normalized.senderFilter ? { senderFilter: normalized.senderFilter } : {}),
+    },
+    missing: [],
+  };
+}

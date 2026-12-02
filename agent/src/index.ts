@@ -44,8 +44,8 @@ import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { RuleEngine, ruleWithLiveState, usdcBalanceForChain, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
 import { configureNotifications, initNotifications, deliverAlert, deliverTaskAlert, sampleTaskAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
-import { looksLikeAutomation, extractAutomationRule, normalizeAutomationExtraction } from "./autointent.js";
-import { resolveLlmProvider, providerLabel } from "./llmprovider.js";
+import { looksLikeAutomation, extractAutomationRule, normalizeAutomationExtraction, automationPlanFromExtraction } from "./autointent.js";
+import { resolveLlmProvider, providerLabel, compatFastModel } from "./llmprovider.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -938,6 +938,44 @@ interface AutomationPlan {
   senderFilter?: string;
 }
 
+/**
+ * LLM-written clarification for missing details — one concise, natural question that references
+ * what the user is setting up, instead of a hardcoded template. Returns null on any failure so
+ * callers fall back to the deterministic template; never blocks the conversation on LLM health.
+ */
+async function naturalClarification(userMessage: string, missing: string[], context: string): Promise<string | null> {
+  const provider = resolveLlmProvider(process.env);
+  if (!provider) return null;
+  const label: Record<string, string> = {
+    recipientInput: "the recipient — a 0x address or ENS name of the person they want to pay",
+    thresholdAmount: "the trigger amount in USDC",
+    fixedAmount: "how much USDC to move each time the rule fires",
+  };
+  const needed = missing.map((m) => label[m] ?? m).join("; ");
+  try {
+    const res = await fetch(`${provider.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
+      body: JSON.stringify({
+        model: compatFastModel(process.env, provider.kind),
+        temperature: 0.4,
+        max_tokens: 140,
+        messages: [
+          { role: "system", content: "You are the SnowMoon Omni assistant. Write ONE concise, natural clarifying question (1-2 short sentences, no headers, no bullet points, no markdown bold) asking the user for the missing detail. Sound like a helpful human assistant, not a form. Always mention that nothing is created or moved yet. Write in crisp professional English even if the user writes in another language." },
+          { role: "user", content: `The user is setting up ${context}. Their message: """${userMessage.slice(0, 600)}""". Missing: ${needed}. Ask for it naturally.` },
+        ],
+      }),
+      signal: AbortSignal.timeout(7_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    const text = (data.choices?.[0]?.message?.content ?? "").trim();
+    // Sanity gate: a malformed or overlong model reply is worse than the template.
+    if (!text || text.length > 320 || text.includes("{")) return null;
+    return text;
+  } catch { return null; }
+}
+
 function judgePresetKind(message: string): "sweep" | "split" | null {
   const m = message.toLowerCase().replace(/\s+/g, " ").trim();
   if (/auto[- ]sweep excess/.test(m) && /1\s*usdc/.test(m) && /base/.test(m) && /unichain/.test(m)) return "sweep";
@@ -1030,45 +1068,18 @@ const chatHandler: express.RequestHandler = async (req, res) => {
           }
           if (ext?.isAutomation) {
             const normalized = normalizeAutomationExtraction(ext);
-            const extractedSplits = Array.isArray(normalized.splits) ? normalized.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
-            const missing = [...new Set(normalized.missing ?? [])];
-            // Split legs carry their own per-leg recipients — never ask for a single recipient when splits exist.
-            if (extractedSplits?.length) {
-              for (let i = missing.length - 1; i >= 0; i--) if (missing[i] === "recipientInput") missing.splice(i, 1);
-            }
-            if (!normalized.recipientInput && !extractedSplits?.length && !missing.includes("recipientInput")) missing.push("recipientInput");
-            if (!ext.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
-            if (ext.amountMode === "FIXED_AMOUNT" && !ext.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
-            if (missing.length) {
+            const compiled = automationPlanFromExtraction(normalized, nw.address);
+            if (!compiled.plan) {
+              const missing = compiled.missing;
+              indexer.push("info", `Chat route · AUTOMATION_RULE incomplete (${missing.join(", ")})`);
+              const natural = await naturalClarification(automationInput, missing, "a persistent automation rule that fires when the trigger hits");
               const ask = missing.includes("recipientInput") ? "the recipient (a 0x address or ENS name)"
                 : missing.includes("thresholdAmount") ? "the trigger amount in USDC"
                 : "how much USDC to move each time it fires";
-              indexer.push("info", `Chat route · AUTOMATION_RULE incomplete (${missing.join(", ")})`);
-              res.json({ intent: "CONVERSATION", reply: `I can prepare that as a persistent autonomous rule, I just need **${ask}**. Tell me in one line, nothing is created yet.`, router: routerTag });
+              res.json({ intent: "CONVERSATION", reply: natural ?? `I can prepare that as a persistent autonomous rule, I just need **${ask}**. Tell me in one line, nothing is created yet.`, router: routerTag });
               return;
             }
-            plan = {
-              sourceChain: normalized.sourceChain ?? "base-sepolia",
-              notifyTelegram: normalized.notifyTelegram !== false,
-              notifyEmail: normalized.notifyEmail !== false,
-              triggerType: normalized.triggerType ?? "BALANCE_ABOVE",
-              thresholdAmount: normalized.thresholdAmount!,
-              actionType: normalized.actionType ?? "BRIDGE_AND_SEND",
-              amountMode: normalized.amountMode ?? "FIXED_AMOUNT",
-              fixedAmount: normalized.fixedAmount ?? undefined,
-              recipientInput: normalized.recipientInput || nw.address,
-              ...(extractedSplits?.length ? {
-                splits: extractedSplits.map((leg) => ({
-                  percent: Number(leg.percent), action: leg.action,
-                  ...(leg.action === "RETAIN" ? {} : { recipientInput: leg.recipientInput || nw.address }),
-                  ...(leg.dst ? { dst: leg.dst } : {}),
-                })),
-              } : {}),
-              mode: normalized.mode ?? "ONE_TIME",
-              ...(normalized.senderFilter ? { senderFilter: normalized.senderFilter } : {}),
-              cooldownSeconds: 3600,
-              maxSingleTxCap: "1",
-            };
+            plan = compiled.plan;
           }
         }
         if (plan) {
