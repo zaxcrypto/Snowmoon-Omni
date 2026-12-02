@@ -66,6 +66,8 @@ Rules:
 - BRIDGE_AND_SEND moves funds cross-chain to Unichain Sepolia and delivers to the recipient; DIRECT_TRANSFER sends same-chain on Base Sepolia. Default BRIDGE_AND_SEND when "bridge" is mentioned, DIRECT_TRANSFER for plain same-chain sends.
 - If a specific amount to move is stated, use FIXED_AMOUNT with that amount in fixedAmount. "Everything" or "all" means FULL_BALANCE. "The excess" or "whatever is above" means EXCESS_ABOVE_THRESHOLD. For a rule that explicitly routes/splits the incoming deposit itself, use DEPOSIT_AMOUNT.
 - When the user asks for a percentage split, populate splits and make percentages total exactly 100. Use RETAIN for the portion kept in the SnowMoon wallet on the source chain. Use BRIDGE_AND_SEND for portions bridged cross-chain. recipientInput may be null only when it clearly means the owner's own SnowMoon wallet; otherwise preserve the exact 0x/ENS recipient.
+- CRITICAL even-split rule: when one percentage portion is divided among multiple recipients ("bridge 70% ... and split it between vitalik.eth and my backup wallet", "split 50% to A and 50% to B shared by two wallets"), you MUST emit one leg PER RECIPIENT with the percentage divided equally. Example: "keep 30% on Base, bridge 70% to Unichain and split it between vitalik.eth and my backup wallet" produces exactly three legs: {"percent":30,"action":"RETAIN"}, {"percent":35,"action":"BRIDGE_AND_SEND","recipientInput":"vitalik.eth"}, {"percent":35,"action":"BRIDGE_AND_SEND","recipientInput":"my backup wallet"} — never a single 70% leg carrying two recipients.
+- Recipient aliases: "self", "myself", "me", "my wallet", "my backup wallet", "backup wallet" and similar phrasing all mean the owner's own SnowMoon wallet — copy them verbatim into recipientInput exactly as written (they are resolved downstream); never treat them as a missing external recipient and never invent a 0x address for them.
 - ONE_TIME unless the user says recurring, ongoing, or every time.
 - sourceChain: the chain whose USDC balance/deposits the rule watches. Default "base-sepolia" unless the user explicitly names Unichain as the source (e.g. "when my Unichain USDC reaches...", "bridge from Unichain to Base").
 - BRIDGE_AND_SEND bridges in the direction implied by the source chain: base-sepolia source delivers on Unichain Sepolia, unichain-sepolia source delivers on Base Sepolia.
@@ -95,4 +97,45 @@ Rules:
   } catch {
     return null;
   }
+}
+
+/** True when a recipient phrase clearly means the owner's own SnowMoon wallet rather than an external recipient. */
+export function isSelfRecipientAlias(input: string): boolean {
+  const v = input.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!v) return true;
+  return /^(me|myself|self|my wallet|my own wallet|own wallet|my snowmoon wallet|snowmoon wallet|my backup wallet|backup wallet|my backup|the backup wallet|my circle wallet|circle wallet|owner wallet|the owner'?s wallet|myself'?s wallet)$/.test(v)
+    || /^(my|my own|the owner'?s|owner) (wallet|backup wallet|snowmoon wallet)$/.test(v);
+}
+
+/**
+ * Expands legs phrased as "split it between A and B" into equal-percentage legs and normalizes
+ * self-recipient aliases to empty strings (the caller substitutes the owner's SnowMoon wallet).
+ * Pure and deterministic — the model's job is extraction, this pass guarantees invariants.
+ */
+export function normalizeAutomationExtraction(ext: AutomationExtraction): AutomationExtraction {
+  const out: AutomationExtraction = { ...ext };
+  if (typeof out.recipientInput === "string" && isSelfRecipientAlias(out.recipientInput)) out.recipientInput = "";
+  if (!Array.isArray(out.splits) || !out.splits.length) return out;
+  const legs: NonNullable<AutomationExtraction["splits"]> = [];
+  for (const leg of out.splits) {
+    if (!leg || typeof leg !== "object") continue;
+    const recipient = typeof leg.recipientInput === "string" ? leg.recipientInput.trim() : "";
+    // "split it between vitalik.eth and my backup wallet" — one leg carrying two recipients.
+    const parts = recipient && /\s+(?:and|&)\s+|,/i.test(recipient)
+      ? recipient.split(/\s+(?:and|&)\s+|\s*,\s*/i).map((p) => p.trim()).filter(Boolean)
+      : [];
+    if (parts.length >= 2 && leg.action !== "RETAIN") {
+      const each = Math.floor((leg.percent / parts.length) * 100) / 100;
+      let used = 0;
+      parts.forEach((part, i) => {
+        const percent = i === parts.length - 1 ? Math.round((leg.percent - used) * 100) / 100 : each;
+        used += i === parts.length - 1 ? 0 : each;
+        legs.push({ ...leg, percent, recipientInput: isSelfRecipientAlias(part) ? "" : part });
+      });
+      continue;
+    }
+    legs.push({ ...leg, recipientInput: recipient && isSelfRecipientAlias(recipient) ? "" : recipient });
+  }
+  out.splits = legs;
+  return out;
 }

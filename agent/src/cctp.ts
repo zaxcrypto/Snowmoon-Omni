@@ -1186,7 +1186,7 @@ export async function runCctp(ctx: RunCtx): Promise<{ markdown: string; sha256: 
 
 type MarkStage = (stage: CctpStage) => Promise<void>;
 
-function splitAllocation(totalRaw: bigint, legs: CctpSplitLeg[]): { leg: CctpSplitLeg; amountRaw: bigint; amount: string }[] {
+export function splitAllocation(totalRaw: bigint, legs: CctpSplitLeg[]): { leg: CctpSplitLeg; amountRaw: bigint; amount: string }[] {
   const bps = legs.map((leg) => BigInt(Math.round(leg.percent * 100)));
   let used = 0n;
   return legs.map((leg, index) => {

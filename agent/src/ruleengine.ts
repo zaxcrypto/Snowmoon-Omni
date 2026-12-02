@@ -158,7 +158,7 @@ function decimalValid(s: string): boolean {
   return /^\d+(\.\d{1,6})?$/.test(s) && Number(s) > 0;
 }
 
-async function resolveSplitLegs(rawSplits: unknown, sourceChain: string): Promise<{ ok: true; legs: CctpSplitLeg[]; primaryRecipient: Address; primaryInput: string; primaryEns?: string } | { ok: false; error: string }> {
+export async function resolveSplitLegs(rawSplits: unknown, sourceChain: string): Promise<{ ok: true; legs: CctpSplitLeg[]; primaryRecipient: Address; primaryInput: string; primaryEns?: string } | { ok: false; error: string }> {
   if (!Array.isArray(rawSplits) || rawSplits.length < 2 || rawSplits.length > 8) {
     return { ok: false, error: "splits must contain 2-8 legs whose percentages total exactly 100" };
   }

@@ -44,7 +44,7 @@ import { decideRecovery, saveRecovery, loadRecovery } from "./airecovery.js";
 import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive } from "./autorevive.js";
 import { RuleEngine, ruleWithLiveState, usdcBalanceForChain, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
 import { configureNotifications, initNotifications, deliverAlert, deliverTaskAlert, sampleTaskAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
-import { looksLikeAutomation, extractAutomationRule } from "./autointent.js";
+import { looksLikeAutomation, extractAutomationRule, normalizeAutomationExtraction } from "./autointent.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -1003,9 +1003,14 @@ const chatHandler: express.RequestHandler = async (req, res) => {
             return;
           }
           if (ext?.isAutomation) {
-            const extractedSplits = Array.isArray(ext.splits) ? ext.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
-            const missing = [...new Set(ext.missing ?? [])];
-            if (!ext.recipientInput && !extractedSplits?.length && !missing.includes("recipientInput")) missing.push("recipientInput");
+            const normalized = normalizeAutomationExtraction(ext);
+            const extractedSplits = Array.isArray(normalized.splits) ? normalized.splits.filter((leg) => leg && Number(leg.percent) > 0) : undefined;
+            const missing = [...new Set(normalized.missing ?? [])];
+            // Split legs carry their own per-leg recipients — never ask for a single recipient when splits exist.
+            if (extractedSplits?.length) {
+              for (let i = missing.length - 1; i >= 0; i--) if (missing[i] === "recipientInput") missing.splice(i, 1);
+            }
+            if (!normalized.recipientInput && !extractedSplits?.length && !missing.includes("recipientInput")) missing.push("recipientInput");
             if (!ext.thresholdAmount && !missing.includes("thresholdAmount")) missing.push("thresholdAmount");
             if (ext.amountMode === "FIXED_AMOUNT" && !ext.fixedAmount && !missing.includes("fixedAmount")) missing.push("fixedAmount");
             if (missing.length) {
@@ -1017,15 +1022,15 @@ const chatHandler: express.RequestHandler = async (req, res) => {
               return;
             }
             plan = {
-              sourceChain: ext.sourceChain ?? "base-sepolia",
-              notifyTelegram: ext.notifyTelegram !== false,
-              notifyEmail: ext.notifyEmail !== false,
-              triggerType: ext.triggerType ?? "BALANCE_ABOVE",
-              thresholdAmount: ext.thresholdAmount!,
-              actionType: ext.actionType ?? "BRIDGE_AND_SEND",
-              amountMode: ext.amountMode ?? "FIXED_AMOUNT",
-              fixedAmount: ext.fixedAmount ?? undefined,
-              recipientInput: ext.recipientInput || nw.address,
+              sourceChain: normalized.sourceChain ?? "base-sepolia",
+              notifyTelegram: normalized.notifyTelegram !== false,
+              notifyEmail: normalized.notifyEmail !== false,
+              triggerType: normalized.triggerType ?? "BALANCE_ABOVE",
+              thresholdAmount: normalized.thresholdAmount!,
+              actionType: normalized.actionType ?? "BRIDGE_AND_SEND",
+              amountMode: normalized.amountMode ?? "FIXED_AMOUNT",
+              fixedAmount: normalized.fixedAmount ?? undefined,
+              recipientInput: normalized.recipientInput || nw.address,
               ...(extractedSplits?.length ? {
                 splits: extractedSplits.map((leg) => ({
                   percent: Number(leg.percent), action: leg.action,
@@ -1033,7 +1038,7 @@ const chatHandler: express.RequestHandler = async (req, res) => {
                   ...(leg.dst ? { dst: leg.dst } : {}),
                 })),
               } : {}),
-              mode: ext.mode ?? "ONE_TIME",
+              mode: normalized.mode ?? "ONE_TIME",
               cooldownSeconds: 3600,
               maxSingleTxCap: "1",
             };

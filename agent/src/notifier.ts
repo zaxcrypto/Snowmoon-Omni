@@ -274,7 +274,7 @@ function proofRow(links: AlertLinks): string {
   return parts.join(" · ");
 }
 
-function telegramMessage(p: AlertPayload): string {
+export function telegramMessage(p: AlertPayload): string {
   const a = actionLines(p);
   const lines = [
     `<b>SnowMoon Receipt</b> · Task #${p.taskId}`,
