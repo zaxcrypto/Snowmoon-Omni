@@ -81,10 +81,15 @@ export function TelegramLogo({ size = 12 }: { size?: number }) {
 
 export function EnsLogo({ size = 12 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-label="ENS">
-      <circle cx="12" cy="12" r="12" fill="#0080BC" />
-      <path fill="#FFF" d="M12 4.5c2.6 0 4.9 1.3 6.2 3.3l-2 1.2A5.2 5.2 0 0 0 12 6.9c-1.5 0-2.9.7-3.8 1.7l3.8 2.3c2.9 1.7 4.6 3.6 4.6 5.4 0 1.9-1.9 3.2-4.6 3.2s-4.9-1.3-6.2-3.3l2-1.2a5.2 5.2 0 0 0 4.2 2.1c1.5 0 2.4-.5 2.4-1.3 0-.7-.8-1.4-2.9-2.6-2.9-1.7-4.3-3.2-4.3-5.1C7.2 6 9.3 4.5 12 4.5z" />
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/eth-logo.png"
+      width={size}
+      height={size}
+      alt="ENS"
+      aria-label="ENS"
+      style={{ objectFit: "contain", display: "inline-block", flex: "none", verticalAlign: "middle" }}
+    />
   );
 }
 
