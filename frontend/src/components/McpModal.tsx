@@ -16,69 +16,58 @@ interface Props {
   initialTab?: string;
 }
 
-const CLIENT_TABS: { id: string; label: string; Logo: (p: { size?: number }) => React.ReactElement; snippet: (endpoint: string, token: string | null) => string }[] = [
+interface ClientTab {
+  id: string;
+  label: string;
+  Logo: (p: { size?: number }) => React.ReactElement;
+  steps: string[];
+  copyKind: "url" | "json";
+  json?: (endpoint: string, token: string | null) => string;
+}
+
+const CLIENT_TABS: ClientTab[] = [
   {
     id: "gemini", label: "Gemini",
     Logo: ({ size = 15 }) => <GeminiIcon size={size} />,
-    snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
-      return `# Gemini (web) — gemini.google.com — verified working
-# 1. Open gemini.google.com -> Settings -> Connectors
-# 2. Click "+ Connect" on a custom / MCP connector
-# 3. Paste your full link (key already inside):
-
-${url}
-
-# 4. Leave Client ID and Client Secret EMPTY -> Connect
-# 5. Approve the consent screen -> "Always allow"
-# 6. Ask in English, e.g. "check my snowmoon wallet balances"`;
-    },
+    copyKind: "url",
+    steps: [
+      "Open **gemini.google.com** and go to **Settings → Connectors**.",
+      "Click **+ Connect** on a custom MCP connector.",
+      "Paste your **Server URL** below — leave Client ID and Client Secret empty.",
+      "Approve the consent screen with **Always allow**, then just ask in plain English — e.g. \"check my SnowMoon wallet balances\".",
+    ],
   },
   {
     id: "claude", label: "Claude",
     Logo: ({ size = 15 }) => <ClaudeIcon size={size} />,
-    snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
-      return `# claude.ai (web) — easiest
-# Settings -> Connectors -> Add custom connector -> paste your full link:
-
-${url}
-
-# Claude Desktop — claude_desktop_config.json
-{
-  "mcpServers": {
-    "snowmoon-omni": {
-      "type": "http",
-      "url": "${e}",
-      "headers": { "Authorization": "Bearer ${t ?? "<your-key>"}" }
-    }
-  }
-}`;
-    },
+    copyKind: "url",
+    steps: [
+      "Open **claude.ai** and go to **Settings → Connectors**.",
+      "Click **Add custom connector** and paste your **Server URL** below.",
+      "Save — SnowMoon tools appear in new chats immediately. On the desktop app the same URL works in **Settings → Developer → MCP servers**.",
+    ],
   },
   {
     id: "chatgpt", label: "ChatGPT",
     Logo: ({ size = 15 }) => <OpenAiIcon size={size} />,
-    snippet: (e, t) => {
-      const url = t ? `${e}?key=${t}` : "<copy the full link from Step 2 above>";
-      return `# ChatGPT — chat.openai.com
-# 1. Settings -> Apps & Connectors -> Advanced -> enable Developer Mode
-# 2. Create app / custom MCP connector -> Server URL: paste your FULL link:
-
-${url}
-
-# 3. Authentication: select "No authentication" — safe here because
-#    your secret key is already inside the URL itself.
-# 4. Tick "I understand and want to continue" -> Create.
-# NEVER paste the bare /mcp URL — without ?key= it will always be denied.`;
-    },
+    copyKind: "url",
+    steps: [
+      "Open **Settings → Apps & Connectors → Advanced** and enable **Developer Mode**.",
+      "Click **Create app / custom MCP connector** and paste your **Server URL** below.",
+      "Set Authentication to **No authentication** — your secret key is already embedded in the URL.",
+      "Tick **I understand and want to continue** and click **Create**.",
+    ],
   },
   {
     id: "cursor", label: "Cursor",
     Logo: ({ size = 15 }) => <CursorIcon size={size} />,
-    snippet: (e, t) => `# Cursor -> Settings -> MCP -> New MCP Server (~/.cursor/mcp.json)
-# Cursor uses the bare endpoint + Bearer header (no ?key= needed):
-{
+    copyKind: "json",
+    steps: [
+      "Open **Cursor → Settings → MCP → New MCP Server** — this edits your `mcp.json` config.",
+      "Paste the **JSON** below and save. Cursor uses the bare endpoint with a Bearer header, so no `?key=` in the URL.",
+      "Reload the window — the **snowmoon-omni** tools appear in the agent.",
+    ],
+    json: (e, t) => `{
   "mcpServers": {
     "snowmoon-omni": {
       "url": "${e}",
@@ -88,6 +77,15 @@ ${url}
 }`,
   },
 ];
+
+/** Renders **bold** and `code` inline markup inside step copy as real elements. */
+function renderBold(text: string): React.ReactNode {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**")) return <b key={i}>{part.slice(2, -2)}</b>;
+    if (part.startsWith("`") && part.endsWith("`")) return <code key={i} className="mono text-[0.92em]">{part.slice(1, -1)}</code>;
+    return part;
+  });
+}
 
 export function McpModal({ agentUrl, owner, signMessage, onClose, initialTab }: Props) {
   const [endpoint, setEndpoint] = useState(`${agentUrl}/mcp`);
@@ -139,7 +137,9 @@ export function McpModal({ agentUrl, owner, signMessage, onClose, initialTab }: 
 
   const copy = (label: string, value: string) => { void navigator.clipboard.writeText(value); setCopied(label); setTimeout(() => setCopied(""), 1500); };
 
-  const activeSnippet = CLIENT_TABS.find((t) => t.id === tab)!.snippet(endpoint, newToken);
+  const activeTab = CLIENT_TABS.find((t) => t.id === tab)!;
+  const fullUrl = `${endpoint}?key=${newToken ?? "<generate-a-key-first>"}`;
+  const cursorJson = activeTab.json ? activeTab.json(endpoint, newToken) : "";
   const hasKey = Boolean(newToken) || (keys?.length ?? 0) > 0;
 
   return createPortal(
@@ -227,12 +227,29 @@ export function McpModal({ agentUrl, owner, signMessage, onClose, initialTab }: 
               </button>
             ))}
           </div>
-          <div className="mcp-code-wrap">
-            <button className="mcp-code-copy" onClick={() => copy("snippet", activeSnippet)}>
-              <Icon name={copied === "snippet" ? "check" : "copy"} size={12} /> {copied === "snippet" ? "Copied!" : "Copy"}
-            </button>
-            <pre className="mono mcp-code">{activeSnippet}</pre>
-          </div>
+          <ol className="mcp-setup-steps">
+            {activeTab.steps.map((step, i) => (
+              <li key={i} className="mcp-setup-step">
+                <span className="mcp-setup-num">{i + 1}</span>
+                <span className="text-sm leading-relaxed text-ink-2">{renderBold(step)}</span>
+              </li>
+            ))}
+          </ol>
+          {activeTab.copyKind === "url" ? (
+            <div className="mcp-copy-row">
+              <code className="mono mcp-copy-value" title={newToken ? fullUrl : undefined}>{newToken ? fullUrl : "Generate your key in Step 1 — the ready-to-paste URL appears here"}</code>
+              <button className="mcp-copy-mini" disabled={!newToken} onClick={() => copy("url", fullUrl)}>
+                <Icon name={copied === "url" ? "check" : "copy"} size={13} /> {copied === "url" ? "Copied!" : "Copy URL"}
+              </button>
+            </div>
+          ) : (
+            <div className="mcp-copy-row is-json">
+              <pre className="mono mcp-copy-json">{cursorJson}</pre>
+              <button className="mcp-copy-mini" onClick={() => copy("json", cursorJson)}>
+                <Icon name={copied === "json" ? "check" : "copy"} size={13} /> {copied === "json" ? "Copied!" : "Copy JSON"}
+              </button>
+            </div>
+          )}
         </div>
 
           </>
