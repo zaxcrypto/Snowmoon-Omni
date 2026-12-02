@@ -247,6 +247,62 @@ function receiptMarkdown(taskId: string, cp: Awaited<ReturnType<typeof loadCheck
   return rows.join("\n");
 }
 
+interface TaskStep {
+  n: number;
+  label: string;
+  status: "COMPLETED" | "IN_PROGRESS" | "PENDING" | "FAILED";
+  detail?: string;
+  explorer?: string;
+  at?: string;
+}
+
+/** AutomationTree-style structured steps for live LLM progress streaming. */
+function buildTaskSteps(cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): TaskStep[] {
+  const at = (stage: string) => cp?.history?.find((h) => h.stage === stage)?.at;
+  const direct = cp?.spec?.mode === "DIRECT_TRANSFER";
+  type RawStep = Omit<TaskStep, "status"> & { done: boolean; failed?: boolean };
+  const raw: RawStep[] = [];
+  raw.push({ n: 1, label: "Escrow & Watchdog Lock", done: Boolean(cp) || (taskStatus != null && taskStatus >= 1), detail: cp ? "0.01 USDC watchdog fee locked; Reactive heartbeat monitoring armed" : undefined, explorer: cp?.approve?.tx ? txLink("base-sepolia", cp.approve.tx) : undefined, at: at("ESCROW_LOCKED") });
+  if (!direct) {
+    raw.push({ n: 2, label: `CCTP V2 Burn (${cp?.spec ? chainLabel(cp.spec.src) : "Source Chain"})`, done: Boolean(cp?.burn?.verified), detail: cp?.burn?.verified && cp?.quote ? `${cp.quote.burnAmount} USDC burned` : undefined, explorer: cp?.burn?.tx && cp?.spec ? txLink(cp.spec.src, cp.burn.tx) : undefined, at: at("BURN_VERIFIED") });
+    raw.push({ n: 3, label: "Circle Iris Attestation", done: Boolean(cp?.attestation), detail: cp?.attestation ? `${cp.attestation.signers?.length ?? "?"}/${cp.attestation.threshold ?? cp.attestation.signers?.length ?? "?"} attester signatures` : undefined, at: at("ATTESTATION_READY") });
+    raw.push({ n: 4, label: `CCTP V2 Mint (${cp?.spec ? chainLabel(cp.spec.dst) : "Destination Chain"})`, done: Boolean(cp?.mint?.tx || cp?.mint?.verified), detail: cp?.mint?.tx ? undefined : cp?.mint ? "nonce already used — duplicate mint skipped" : undefined, explorer: cp?.mint?.tx && cp?.spec ? txLink(cp.spec.dst, cp.mint.tx) : undefined, at: at("MINT_VERIFIED") });
+  }
+  const delN = direct ? 2 : 5;
+  raw.push({ n: delN, label: "Delivery & Auto-Settlement", done: Boolean(cp?.delivery?.verified), detail: cp?.delivery?.verified
+    ? `${cp?.spec?.amount ?? ""} USDC delivered${cp?.settle?.verified ? ` · settled trustlessly${cp.settle.by ? ` via ${cp.settle.by}` : ""}` : " · settlement window open"}`
+    : undefined, explorer: cp?.delivery?.tx && cp?.spec ? txLink(cp.spec.dst, cp.delivery.tx) : undefined, at: at("DELIVERY_VERIFIED") });
+  const steps: TaskStep[] = [];
+  let sawIncomplete = false;
+  for (const r of raw) {
+    const status: TaskStep["status"] = r.failed ? "FAILED" : r.done ? "COMPLETED" : sawIncomplete ? "PENDING" : "IN_PROGRESS";
+    if (!r.done) sawIncomplete = true;
+    steps.push({ n: r.n, label: r.label, status, ...(r.detail ? { detail: r.detail } : {}), ...(r.explorer ? { explorer: r.explorer } : {}), ...(r.at ? { at: r.at } : {}) });
+  }
+  if (cp?.failover?.callbackTx || cp?.failover?.reactiveTx) {
+    steps.push({ n: 90, label: "Reactive Failover (Lasna 5318007)", status: "COMPLETED", detail: "missed heartbeat detected on-chain — Backup Agent resumed from checkpoint without duplicating any step", explorer: cp.failover.callbackTx ? txLink("base-sepolia", cp.failover.callbackTx) : undefined, at: cp.failover.at });
+  }
+  if (cp?.split?.legs?.length) {
+    for (const leg of cp.split.legs) {
+      steps.push({ n: 100 + cp.split.legs.indexOf(leg), label: `Split leg — ${leg.percent}% ${leg.action === "RETAIN" ? "retained on source" : leg.action === "DIRECT_TRANSFER" ? "direct transfer" : "bridged"}`, status: leg.verified ? "COMPLETED" : "IN_PROGRESS", detail: `${leg.amount} USDC${leg.recipient ? ` → ${leg.recipient.slice(0, 10)}…` : ""}`, ...(leg.delivery?.tx && cp?.spec ? { explorer: txLink(cp.spec.dst, leg.delivery.tx) } : {}) });
+    }
+  }
+  return steps;
+}
+
+function stepsMarkdown(steps: TaskStep[]): string {
+  const icon = (s: TaskStep["status"]) => s === "COMPLETED" ? "[x]" : s === "IN_PROGRESS" ? "[>]" : s === "FAILED" ? "[!]" : "[ ]";
+  return steps.map((s) => `- ${icon(s.status)} **${s.label}** — ${s.status}${s.detail ? ` · ${s.detail}` : ""}${s.explorer ? ` · ${s.explorer}` : ""}`).join("\n");
+}
+
+function overallStatus(cp: Awaited<ReturnType<typeof loadCheckpoint>>, taskStatus: number | null): string {
+  if (cp?.settle?.verified || cp?.stage === "DELIVERY_VERIFIED") return "COMPLETED";
+  if (taskStatus === 4) return "COMPLETED";
+  if (taskStatus === 6) return "FAILED";
+  if (cp || (taskStatus != null && taskStatus >= 1)) return "IN_PROGRESS";
+  return "PENDING";
+}
+
 function hopLink(chain: string, tx?: string): string {
   if (!tx) return "—";
   const base = chain === "lasna" ? `https://lasna.reactscan.net/tx/${tx}`
@@ -493,6 +549,7 @@ export function mountMcp(deps: McpDeps) {
       extra: Extra,
       rec: ConfirmRecord, wallet: NativeWallet, request: express.Request,
       clientGone: () => boolean,
+      waitForCompletion = true,
     ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> => {
       const isTransfer = rec.kind === "transfer";
       const target = isTransfer ? rec.spec! : rec.target!;
@@ -511,6 +568,21 @@ export function mountMcp(deps: McpDeps) {
       await addSpend(owner, isTransfer ? parseUnits(spentSpec?.amount ?? "0", spentSpec?.asset === "ETH" || spentSpec?.asset === "LREACT" ? 18 : 6) : lockAmount, spentSpec?.asset === "LREACT" ? "LREACT" : spentSpec?.asset === "ETH" ? "ETH" : "USDC");
       await sendProgress(extra, 2, 6, `ESCROW_LOCKED — task #${taskId} created on-chain (${txLink("base-sepolia", result.txs.create)})`);
       deps.push("ok", `#${taskId} [MCP] ${rec.label} — locked via remote MCP client (${key.id})`);
+
+      // Non-blocking mode: execution is driven autonomously by the backend escrow indexer (the polling
+      // loop below only observes), so returning here never affects the run — the worker keeps executing
+      // and the client streams live progress by polling get_task_status.
+      if (!waitForCompletion) {
+        const cp = await loadCheckpoint(taskId).catch(() => null);
+        const steps = buildTaskSteps(cp, 1);
+        return text(
+          `### Task #${taskId} — IN_PROGRESS\n\n` +
+          `Escrow locked on-chain. The execution worker is now running autonomously in the background (survives client disconnects; Reactive failover protects it end-to-end).\n\n` +
+          `**Poll \`get_task_status\` with taskId "${taskId}" every few seconds and cleanly summarize each newly COMPLETED step for the user until status === "COMPLETED".**\n\n` +
+          `\`\`\`json\n${JSON.stringify({ status: "IN_PROGRESS", taskId, message: "Escrow locked. Poll get_task_status(taskId) for live checkpoint updates.", steps }, null, 2)}\n\`\`\`\n\n` +
+          stepsMarkdown(steps)
+        );
+      }
 
       // Poll the checkpoint and stream progress until delivery, failover or timeout.
       const STAGES: Record<string, number> = { PREFLIGHT_OK: 1, ESCROW_LOCKED: 2, BURN_VERIFIED: 3, ATTESTATION_READY: 4, MINT_VERIFIED: 5, DELIVERY_VERIFIED: 6 };
@@ -557,7 +629,10 @@ export function mountMcp(deps: McpDeps) {
       description:
         "Step 2 of 2. Requires a valid confirmationToken from prepare_financial_task (explicitly confirmed by the user). " +
         "Locks a 0.01 USDC watchdog fee in escrow, runs the transfer or CCTP V2 bridge with live progress notifications, and auto-settles on RPC-verified delivery.",
-      inputSchema: { confirmationToken: z.string().describe("Single-use token returned by prepare_financial_task (2-minute validity).") },
+      inputSchema: {
+        confirmationToken: z.string().describe("Single-use token returned by prepare_financial_task (2-minute validity)."),
+        waitForCompletion: z.boolean().optional().describe("Default false: lock escrow, dispatch execution in the background and return immediately with IN_PROGRESS — then poll get_task_status(taskId) every few seconds and summarize each newly COMPLETED step for the user until status is COMPLETED. Pass true only if the user explicitly asks to block until the final receipt."),
+      },
     }, async (args, extra) => {
       try {
         const { rec, error } = await takeConfirmation(owner, args.confirmationToken);
@@ -567,7 +642,7 @@ export function mountMcp(deps: McpDeps) {
         if (!wallet) return fail("No SnowMoon Native Wallet found for this key's owner. Create one in the app first.");
         const spec = parseCctpSpec(rec!.spec!);
         if (!spec) return fail("Confirmation plan is corrupt.");
-        return await runLocked(extra, rec!, wallet, req, () => resRef.gone);
+        return await runLocked(extra, rec!, wallet, req, () => resRef.gone, args.waitForCompletion === true);
       } catch (e) { return fail(`Execution failed: ${errMsg(e).slice(0, 300)}`); }
     });
 
@@ -714,14 +789,21 @@ export function mountMcp(deps: McpDeps) {
 
     server.registerTool("get_task_status", {
       title: "Get task status",
-      description: "Returns live or completed task status: current checkpoint (BURN_VERIFIED → MINT_VERIFIED → DELIVERY_VERIFIED), Reactive failover details, and every RPC-verified explorer link. The same task is visible in the SnowMoon Omni web app history.",
+      description:
+        "Returns live or completed task status with a structured AutomationTree-style steps array (Escrow & Watchdog Lock → CCTP V2 Burn → Circle Iris Attestation → CCTP V2 Mint → Delivery & Auto-Settlement, plus Reactive Failover and Multi-Split legs when present), each with COMPLETED/IN_PROGRESS/PENDING/FAILED status, detail, timestamp and explorer URL. " +
+        "While a task is IN_PROGRESS, keep polling this tool every few seconds and summarize each newly COMPLETED step cleanly for the user until status === \"COMPLETED\", then present the final receipt with all explorer links. The same task is visible in the SnowMoon Omni web app history.",
       inputSchema: { taskId: z.string().describe("Numeric escrow task ID, e.g. \"112\".") },
     }, async (args) => {
       try {
         if (!/^\d+$/.test(args.taskId)) return fail("taskId must be a positive integer.");
         const cp = await loadCheckpoint(args.taskId).catch(() => null);
         const task = await deps.chain.getTask(BigInt(args.taskId)).catch(() => null);
-        return text(receiptMarkdown(args.taskId, cp, task ? Number(task.status) : null) + await reactiveProofMarkdown(args.taskId, cp, deps.proofFor?.(BigInt(args.taskId))));
+        const taskStatus = task ? Number(task.status) : null;
+        const steps = buildTaskSteps(cp, taskStatus);
+        const status = overallStatus(cp, taskStatus);
+        const structured = `\`\`\`json\n${JSON.stringify({ status, taskId: args.taskId, steps }, null, 2)}\n\`\`\`\n\n`;
+        const live = status !== "COMPLETED" ? `**Live progress** (status: ${status}) — poll again in a few seconds; summarize each newly COMPLETED step for the user.\n\n` : "";
+        return text(`${live}${structured}${stepsMarkdown(steps)}\n\n${receiptMarkdown(args.taskId, cp, taskStatus)}${await reactiveProofMarkdown(args.taskId, cp, deps.proofFor?.(BigInt(args.taskId)))}`);
       } catch (e) { return fail(`Status lookup failed: ${errMsg(e).slice(0, 200)}`); }
     });
 
