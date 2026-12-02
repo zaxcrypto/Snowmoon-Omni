@@ -45,6 +45,7 @@ import { initAutoRevive, autoRevivePrimaryIfNeeded, schedulePostSettlementRevive
 import { RuleEngine, ruleWithLiveState, usdcBalanceForChain, MIN_THRESHOLD_USDC, onRuleExecuted, type AutomationRule } from "./ruleengine.js";
 import { configureNotifications, initNotifications, deliverAlert, deliverTaskAlert, sampleTaskAlert, getSettings, saveSettings, createLinkCode, sendTestTelegram, sendTestEmail, telegramConfigured, emailConfigured, type AlertPayload } from "./notifier.js";
 import { looksLikeAutomation, extractAutomationRule, normalizeAutomationExtraction } from "./autointent.js";
+import { resolveLlmProvider, providerLabel } from "./llmprovider.js";
 import { resolveRecipient } from "./ens.js";
 import { REACTIVE_MCP_URL, describeHealth, explainError, parseReactiveVerification, rcHealth, SNOWMOON_RC, startHealthWarmer, type RnkNetwork } from "./reactiveMcp.js";
 import { mountMcp, registerMcpKeyRoutes } from "./mcp.js";
@@ -2304,8 +2305,9 @@ async function main() {
   }
   app.listen(PORT, () => {
     log("system", `HTTP on :${PORT} | primary ${chain.addresses.primary} | backup ${chain.addresses.backup}`);
-    log("system", `AI engine: ${router.liveMode ? "NEAR AI" : "deterministic local fallback (no NEAR_AI_API_KEY)"}`);
-    indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${router.liveMode ? "NEAR AI Cloud" : "local auditor"}`);
+    const llmProvider = resolveLlmProvider(process.env);
+    log("system", `AI engine: ${llmProvider ? `${providerLabel(llmProvider.kind)}` : "deterministic local fallback (no NEAR_AI_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY)"}`);
+    indexer.push("info", `snowmoon@omni worker online · ${agentName("primary")} · ${agentName("backup")} · ${llmProvider ? providerLabel(llmProvider.kind) : "local auditor"}`);
   });
   await treasury.load();
   for (const r of treasury.all()) {

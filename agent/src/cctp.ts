@@ -10,6 +10,7 @@ import {
 import { NATIVE_CHAINS, SNOWMOON_REACTIVE_LASNA, nativeConfirm, nativeContractCall, nativePublicClient, nativeTransferGas, nativeTransferUsdc, type NativeChainId } from "./nativeexec.js";
 import { getUserNativeWallet, nativeSigningAccountForAddress, ownerForNativeWallet, walletCryptoConfigured } from "./nativewallet.js";
 import type { PrivateKeyAccount } from "viem/accounts";
+import { resolveLlmProvider, compatFastModel } from "./llmprovider.js";
 import { kvGet, kvSet } from "./db.js";
 import { escrowAbi } from "./chainClient.js";
 import { autoRevivePrimaryIfNeeded } from "./autorevive.js";
@@ -204,10 +205,11 @@ export interface FinancialIntent {
  *  Circle wallet balances injected, returning structured intent semantics. Deterministic code —
  *  never the LLM — computes the final amounts from the live balances. */
 export async function geminiFinancialIntent(message: string, ctx: WalletContext): Promise<FinancialIntent | null> {
-  const apiKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
-  const baseUrl = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").trim();
-  if (!apiKey) return null;
-  const model = process.env.NEAR_AI_FAST_MODEL || "google/gemini-2.5-flash";
+  const provider = resolveLlmProvider(process.env);
+  if (!provider) return null;
+  const apiKey = provider.apiKey;
+  const baseUrl = provider.baseUrl;
+  const model = compatFastModel(process.env, provider.kind);
   const bal = `${Object.entries(ctx.balances).map(([id, b]) => `${id}: ${b.usdc} USDC, ${b.eth} ETH`).join("; ")}${ctx.lreact !== undefined ? `; Reactive Lasna: ${ctx.lreact} lREACT` : ""}`;
   const system = [
     "You are the financial intent planner for SnowMoon Omni, a multi-asset transfer/bridge agent (USDC, ETH, lREACT). Classify the user's message and extract intent as JSON only.",

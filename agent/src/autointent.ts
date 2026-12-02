@@ -5,6 +5,8 @@
  * Pure extraction — never moves funds; rule creation itself goes through ruleEngine validation.
  */
 
+import { resolveLlmProvider, compatFastModel } from "./llmprovider.js";
+
 export function looksLikeAutomation(message: string): boolean {
   const m = message.toLowerCase();
   const hasTriggerWord = /\b(when|whenever|every time|each time|once|if|automatically)\b/.test(m) || /auto[- ]?sweep/.test(m);
@@ -39,9 +41,10 @@ export interface AutomationExtraction {
 }
 
 export async function extractAutomationRule(message: string): Promise<AutomationExtraction | null> {
-  const nearKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
-  if (!nearKey) return null;
-  const nearBase = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
+  const provider = resolveLlmProvider(process.env);
+  if (!provider) return null;
+  const nearBase = provider.baseUrl;
+  const nearKey = provider.apiKey;
   const system = "You extract autonomous wallet automation rules from user messages for a USDC wallet on Base Sepolia testnet. Return strict JSON only, never prose.";
   const prompt = `Message: """${message.slice(0, 2000)}"""
 
@@ -81,7 +84,7 @@ Rules:
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
       body: JSON.stringify({
-        model: process.env.AUTOMATION_EXTRACT_MODEL || "google/gemini-2.5-flash",
+        model: process.env.AUTOMATION_EXTRACT_MODEL || compatFastModel(process.env, provider.kind),
         temperature: 0,
         max_tokens: 900,
         response_format: { type: "json_object" },

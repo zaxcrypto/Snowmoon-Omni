@@ -17,6 +17,7 @@ import {
 } from "./capabilities.js";
 import { resolveSources } from "./sources.js";
 import { generateGeminiText, loadGeminiConfig, ProviderCallError, type GeminiConfig } from "./gemini.js";
+import { resolveLlmProvider, compatFastModel, compatTierModels } from "./llmprovider.js";
 import { NETWORK_PROFILE, type NetworkName } from "./network.js";
 import { reactiveVerificationMarkdown, verifyReactiveSources } from "./reactiveMcp.js";
 
@@ -25,6 +26,7 @@ export interface RouterConfig {
   baseUrl: string;
   models: Record<TierName, string>;
   specialistModel: string;
+  chatModel: string;
   gemini: GeminiConfig;
   timeoutMs: number;
 }
@@ -115,34 +117,27 @@ export interface PreflightResult {
   latencyMs: number;
 }
 
-const DEFAULT_MODELS: Record<TierName, string> = {
-  FAST_SCAN: "google/gemini-2.5-flash",
-  STANDARD_AUDIT: "deepseek/deepseek-v3.2",
-  DEEP_REASONING: "anthropic/claude-sonnet-4-5",
-};
-
 export function loadRouterConfig(env: NodeJS.ProcessEnv): RouterConfig {
   // Testnet spends zero Claude/NEAR-paid credits: every tier routes to Gemini.
   const testnet = env.NETWORK !== "base";
+  // Provider chain: NEAR_AI_API_KEY → OPENAI_API_KEY → GEMINI_API_KEY (Google's OpenAI-compatible
+  // endpoint). Tier models are provider-appropriate; the NEAR ladder and its testnet Gemini
+  // guarantee are replicated exactly inside compatTierModels.
+  const provider = resolveLlmProvider(env);
+  const tiers = compatTierModels(env, provider?.kind ?? "near", testnet);
   const cfg: RouterConfig = {
-    apiKey: (env.NEAR_AI_API_KEY ?? "").trim(),
-    baseUrl: (env.NEAR_AI_BASE_URL || "https://cloud-api.near.ai/v1").replace(/\/+$/, ""),
+    apiKey: provider?.apiKey ?? "",
+    baseUrl: provider?.baseUrl ?? (env.NEAR_AI_BASE_URL || "https://cloud-api.near.ai/v1").replace(/\/+$/, ""),
     models: {
-      FAST_SCAN: env.NEAR_AI_FAST_MODEL || (testnet ? "google/gemini-2.5-flash" : DEFAULT_MODELS.FAST_SCAN),
-      STANDARD_AUDIT: env.NEAR_AI_STANDARD_MODEL || (testnet ? "google/gemini-2.5-flash" : DEFAULT_MODELS.STANDARD_AUDIT),
-      DEEP_REASONING: env.NEAR_AI_DEEP_MODEL || (testnet ? "google/gemini-2.5-flash" : DEFAULT_MODELS.DEEP_REASONING),
+      FAST_SCAN: tiers.FAST_SCAN,
+      STANDARD_AUDIT: tiers.STANDARD_AUDIT,
+      DEEP_REASONING: tiers.DEEP_REASONING,
     },
-    specialistModel: env.NEAR_AI_SPECIALIST_MODEL || (testnet ? "google/gemini-2.5-pro" : "anthropic/claude-sonnet-4-5"),
+    specialistModel: tiers.specialist,
+    chatModel: compatFastModel(env, provider?.kind ?? "near"),
     gemini: loadGeminiConfig(env),
     timeoutMs: Number(env.NEAR_AI_TIMEOUT_MS) || 90_000,
   };
-  if (testnet) {
-    // Hard guarantee: env overrides can never route testnet work to a non-Gemini model.
-    for (const tier of Object.keys(cfg.models) as TierName[]) {
-      if (!cfg.models[tier].startsWith("google/")) cfg.models[tier] = "google/gemini-2.5-flash";
-    }
-    if (!cfg.specialistModel.startsWith("google/")) cfg.specialistModel = "google/gemini-2.5-pro";
-  }
   return cfg;
 }
 
@@ -165,7 +160,6 @@ const TIER_DEPTH: Record<TierName, string> = {
 // Generous limits: thinking models (e.g. gemini-2.5-flash) spend part of the budget on hidden reasoning.
 const MAX_TOKENS: Record<TierName, number> = { FAST_SCAN: 9000, STANDARD_AUDIT: 9000, DEEP_REASONING: 12000 };
 const MAX_CONTEXT_CHARS = 120_000;
-const CHAT_ROUTER_MODEL = "google/gemini-2.5-flash";
 const LANGUAGE_RULE = "Always write in crisp, concise, professional English, regardless of the user's input language or phrasing. Never mirror slang, transliterations, or non-English filler.\n";
 const CHAT_SYSTEM = `You are the SnowMoon Omni assistant. ${LANGUAGE_RULE}Answer casual chat and questions about SnowMoon Omni, FloatPool, Reactive Network, x402, and escrow naturally in 2–5 sentences. Classify GitHub links, contract addresses, code, and audit/research/review requests as ACTIONABLE_TASK.
 Facts (never contradict or embellish them):
@@ -398,8 +392,8 @@ export class NearAiRouter {
     ];
     if (this.liveMode) {
       try {
-        const response = await this.complete(CHAT_ROUTER_MODEL, messages, 2500, undefined, true);
-        return normalizeChatResult(parseObject(response.content), normalized, network, "near-ai", CHAT_ROUTER_MODEL);
+        const response = await this.complete(this.cfg.chatModel, messages, 2500, undefined, true);
+        return normalizeChatResult(parseObject(response.content), normalized, network, "near-ai", this.cfg.chatModel);
       } catch {
         // Continue to the next configured router.
       }
@@ -523,7 +517,7 @@ export class NearAiRouter {
     if (!this.liveMode) {
       engine = "local-fallback";
       model = "local-rules";
-      fallbackReason = "NEAR_AI_API_KEY not set";
+      fallbackReason = "no LLM provider key set (NEAR_AI_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY)";
       body = localDeliverable(cap, spec, files, tier);
       step("warn", `${id} NEAR AI not configured -> deterministic local ${cap.label.toLowerCase()} engine`);
     } else {
@@ -726,7 +720,7 @@ export class NearAiRouter {
   }
 
   private async completeAnthropic(model: string, messages: ChatMessage[], maxTokens: number, signal?: AbortSignal): Promise<string> {
-    if (!this.cfg.apiKey) throw new ProviderCallError("unreachable", "NEAR_AI_API_KEY not set");
+    if (!this.cfg.apiKey) throw new ProviderCallError("unreachable", "no LLM provider key set (NEAR_AI_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY)");
     const system = messages.find((message) => message.role === "system")?.content;
     const body = {
       model,

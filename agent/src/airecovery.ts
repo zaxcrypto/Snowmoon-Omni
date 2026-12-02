@@ -4,6 +4,7 @@
  * reasons over RPC-verified evidence and picks the safe resume point. A deterministic
  * guardrail validates the model's action against the checkpoint before execution.
  */
+import { resolveLlmProvider, compatFastModel } from "./llmprovider.js";
 import { createHash } from "crypto";
 import { kvGet, kvSet } from "./db.js";
 import { generateGeminiText, loadGeminiConfig, ProviderCallError } from "./gemini.js";
@@ -87,16 +88,15 @@ export async function decideRecovery(ev: RecoveryEvidence): Promise<AiRecoveryDe
     } catch { /* non-JSON reply */ }
   };
   try {
-    // Primary path: NEAR AI Cloud (OpenAI-compatible) — the production-proven provider in this stack.
-    const nearKey = (process.env.NEAR_AI_API_KEY ?? "").trim();
-    const nearBase = (process.env.NEAR_AI_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
-    if (nearKey) {
-      const res = await fetch(`${nearBase}/chat/completions`, {
+    // Primary path: the resolved OpenAI-compatible provider (NEAR → OpenAI → Gemini compat endpoint).
+    const provider = resolveLlmProvider(process.env);
+    if (provider) {
+      const res = await fetch(`${provider.baseUrl}/chat/completions`, {
         method: "POST",
         signal: AbortSignal.timeout(8_000),
-        headers: { "content-type": "application/json", authorization: `Bearer ${nearKey}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` },
         body: JSON.stringify({
-          model: "google/gemini-2.5-flash", temperature: 0, max_tokens: 2000,
+          model: compatFastModel(process.env, provider.kind), temperature: 0, max_tokens: 2000,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: "You output strict JSON only, no markdown fences." },

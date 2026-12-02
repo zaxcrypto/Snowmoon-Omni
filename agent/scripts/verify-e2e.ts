@@ -199,6 +199,40 @@ async function main() {
     ok(sf5.senderFilter === null, "TLD-less name rejected — not a resolvable ENS shape");
   }
 
+  section("8b. LLM provider resolution (NEAR → OpenAI → Gemini compat)");
+  {
+    const { resolveLlmProvider, compatFastModel, compatTierModels, GEMINI_OPENAI_COMPAT_BASE } = await import("../src/llmprovider.js");
+    const envWith = (entries: Record<string, string>): NodeJS.ProcessEnv => ({ ...entries }) as NodeJS.ProcessEnv;
+
+    // No keys → no provider (deterministic local fallback).
+    ok(resolveLlmProvider(envWith({})) === null, "no keys → null provider (local fallback)");
+
+    // NEAR remains primary when present — production behavior unchanged.
+    const near = resolveLlmProvider(envWith({ NEAR_AI_API_KEY: "near-key", GEMINI_API_KEY: "gem-key", OPENAI_API_KEY: "oa-key" }));
+    ok(near?.kind === "near" && near.baseUrl === "https://cloud-api.near.ai/v1", "NEAR key wins even when OpenAI+Gemini keys exist");
+    ok(compatFastModel(envWith({ NEAR_AI_API_KEY: "k" }), "near") === "google/gemini-2.5-flash", "NEAR fast model keeps google/ prefix");
+
+    // OPENAI_API_KEY middle tier.
+    const oa = resolveLlmProvider(envWith({ OPENAI_API_KEY: "oa-key", GEMINI_API_KEY: "gem-key" }));
+    ok(oa?.kind === "openai" && oa.baseUrl === "https://api.openai.com/v1", "OpenAI key wins over Gemini when NEAR absent");
+    ok(compatFastModel(envWith({}), "openai") === "gpt-4o-mini", "OpenAI fast model default");
+
+    // GEMINI_API_KEY → Google's OpenAI-compatible endpoint with bare model ids.
+    const gem = resolveLlmProvider(envWith({ GEMINI_API_KEY: "gem-key" }));
+    ok(gem?.kind === "gemini", "Gemini key resolves when NEAR/OpenAI absent");
+    ok(gem?.baseUrl === GEMINI_OPENAI_COMPAT_BASE, `Gemini uses the OpenAI-compatible endpoint (${gem?.baseUrl})`);
+    ok(compatFastModel(envWith({}), "gemini") === "gemini-2.5-flash", "Gemini fast model is bare gemini-2.5-flash (no google/ prefix)");
+    ok(compatFastModel(envWith({ GEMINI_OPENAI_MODEL: "gemini-2.5-pro" }), "gemini") === "gemini-2.5-pro", "GEMINI_OPENAI_MODEL override wins");
+
+    // Tier ladders per provider.
+    const nearTiers = compatTierModels(envWith({}), "near", true);
+    ok(nearTiers.DEEP_REASONING === "google/gemini-2.5-flash", "NEAR testnet deep tier forced to Gemini");
+    const nearMainnet = compatTierModels(envWith({}), "near", false);
+    ok(nearMainnet.STANDARD_AUDIT === "deepseek/deepseek-v3.2" && nearMainnet.DEEP_REASONING === "anthropic/claude-sonnet-4-5", "NEAR mainnet ladder unchanged (deepseek standard, claude deep)");
+    const gemTiers = compatTierModels(envWith({}), "gemini", true);
+    ok(gemTiers.FAST_SCAN === "gemini-2.5-flash" && gemTiers.specialist === "gemini-2.5-pro", "Gemini tier ladder uses bare ids");
+  }
+
   section("9. Rule persistence (split_legs DB roundtrip)");
   if (process.env.DATABASE_URL || process.env.SUPABASE_DB_URI) {
     const { initDb, dbQuery, dbExec } = await import("../src/db.js");
