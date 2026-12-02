@@ -369,20 +369,27 @@ function CircleWalletPopover({ address, balances, lreact, owner, onDisconnect }:
           <span className="cw-watchdog-title"><ReactLogo size={15} /> Reactive Watchdog</span>
           <span className={`cw-watchdog-state${watchdogArmed ? " is-armed" : ""}`}>{watchdogArmed ? "Armed" : "Checking"}</span>
         </div>
-        <div className="cw-watchdog-meta">
-          <span>Lasna 5318007</span>
-          <span>{trimDecimals(reserveReact, 4)} lREACT reserve</span>
-          <span>
-            Primary <i className={`cw-hb${primaryBeat && !primaryQuarantined ? " on" : ""}`} /> · Backup <i className={`cw-hb${backupBeat && !backupQuarantined ? " on" : ""}`} />
-          </span>
-          {typeof lasnaHealth?.activeSubscriptions === "number" && <span>{lasnaHealth.activeSubscriptions} active subs</span>}
-        </div>
-        <div className="cw-proof-links" aria-label="Three-chain proof explorer links">
-          <a href={`${profile.basescanUrl}/address/${address}`} target="_blank" rel="noreferrer"><BaseLogo size={12} /> Base ↗</a>
-          <span>→</span>
-          <a href={`${profile.reactscanUrl}/address/0xfb4a932AcA48BA48e0E2ff6650d9360E68C92f48`} target="_blank" rel="noreferrer"><ReactLogo size={12} /> Lasna ↗</a>
-          <span>→</span>
-          <a href={`https://unichain-sepolia.blockscout.com/address/${address}`} target="_blank" rel="noreferrer"><UnichainLogo size={12} /> Unichain ↗</a>
+        <div className="cw-wd-rows">
+          <div className="cw-wd-row">
+            <span className="cw-wd-label">Reserve</span>
+            <span className="cw-wd-value">{trimDecimals(reserveReact, 4)} lREACT{typeof lasnaHealth?.activeSubscriptions === "number" ? ` · ${lasnaHealth.activeSubscriptions} subs` : ""} · Lasna 5318007</span>
+          </div>
+          <div className="cw-wd-row">
+            <span className="cw-wd-label">Agents</span>
+            <span className="cw-wd-value">
+              <i className={`cw-hb${primaryBeat && !primaryQuarantined ? " on" : ""}`} /> Primary · <i className={`cw-hb${backupBeat && !backupQuarantined ? " on" : ""}`} /> Backup
+            </span>
+          </div>
+          <div className="cw-wd-row">
+            <span className="cw-wd-label">Explorers</span>
+            <span className="cw-wd-value cw-wd-links" aria-label="Three-chain proof explorer links">
+              <a href={`${profile.basescanUrl}/address/${address}`} target="_blank" rel="noreferrer"><BaseLogo size={12} /> Base ↗</a>
+              <span className="cw-wd-sep">·</span>
+              <a href={`${profile.reactscanUrl}/address/0xfb4a932AcA48BA48e0E2ff6650d9360E68C92f48`} target="_blank" rel="noreferrer"><ReactLogo size={12} /> Lasna ↗</a>
+              <span className="cw-wd-sep">·</span>
+              <a href={`https://unichain-sepolia.blockscout.com/address/${address}`} target="_blank" rel="noreferrer"><UnichainLogo size={12} /> Unichain ↗</a>
+            </span>
+          </div>
         </div>
       </div>
       <div className="cw-copy-wrap">

@@ -869,11 +869,19 @@ button, .btn, .btn-sm, .btn-snow, .pill, .pill-on, .hdr-pill, .send-btn,
 .cw-watchdog-meta { display: flex; flex-wrap: wrap; gap: 4px 9px; margin-top: 5px; font-size: 10.5px; line-height: 1.35; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cw-hb { display: inline-block; width: 6px; height: 6px; border-radius: 999px; background: var(--muted-2); vertical-align: 1px; }
 .cw-hb.on { background: #22c55e; box-shadow: 0 0 0 2px color-mix(in srgb, #22c55e 16%, transparent); }
+.cw-wd-rows { display: flex; flex-direction: column; gap: 5px; margin-top: 7px; }
+.cw-wd-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.3; white-space: nowrap; }
+.cw-wd-label { color: var(--muted-2); font-weight: 500; flex: none; }
+.cw-wd-value { color: var(--text-2); font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-wd-links a { display: inline-flex; align-items: center; gap: 3px; color: var(--text-2); text-decoration: none; font-weight: 600; font-size: 11.5px; }
+.cw-wd-links a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.cw-wd-sep { color: var(--muted-2); margin: 0 2px; }
 .cw-proof-links { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 7px; font-size: 10.5px; color: var(--muted-2); }
 .cw-proof-links a { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); text-decoration: none; font-weight: 600; }
 .cw-proof-links a:hover { text-decoration: underline; text-underline-offset: 2px; }
-.cw-copy-wrap { display: flex; justify-content: center; margin-top: 12px; }
+.cw-copy-wrap { display: flex; margin-top: 12px; }
 .cw-copy-btn {
+  width: 100%;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 20px;
   border-radius: 999px; border: 0; cursor: pointer; font-size: 12.5px; font-weight: 600; color: #ffffff;
   background: linear-gradient(180deg, #078c64 0%, #05684c 100%);
