@@ -51,10 +51,15 @@ export function ReactLogo({ size = 36 }: { size?: number }) {
 
 export function BaseLogo({ size = 16 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" aria-label="Base">
-      <circle cx="16" cy="16" r="16" fill="#0052FF" />
-      <rect x="7" y="13.4" width="18" height="5.2" rx="0.6" fill="#FFF" />
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/base-logo.png"
+      width={size}
+      height={size}
+      alt="Base"
+      aria-label="Base"
+      style={{ borderRadius: "50%", objectFit: "cover", display: "inline-block", flex: "none", verticalAlign: "middle" }}
+    />
   );
 }
 
