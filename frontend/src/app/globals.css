@@ -394,8 +394,8 @@
   .composer:focus-within { border-color: var(--input-focus-border); }
   .composer.dragging { border-style: dashed; border-color: var(--snow); }
   .composer textarea {
-    width: 100%; resize: none; border: 0; outline: none; background: transparent; color: var(--text); font-size: 15px; line-height: 1.5;
-    min-height: 28px; max-height: 260px; padding: 4px 2px 8px; font-family: inherit;
+    width: 100%; resize: none; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--text); font-size: 15px; line-height: 22px;
+    height: 30px; min-height: 30px; max-height: 260px; padding: 4px 2px; font-family: inherit; overflow-y: hidden;
   }
   .composer textarea::placeholder { color: var(--muted-2); }
   .composer-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

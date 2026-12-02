@@ -625,11 +625,26 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     } catch { /* private mode */ }
     return () => window.removeEventListener("snowmoon:prefill-prompt", onPrefill);
   }, []);
+  const lastResizeText = useRef<string | null>(null);
   useEffect(() => {
     const el = textarea.current;
     if (!el) return;
+    // Polling re-renders must never re-measure the textarea: only recompute when the
+    // actual text content changed since the last measurement.
+    if (lastResizeText.current === text) return;
+    lastResizeText.current = text;
+    if (!text) {
+      // Empty state: geometry is fully owned by CSS (fixed single-line height) — clear any
+      // previously set inline height so the layout can never drift between polling ticks.
+      el.style.height = "";
+      el.style.overflowY = "hidden";
+      setMultiline(false);
+      return;
+    }
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    const next = Math.min(el.scrollHeight, 160);
+    el.style.height = `${next}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? "auto" : "hidden";
     setMultiline(el.scrollHeight > 46);
   }, [text]);
   useEffect(() => {
@@ -705,7 +720,7 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
       if (!chainTasks) return { id: m.taskId, status: 0 };
       const t = chainTasks?.tasks.find((x) => x.id === m.taskId);
       if (!t) continue;
-      if (Number(t.status) <= 2) return { id: m.taskId, status: Number(t.status) };
+      if (Number(t.status) <= 3) return { id: m.taskId, status: Number(t.status) };
     }
     return null;
   }, [thread, chainTasks]);
@@ -730,7 +745,11 @@ export function Workspace({ chatId, onTaskCreated, onOpenTask, onExecuted, onNew
     }
     return null;
   }, [thread, ruleTerminal]);
-  const stopActive = !!liveRule || (!!liveTask && !stopHandled);
+  // Stays true for the whole live run: from task/rule start until the execution trace fully resolves
+  // (delivery + settlement + receipts). Even after a halt is handed to the Backup Agent the button
+  // remains visible so the failover state is unambiguous — it is disabled rather than flipped back
+  // to the send arrow, since the run is still finishing on-chain.
+  const stopActive = !!liveRule || !!liveTask;
 
   async function stopLive() {
     if (thinking && chatAbort.current) { chatAbort.current.abort(); return; }
