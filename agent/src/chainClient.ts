@@ -2,6 +2,7 @@ import {
   createPublicClient,
   createWalletClient,
   defineChain,
+  fallback,
   http,
   parseAbi,
   type Chain,
@@ -175,7 +176,10 @@ export class ChainClient {
   constructor(cfg: ChainConfig) {
     this.escrow = cfg.escrow;
     this.usdcAddress = /^0x[0-9a-fA-F]{40}$/.test(cfg.usdc) ? cfg.usdc as Address : null;
-    const transport = http(cfg.rpcUrl, { retryCount: 3, timeout: 20_000 });
+    // Primary RPC (env-configurable, e.g. Alchemy) with the official endpoint and a public
+    // fallback behind it — a flaky primary degrades gracefully instead of failing writes.
+    const urls = [cfg.rpcUrl, ...cfg.profile.baseRpcFallbackUrls.filter((u) => u !== cfg.rpcUrl)];
+    const transport = fallback(urls.map((u) => http(u, { retryCount: 2, timeout: 15_000 })), { rank: false });
     this.publicClient = createPublicClient({ chain: this.chain, transport });
     const primary = privateKeyToAccount(cfg.primaryKey, { nonceManager });
     const backup = privateKeyToAccount(cfg.backupKey, { nonceManager });

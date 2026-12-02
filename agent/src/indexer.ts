@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { createPublicClient, decodeErrorResult, defineChain, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
+import { createPublicClient, decodeErrorResult, defineChain, fallback, formatUnits, http, numberToHex, parseAbi, type Address, type Hex } from "viem";
 import { explainError, traceOriginEvent, traceReactiveTx, type McpTrace, type RnkNetwork } from "./reactiveMcp.js";
 import { NETWORK_PROFILE } from "./network.js";
 import { kvGet, kvSet } from "./db.js";
@@ -140,7 +140,8 @@ export class EscrowIndexer {
   onSynced: () => void = () => {};
 
   constructor(private readonly cfg: IndexerConfig) {
-    this.base = createPublicClient({ chain: NETWORK_PROFILE.chain, transport: http(cfg.logRpcUrl, { retryCount: 3, timeout: 20_000 }) });
+    const baseUrls = [cfg.logRpcUrl, ...NETWORK_PROFILE.baseRpcFallbackUrls.filter((u) => u !== cfg.logRpcUrl)];
+    this.base = createPublicClient({ chain: NETWORK_PROFILE.chain, transport: fallback(baseUrls.map((u) => http(u, { retryCount: 2, timeout: 15_000 })), { rank: false }) });
     const lasna = defineChain({
       id: NETWORK_PROFILE.reactiveChainId,
       name: NETWORK_PROFILE.name === "base" ? "Reactive Mainnet" : "Reactive Lasna",

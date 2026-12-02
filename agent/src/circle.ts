@@ -41,8 +41,8 @@ export const CCTP_CHAINS: Record<CctpChainId, CctpChain> = {
 export const CCTP_CHAIN_IDS = Object.keys(CCTP_CHAINS) as CctpChainId[];
 
 const FALLBACK_RPCS: Record<CctpChainId, string[]> = {
-  "base-sepolia": ["https://base-sepolia-rpc.publicnode.com"],
-  "unichain-sepolia": ["https://unichain-sepolia-rpc.publicnode.com"],
+  "base-sepolia": ["https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com"],
+  "unichain-sepolia": ["https://sepolia.unichain.org", "https://unichain-sepolia-rpc.publicnode.com"],
 };
 
 /** Retries a flaky RPC/API call with exponential backoff (0.8s, 1.6s, 3.2s, … capped at 15s). */

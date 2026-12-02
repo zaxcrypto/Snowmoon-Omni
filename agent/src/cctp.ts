@@ -528,10 +528,8 @@ export async function workerAgentStatus(): Promise<{ primary: { address: Address
     const norm = (k: string) => (k.startsWith("0x") ? k : `0x${k}`) as `0x${string}`;
     const primary = privateKeyToAccount(norm(process.env.PRIMARY_AGENT_PRIVATE_KEY)).address;
     const backup = privateKeyToAccount(norm(process.env.BACKUP_AGENT_PRIVATE_KEY)).address;
-    // base sepolia is a CCTP chain — use its public client
-    const { createPublicClient, http } = await import("viem");
-    const { baseSepolia } = await import("viem/chains");
-    const client = createPublicClient({ chain: baseSepolia, transport: http("https://sepolia.base.org") });
+    // base sepolia is a CCTP chain — use its fallback-enabled public client
+    const client = rpcClient("base-sepolia");
     const [pq, bq] = await Promise.all([
       client.readContract({ address: escrow, abi: escrowAbi, functionName: "quarantined", args: [primary] }),
       client.readContract({ address: escrow, abi: escrowAbi, functionName: "quarantined", args: [backup] }),
