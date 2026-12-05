@@ -160,9 +160,23 @@ export function Header() {
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="net-seg" role="group" aria-label="Network">
             {(["testnet", "mainnet"] as const).map((n) => (
-              <button key={n} type="button" className={profile.id === n ? "on" : ""} aria-pressed={profile.id === n} onClick={() => setNetwork(n)}>
-                {n === "testnet" ? "Testnet" : "Mainnet"}
-              </button>
+              n === "testnet" ? (
+                <button key={n} type="button" className={profile.id === n ? "on" : ""} aria-pressed={profile.id === n} onClick={() => setNetwork(n)}>
+                  Testnet
+                </button>
+              ) : (
+                <button
+                  key={n}
+                  type="button"
+                  className="net-locked"
+                  disabled
+                  aria-disabled="true"
+                  aria-pressed={false}
+                  title="Mainnet deployment is incomplete — Coming Soon. Testnet only for now (Base Sepolia · Unichain Sepolia · Reactive Lasna 5318007)."
+                >
+                  Mainnet (Coming Soon)
+                </button>
+              )
             ))}
           </div>
           {isConnected && !wrongChain && profile.id === "testnet" && circle?.wallet && (

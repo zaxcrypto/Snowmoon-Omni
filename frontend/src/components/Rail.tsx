@@ -234,9 +234,9 @@ export function Rail({
 
 // ─────────────────────────── Polymarket-style settings card ───────────────────────────
 
-function ToggleSwitch({ on, onChange, label }: { on: boolean; onChange: () => void; label: string }) {
+function ToggleSwitch({ on, onChange, label, disabled, title }: { on: boolean; onChange: () => void; label: string; disabled?: boolean; title?: string }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} className={`sm-switch ${on ? "on" : ""}`} onClick={(e) => { e.stopPropagation(); onChange(); }}>
+    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} title={title} className={`sm-switch ${on ? "on" : ""}`} onClick={(e) => { e.stopPropagation(); if (!disabled) onChange(); }}>
       <span className="sm-switch-knob" />
     </button>
   );
@@ -314,9 +314,9 @@ function SettingsCard({
         <div className="sm-toggle-row">
           <span className="sm-toggle-text">
             <span className="sm-row-label">Testnet mode</span>
-            <span className="sm-toggle-sub">Base Sepolia · Reactive Lasna 5318007</span>
+            <span className="sm-toggle-sub">Base Sepolia · Reactive Lasna 5318007 · Mainnet coming soon</span>
           </span>
-          <ToggleSwitch on={testnet} onChange={() => setNetwork(testnet ? "mainnet" : "testnet")} label="Testnet mode" />
+          <ToggleSwitch on={testnet} onChange={() => setNetwork("testnet")} label="Testnet mode" disabled title="Mainnet deployment is incomplete — Coming Soon" />
         </div>
       </div>
 

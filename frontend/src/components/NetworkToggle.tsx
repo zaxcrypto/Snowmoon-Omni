@@ -16,8 +16,10 @@ export function NetworkToggle() {
             profile.id === network ? "text-ink underline decoration-1 underline-offset-4" : "text-muted hover:text-ink"
           }`}
           onClick={() => setNetwork(network)}
+          disabled={network === "mainnet"}
+          title={network === "mainnet" ? "Mainnet deployment is incomplete — Coming Soon" : undefined}
         >
-          {network === "mainnet" ? "Mainnet" : "Testnet"}
+          {network === "mainnet" ? "Mainnet (Coming Soon)" : "Testnet"}
         </button>
       ))}
     </div>

@@ -4,6 +4,8 @@
 
 AI reasons. Code enforces. Reactive monitors & reacts.
 
+> **⚠️ Network Notice — Testnet Only:** Mainnet deployment is currently incomplete and disabled in the UI. Please do **not** attempt Mainnet transactions yet — use **Testnet** (`Base Sepolia`, `Unichain Sepolia`, and `Reactive Lasna 5318007`) only.
+
 Choose a network profile: Base Sepolia (`84532`) + Reactive Lasna (`5318007`) for testing, or Base (`8453`) + Reactive (`1597`) with real USDC and micro-budgets for mainnet. A primary AI agent does the work and proves it is alive with on-chain heartbeats. Reactive can fail over to a backup, quarantine repeatedly failed agents, and trip the FloatPool circuit breaker during escalation bursts.
 
 No keeper bot and no cron server: every timeout is enforced by the Origin Tx → Reactive Tx → Callback Tx loop.
@@ -31,7 +33,7 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
 
 ## Live deployment (for judges)
 
-**Dashboard:** https://snowmoon-omni-app.vercel.app (opens on Mainnet; switch to Testnet in the header for free test USDC). This is the single canonical deployment — the MCP server metadata and every backend reference standardize on this domain.
+**Dashboard:** https://snowmoon-omni-app.vercel.app (locked to **Testnet** — Mainnet is disabled until deployment is complete; claim free test USDC from the Circle faucet). This is the single canonical deployment — the MCP server metadata and every backend reference standardize on this domain.
 
 | Contract | Chain | Address |
 |---|---|---|
@@ -46,12 +48,24 @@ No keeper bot and no cron server: every timeout is enforced by the Origin Tx →
 Mainnet five-act proof hashes (task #3): see [Mainnet proof run](#mainnet-proof-run-task-3-050-usdc-all-five-acts).
 
 **Judge quickstart (no contract experience needed):**
-1. Open the dashboard, switch to **Testnet**, connect a wallet, and claim USDC from the [Circle faucet](https://faucet.circle.com).
+1. Open the dashboard (already locked to **Testnet**), connect a wallet, and claim USDC from the [Circle faucet](https://faucet.circle.com).
 2. Type a plain-English request, e.g. "audit https://github.com/owner/repo". The pre-flight rules board asks for any missing target, chain or budget and blocks private/404 repos before any USDC moves.
 3. Click **Lock & Dispatch**. The terminal opens and streams the run: lock, heartbeats, Reactive watchdog, optional FloatPool advance + x402 specialist, delivery.
 4. Use **Preview** (gated teaser), then **Accept & Settle** (pool repaid first, agent paid net) or **Reject & Refund** (reason required). Walk away at any point: Reactive enforces every timer on-chain.
 
 Older testnet sets (v1–v6) are retired; their settled tasks stay on-chain. The reactive contract wakes on the Reactive `Cron10` topic (about every 10 s) while tasks are active.
+
+### Verified full-loop executions (Testnet, December 2026)
+
+End-to-end USDC automation runs — natural-language prompt → escrow lock → CCTP V2 burn → Circle Iris attestation → mint → recipient delivery → trustless auto-settlement — verified on-chain:
+
+| Task | Flow | Proof |
+|---|---|---|
+| **#176** | Deposit-triggered automation rule — multi-split atomic execution (30% retain · 35% + 35% bridged legs, one escrow task) | escrow events on [`SnowMoonEscrow`](https://sepolia.basescan.org/address/0x61da29aCA7bdB72f2fe4c978eF6eBE88A3a8e52e#events) |
+| **#177** | 1 USDC split bridge Base Sepolia → Unichain Sepolia, `vitalik.eth` resolved live on Ethereum mainnet | auto-settlement: [`0x8c207e36…3851a83`](https://sepolia.basescan.org/tx/0x8c207e36e4572b514ccc6db6298dcad5c23d41b8e4e6a8d59d760331f3851a83) |
+| **#178** | 0.5 USDC bridge Base Sepolia → Unichain Sepolia, delivery verified + auto-settled | burn: [`0xe2e23a56…f719d10`](https://sepolia.basescan.org/tx/0xe2e23a56ff2cfa9fcc5e7c96a53460cd815e47e6623c138316b64dd05f719d10) · delivery: [`0x5dd7c9c8…0fb4e9f`](https://unichain-sepolia.blockscout.com/tx/0x5dd7c9c818fa7da19375e7732e49809508726bce9dcdfe7af062489760fb4e9f) · settlement: [`0xe8dafd96…02bd3ba2`](https://sepolia.basescan.org/tx/0xe8dafd9643644e1d194be1e595e725875d07d4906abf4884f3ed419502bd3ba2) |
+
+**Shipped feature surface:** natural-language bridging/transfers/automation rules in chat (self-bridge by default when no recipient is named), multi-split atomic treasury routing with even-split expansion and ENS resolution, hybrid optional sender-address filters on deposit triggers (`senderFilter`), Postgres-durable rules/checkpoints surviving redeploys, Telegram + email delivery receipts fired at `DELIVERY_VERIFIED`, live step-by-step MCP progress (`execute_financial_task` non-blocking + structured `get_task_status` steps) for ChatGPT/Claude/Gemini/Cursor, cross-surface Recent Executions board, RPC failover transport everywhere (Alchemy/premium primary → official → public fallback), and LLM provider chain (`NEAR_AI_API_KEY` → `OPENAI_API_KEY` → `GEMINI_API_KEY` via Google's OpenAI-compatible endpoint).
 
 ## Reactive MCP Integration (`https://mcp.rnk.dev/mcp`)
 

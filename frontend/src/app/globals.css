@@ -1537,3 +1537,8 @@ table.ledger td:nth-child(5) { overflow: visible; }
 .auto-exec-stage.ok { color: #16a34a; border-color: #16a34a; }
 .auto-exec-stage.fail { color: #dc2626; border-color: #dc2626; }
 @media (max-width: 640px) { .auto-exec-meta .auto-task-chip { display: none; } }
+
+/* Mainnet lock — testnet-only until mainnet deployment is complete */
+.net-seg button.net-locked,
+.net-seg button.net-locked:hover { color: var(--muted-2); opacity: 0.55; cursor: not-allowed; background: transparent; }
+.sm-switch:disabled { opacity: 0.55; cursor: not-allowed; }

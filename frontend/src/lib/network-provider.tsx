@@ -11,14 +11,20 @@ interface NetworkContextValue {
 const NetworkContext = createContext<NetworkContextValue | null>(null);
 
 export function NetworkProvider({ children }: { children: ReactNode }) {
+  // TESTNET-LOCKED: mainnet deployment is incomplete and disabled product-wide.
+  // The lock is enforced here — the single source of truth — so no surface (toggle clicks,
+  // stale localStorage, future URL params) can ever put the app into mainnet mode.
   const [network, setNetworkState] = useState<NetworkId>("testnet");
 
   useEffect(() => {
-    const stored = window.localStorage.getItem("snowmoon.network");
-    if (stored === "mainnet" || stored === "testnet") setNetworkState(stored);
+    // Scrub any pre-lock stored value: even "mainnet" written by an older build is ignored.
+    if (window.localStorage.getItem("snowmoon.network") !== "testnet") {
+      window.localStorage.setItem("snowmoon.network", "testnet");
+    }
   }, []);
 
   const setNetwork = useCallback((next: NetworkId) => {
+    if (next !== "testnet") return; // mainnet locked — Coming Soon
     window.localStorage.setItem("snowmoon.network", next);
     setNetworkState(next);
   }, []);

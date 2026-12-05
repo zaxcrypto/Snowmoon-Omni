@@ -1,0 +1,68 @@
+
+> snowmoon-omni-frontend@1.0.0 dev
+> next dev
+
+ ⚠ Warning: Next.js inferred your workspace root, but it may not be correct.
+ We detected multiple lockfiles and selected the directory of C:\Users\devsa\pnpm-lock.yaml as the root directory.
+ To silence this warning, set `outputFileTracingRoot` in your Next.js config, or consider removing one of the lockfiles if it's not needed.
+   See https://nextjs.org/docs/app/api-reference/config/next-config-js/output#caveats for more information.
+ Detected additional lockfiles: 
+   * C:\Users\devsa\Snowmoon-Omni\frontend\package-lock.json
+
+   ▲ Next.js 15.5.29
+   - Local:        http://localhost:3000
+   - Network:      http://192.168.1.10:3000
+   - Environments: .env.local
+
+ ✓ Starting...
+ ✓ Ready in 3.7s
+ ○ Compiling / ...
+ ✓ Compiled / in 68.6s (11825 modules)
+ GET / 200 in 3534ms
+ GET / 200 in 253ms
+ GET / 200 in 616ms
+ ✓ Compiled in 6.4s (5491 modules)
+ ✓ Compiled in 2.9s (5491 modules)
+ ✓ Compiled in 1724ms (5491 modules)
+ ✓ Compiled in 6.6s (5491 modules)
+ ✓ Compiled in 2.1s (5491 modules)
+ ✓ Compiled in 2.3s (5491 modules)
+ ✓ Compiled in 1894ms (5491 modules)
+ ✓ Compiled in 2s (5491 modules)
+ ✓ Compiled in 1812ms (5491 modules)
+ ✓ Compiled in 1848ms (5491 modules)
+ ✓ Compiled in 1802ms (5491 modules)
+ ✓ Compiled in 1508ms (5491 modules)
+ ✓ Compiled in 2s (5491 modules)
+ ✓ Compiled in 1661ms (5491 modules)
+ ✓ Compiled in 1843ms (5491 modules)
+ ✓ Compiled in 1490ms (5491 modules)
+ ✓ Compiled in 1538ms (5491 modules)
+ ✓ Compiled in 1559ms (5491 modules)
+ ✓ Compiled in 1401ms (5491 modules)
+ ✓ Compiled in 2.4s (5491 modules)
+ ✓ Compiled in 5.3s (5491 modules)
+ ✓ Compiled in 1756ms (5491 modules)
+ ✓ Compiled in 2.1s (5491 modules)
+ ✓ Compiled in 2.4s (5491 modules)
+ ✓ Compiled in 6.1s (5491 modules)
+ ✓ Compiled in 1912ms (5491 modules)
+ ✓ Compiled in 2.3s (5491 modules)
+ ✓ Compiled in 1884ms (5491 modules)
+ ✓ Compiled in 1548ms (5491 modules)
+ ✓ Compiled in 1730ms (5491 modules)
+ ✓ Compiled in 1754ms (5491 modules)
+ ✓ Compiled in 1711ms (5491 modules)
+ ✓ Compiled in 9s (5491 modules)
+ ✓ Compiled in 2.6s (5491 modules)
+ ✓ Compiled in 2.1s (5491 modules)
+ ✓ Compiled in 2.2s (5491 modules)
+ ✓ Compiled in 1935ms (5491 modules)
+ ✓ Compiled in 1477ms (5491 modules)
+ ✓ Compiled in 1654ms (5491 modules)
+ ✓ Compiled in 2.3s (5491 modules)
+ ✓ Compiled in 1363ms (5491 modules)
+ ✓ Compiled in 1399ms (5491 modules)
+ ✓ Compiled in 1402ms (5491 modules)
+ ✓ Compiled in 3.4s (5491 modules)
+ ✓ Compiled in 1957ms (5491 modules)
