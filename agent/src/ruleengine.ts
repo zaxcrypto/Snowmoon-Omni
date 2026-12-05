@@ -662,16 +662,29 @@ export class RuleEngine {
     }
   }
 
-  /** ONE_TIME rules move TRIGGERED → COMPLETED once their task is delivered+settled on-chain. */
+  /**
+   * Completion tracking for every fired rule task. ONE_TIME rules move TRIGGERED → COMPLETED;
+   * RECURRING rules stay ACTIVE so they keep watching, but their run row still transitions
+   * FIRED → COMPLETED exactly once — that transition is what fires the receipt hooks, so
+   * recurring executions deliver Telegram/Email receipts just like one-time ones.
+   */
   private async trackTriggeredRules(): Promise<void> {
-    const rows = await dbQuery<RuleRow>(`select * from automation_rules where status = 'TRIGGERED' and last_task_id is not null`);
+    const rows = await dbQuery<RuleRow & { run_id: string; run_task_id: string | null }>(
+      `select ar.*, r.id as run_id, r.task_id as run_task_id
+       from automation_rules ar
+       join automation_runs r on r.rule_id = ar.id and r.task_id = ar.last_task_id
+       where ar.last_task_id is not null and r.status = 'FIRED'`,
+    );
     for (const row of rows) {
       const cp = await this.deps.loadCheckpoint(row.last_task_id!).catch(() => null);
       if (!cp || cp.stage !== "DELIVERY_VERIFIED") continue;
       const settled = Boolean(cp.settle?.verified);
-      await dbExec(`update automation_rules set status = 'COMPLETED' where id = $1`, [row.id]);
+      await dbExec(`update automation_runs set status = 'COMPLETED' where id = $1`, [row.run_id]);
+      if (row.status === "TRIGGERED") {
+        await dbExec(`update automation_rules set status = 'COMPLETED' where id = $1`, [row.id]);
+      }
       const rule = rowToRule(row);
-      this.deps.push("ok", `Automation rule ${row.id} COMPLETED: task #${row.last_task_id} delivered${settled ? " and trustlessly settled" : ""} on-chain — set-it-and-forget-it loop closed autonomously`);
+      this.deps.push("ok", `Automation rule ${row.id} run COMPLETED: task #${row.last_task_id} delivered${settled ? " and trustlessly settled" : ""} on-chain — set-it-and-forget-it loop closed autonomously${row.status === "ACTIVE" ? " (recurring rule re-armed for the next deposit)" : ""}`);
       for (const hook of executedHooks) {
         try { hook(rule, { taskId: row.last_task_id!, stage: cp.stage, settled }); } catch { /* hooks never break the engine */ }
       }
